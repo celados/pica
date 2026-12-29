@@ -8,6 +8,7 @@ import type { Outcome } from '../run/executor.ts'
 
 import { adviceOf, openBench, usdOf, viewOf } from '../bench.ts'
 import { exportJob } from '../export.ts'
+import { mask } from '../secrets.ts'
 
 const base = defineBase({ jsonSchema: toStandardJsonSchema })
 
@@ -72,6 +73,19 @@ async function follow(bench: Bench, ids: readonly string[]) {
 	}
 }
 
+/** Finishes and copies everything this machine has, and says what is left to copy. */
+async function harvest(bench: Bench) {
+	const run = bench.run()
+	try {
+		const outcomes = await run.harvest()
+		const { storage, ledger } = bench
+		const left = storage ? ledger.uncopiedFiles(storage.id) : []
+		return { outcomes, uncopied: run.uncopied(left) }
+	} finally {
+		run.close()
+	}
+}
+
 /** Whether a finished attempt still has its files; only lost ones may be paid for again. */
 async function intact(bench: Bench, id: string): Promise<boolean> {
 	const [outcome] = await follow(bench, [id])
@@ -103,14 +117,27 @@ export default group(
 			},
 			async ({ input }) => {
 				const bench = await openBench(process.cwd())
-				const ids = input.jobs.length ? input.jobs : bench.ledger.inFlight()
-				const outcomes = await follow(bench, ids)
+				const { outcomes, uncopied } = input.jobs.length
+					? { outcomes: await follow(bench, input.jobs), uncopied: null }
+					: await harvest(bench)
 				refuseUnsettled(
 					bench,
 					outcomes,
 					['pica job.wait', ...input.jobs].join(' '),
 				)
-				return { jobs: outcomes.map((each) => rowOf(bench, each)) }
+				return {
+					jobs: outcomes.map((each) => rowOf(bench, each)),
+					...(uncopied && uncopied.count > 0
+						? {
+								notCopied: {
+									files: uncopied.count,
+									reason: mask(
+										uncopied.reason ?? 'out of time; run it again to go on',
+									),
+								},
+							}
+						: {}),
+				}
 			},
 		),
 		pull: base.command(

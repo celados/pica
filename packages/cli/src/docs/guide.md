@@ -6,6 +6,14 @@ description: Generate with a script that can be run again, find past work with S
 
 # guide.md
 
+## Setup
+
+Run `pica config.init` to write a `pica.config.ts` from what this machine already
+has (`FAL_KEY` and `mcpx` Higgsfield accounts), then `pica config.check` to verify
+every account and storage with free reads. Without a `pica.config.ts`, `FAL_KEY`
+in the environment is enough to start. See `pica @doc.peek config.d.ts` for all
+options, including R2.
+
 ## Find a model
 
 A catalog snapshot of `fal` and `hf` models ships with the CLI (`models`,
@@ -99,8 +107,13 @@ when the user agrees.
 
 ## Files
 
-Results are stored on this machine at once, and `path` opens them. `pull` copies the
-ones you want into the project: `job.pull()` for all of a job with its `result.json`,
-`file.pull(path)` for one under your name. It never replaces a file Pica did not make.
+Results are stored on this machine at once, and `path` opens them. With `storage: r2(...)`
+in `pica.config.ts`, results are also copied to R2 after they are safe locally (never
+failing a job if R2 is down, caught up on later runs), restored from R2 if missing
+locally, and signed so vendors read them without an upload.
+
+`pull` copies the ones you want into the project: `job.pull()` for all of a job with
+its `result.json`, `file.pull(path)` for one under your name. It never replaces a file
+Pica did not make.
 
 `pica query` finds past work; `pica job.pull <job>` exports it without a script.

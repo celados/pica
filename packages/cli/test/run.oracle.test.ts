@@ -14,6 +14,7 @@ import type {
 	Ticket,
 	Wire,
 } from '@celados/pica-core/provider'
+import type { Storage } from '@celados/pica-core/storage'
 
 import { canonical } from '@celados/pica-core/canonical'
 import { filesOf } from '@celados/pica-core/file'
@@ -87,10 +88,15 @@ class World {
 	readonly wrong: string[] = []
 	readonly ledger = new Ledger(':memory:')
 	readonly #bytes = new Map<string, Uint8Array>()
+	/** Optional remote mirror storage (R2) that can fail at any moment. */
+	readonly #remote = new Map<string, Uint8Array>()
+	/** What it ever held, also after it is lost there. */
+	readonly #copied = new Set<string>()
 	/** What each file held, also after its bytes are lost. */
 	readonly #names = new Map<string, string>()
 	/** Files the provider has deleted. */
 	readonly #expired = new Set<string>()
+	readonly #withStorage: boolean
 	#parked: Parked[] = []
 	#procs: Proc[] = []
 	#state: number
@@ -100,8 +106,10 @@ class World {
 		seed: number,
 		readonly dayLimit: number,
 		broken?: Broken,
+		options: { withStorage?: boolean } = {},
 	) {
 		this.#state = seed >>> 0
+		this.#withStorage = options.withStorage === true
 		broken?.(this.ledger)
 	}
 
@@ -180,6 +188,12 @@ class World {
 			measure: (price) => price.quote.nanoUsd,
 			submit: async (prepared, turn): Promise<Submitted> => {
 				await this.park(proc, this.rnd(8) === 0 ? 700_000 : this.rnd(3000))
+				for (const file of Object.values(turn.files)) {
+					if (file.sign) {
+						await file.sign(3600)
+						this.saw('signed from storage')
+					}
+				}
 				if (this.fault(12)) {
 					this.saw('upload failed')
 					throw new Error('upload failed')
@@ -256,7 +270,34 @@ class World {
 		const names = this.#names
 		return {
 			has: (sha256) => Promise.resolve(bytes.has(sha256)),
-			get: () => Promise.resolve(null),
+			get: (sha256) => {
+				const found = bytes.get(sha256)
+				if (!found) return Promise.resolve(null)
+				const copy = found.slice()
+				return Promise.resolve(
+					new ReadableStream<Uint8Array>({
+						start(controller) {
+							controller.enqueue(copy)
+							controller.close()
+						},
+					}),
+				)
+			},
+			async put(sha256, body, meta, signal) {
+				signal.throwIfAborted()
+				if (bytes.has(sha256)) return
+				const parts: Uint8Array[] = []
+				for await (const part of body) {
+					signal.throwIfAborted()
+					parts.push(part)
+				}
+				const whole = Buffer.concat(parts)
+				const digest = createHash('sha256').update(whole).digest('hex')
+				if (digest !== sha256 || whole.length !== meta.size)
+					throw new Error(`These bytes are not ${sha256}.`)
+				bytes.set(sha256, whole)
+				names.set(sha256, whole.toString())
+			},
 			async ingest(body, hint) {
 				const parts: Uint8Array[] = []
 				for await (const part of body) parts.push(part)
@@ -273,6 +314,72 @@ class World {
 		}
 	}
 
+	#remoteStorage(proc: Proc): Storage {
+		const remote = this.#remote
+		return {
+			id: 'r2:fake/bucket/prefix',
+			has: async (sha256) => {
+				await this.park(proc, this.rnd(200))
+				if (this.fault(4)) {
+					this.saw('storage has failed')
+					throw new Error('R2 HEAD 503')
+				}
+				return remote.has(sha256)
+			},
+			put: async (sha256, body, meta, signal) => {
+				await this.park(proc, this.rnd(300))
+				signal.throwIfAborted()
+				if (this.fault(3)) {
+					this.saw('storage put failed')
+					throw new Error('R2 PUT 503')
+				}
+				const parts: Uint8Array[] = []
+				for await (const part of body) {
+					signal.throwIfAborted()
+					parts.push(part)
+				}
+				const whole = Buffer.concat(parts)
+				const digest = createHash('sha256').update(whole).digest('hex')
+				if (digest !== sha256 || whole.length !== meta.size)
+					throw new Error(`These bytes are not ${sha256}.`)
+				if (!remote.has(sha256)) {
+					remote.set(sha256, whole)
+					this.#copied.add(sha256)
+					this.saw('copied to storage')
+				}
+			},
+			get: async (sha256, signal) => {
+				await this.park(proc, this.rnd(300))
+				signal.throwIfAborted()
+				if (this.fault(4)) {
+					this.saw('storage get failed')
+					throw new Error('R2 GET 503')
+				}
+				const found = remote.get(sha256)
+				if (!found) return null
+				this.saw('restored from storage')
+				const copy = found.slice()
+				return new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.enqueue(copy)
+						controller.close()
+					},
+				})
+			},
+			url: {
+				kind: 'signed',
+				sign: async (sha256, ttlSeconds) => {
+					await this.park(proc, this.rnd(100))
+					if (this.fault(5)) {
+						this.saw('storage sign failed')
+						throw new Error('R2 sign failed')
+					}
+					return `https://r2.example/${sha256}?ttl=${ttlSeconds}`
+				},
+			},
+		}
+	}
+
 	spawn(jobs: JobRequest[], ms: number, harvest: boolean): Promise<Outcome[]> {
 		const proc: Proc = {
 			pid: ++this.#pid,
@@ -284,6 +391,7 @@ class World {
 		proc.run = new Run({
 			ledger: this.ledger,
 			files: this.#files(),
+			...(this.#withStorage ? { storage: this.#remoteStorage(proc) } : {}),
 			providers: ['main', 'second'].map((name) => this.provider(proc, name)),
 			machine: {
 				now: () => this.now,
@@ -319,7 +427,18 @@ class World {
 		})
 		this.#procs.push(proc)
 		if (harvest) void proc.run.harvest()
-		return Promise.all(jobs.map((job) => proc.run.generate(job)))
+		return Promise.all(
+			jobs.map(async (job) => {
+				const outcome = await proc.run.generate(job)
+				if (outcome.kind === 'done' && this.#withStorage) {
+					const files = filesOf(outcome.result)
+					const missing = files.filter((each) => !this.#copied.has(each))
+					if (proc.run.uncopied(files).count < missing.length)
+						this.wrong.push('a file was called copied that never was')
+				}
+				return outcome
+			}),
+		)
 	}
 
 	/** Lets one thing in the world happen. False when nothing is left to. */
@@ -348,13 +467,14 @@ class World {
 		return true
 	}
 
-	/** The disk loses a finished file, and sometimes the provider has too. */
+	/** The disk loses a finished file, and sometimes the provider (and rarely remote) has too. */
 	lose(jobId: string) {
 		const attempt = this.ledger.current(jobId)
 		if (attempt?.state !== 'done') return
 		for (const sha256 of filesOf(attempt.result)) {
 			this.#bytes.delete(sha256)
 			if (this.rnd(3) === 0) this.#expired.add(this.#names.get(sha256)!)
+			if (this.#withStorage && this.rnd(5) === 0) this.#remote.delete(sha256)
 		}
 		this.saw('bytes lost')
 	}
@@ -391,8 +511,9 @@ class World {
 				attempt?.state === 'done' &&
 				filesOf(attempt.result).some(
 					(sha256) =>
-						this.ledger.sourceOf(sha256) === null ||
-						this.#expired.has(this.#names.get(sha256)!),
+						(!this.#withStorage || !this.#remote.has(sha256)) &&
+						(this.ledger.sourceOf(sha256) === null ||
+							this.#expired.has(this.#names.get(sha256)!)),
 				)
 			if (!gone)
 				this.wrong.push('a file that can be fetched again was called lost')
@@ -407,14 +528,30 @@ class World {
 		else if (source.body !== body)
 			this.wrong.push(`${jobId} got the result of another request`)
 	}
+
+	/** In calm weather with remote storage, every done job's files must be caught up in remote too. */
+	checkMirrored(ends: readonly Outcome[]) {
+		if (!this.#withStorage) return
+		for (const end of ends) {
+			if (end.kind !== 'done') continue
+			for (const sha256 of filesOf(end.result)) {
+				if (!this.#remote.has(sha256))
+					this.wrong.push(`${end.jobId} was not caught up to remote storage`)
+			}
+		}
+	}
 }
 
 const bodyOf = (job: JobRequest) =>
 	canonical({ model: job.model.slice('fake:'.length), body: job.input })
 
-async function live(seed: number, broken?: Broken) {
+async function live(
+	seed: number,
+	broken?: Broken,
+	options: { withStorage?: boolean } = {},
+) {
 	const tight = seed % 5 === 0
-	const world = new World(seed, (tight ? 2 : 100) * UNIT, broken)
+	const world = new World(seed, (tight ? 2 : 100) * UNIT, broken, options)
 	const spawn = (ms: number, harvest: boolean) => {
 		const jobs = JOBS.filter(() => world.rnd(3) > 0)
 		void world.spawn(jobs, ms, harvest).then((outcomes) => {
@@ -456,7 +593,7 @@ async function live(seed: number, broken?: Broken) {
 			if (code === 'BYTES_LOST') world.retry(jobId, true)
 		}
 	}
-	if (world.wrong.length === 0)
+	if (world.wrong.length === 0) {
 		for (const end of ends)
 			if (
 				end.kind === 'stopped' &&
@@ -465,14 +602,20 @@ async function live(seed: number, broken?: Broken) {
 				world.wrong.push(
 					`no way out: ${end.stop.code}, ${world.ledger.current(end.stop.jobId)?.state}`,
 				)
+		world.checkMirrored(ends)
+	}
 	return world
 }
 
-async function many(count: number, broken?: Broken) {
+async function many(
+	count: number,
+	broken?: Broken,
+	options: { withStorage?: boolean } = {},
+) {
 	const wrong = new Map<string, number>()
 	const seen: Record<string, number> = {}
 	for (let seed = 1; seed <= count; seed++) {
-		const world = await live(seed * 7919, broken)
+		const world = await live(seed * 7919, broken, options)
 		for (const each of new Set(world.wrong))
 			wrong.set(each, (wrong.get(each) ?? 0) + 1)
 		for (const [event, times] of Object.entries(world.seen))
@@ -509,6 +652,22 @@ describe('a job is paid for once', () => {
 			'UNKNOWN_SUBMIT',
 			'ACCOUNT_REFUSED',
 			'BUDGET_EXCEEDED',
+		])
+			expect([event, seen[event] ?? 0]).not.toEqual([event, 0])
+	}, 60_000)
+
+	test('with a remote storage that fails at any moment', async () => {
+		const { wrong, seen } = await many(WORLDS, undefined, {
+			withStorage: true,
+		})
+		expect(wrong).toEqual({})
+		for (const event of [
+			'copied to storage',
+			'storage put failed',
+			'storage get failed',
+			'restored from storage',
+			'bytes lost',
+			'BYTES_LOST',
 		])
 			expect([event, seen[event] ?? 0]).not.toEqual([event, 0])
 	}, 60_000)

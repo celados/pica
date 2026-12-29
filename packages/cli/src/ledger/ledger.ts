@@ -11,7 +11,7 @@ import { canonical } from '@celados/pica-core/canonical'
 import { Database, SQLiteError } from 'bun:sqlite'
 import { randomUUID } from 'node:crypto'
 
-import { SCHEMA, SCHEMA_VERSION } from './schema.ts'
+import { MIGRATION_V2, SCHEMA, SCHEMA_VERSION } from './schema.ts'
 
 /**
  * Every fact about what was asked for, sent and paid, in one local SQLite
@@ -202,7 +202,7 @@ export class Ledger {
 			const version = this.#db
 				.query<{ user_version: number }, []>('PRAGMA user_version')
 				.get()?.user_version
-			if (version !== SCHEMA_VERSION)
+			if (version === undefined || version < 1 || version > SCHEMA_VERSION)
 				throw new Error(
 					`The ledger at ${path} was written by another version of pica (${version}).`,
 				)
@@ -218,6 +218,11 @@ export class Ledger {
 					.query<{ user_version: number }, []>('PRAGMA user_version')
 					.get()?.user_version
 				if (version === SCHEMA_VERSION) return
+				if (version === 1) {
+					this.#db.run(MIGRATION_V2)
+					this.#db.run(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+					return
+				}
 				if (version !== 0)
 					throw new Error(
 						`The ledger at ${path} was written by another version of pica (${version}).`,
@@ -579,6 +584,45 @@ export class Ledger {
 				now,
 			],
 		)
+	}
+
+	/** Whether this file is known to have a copy in `storage`. */
+	hasCopy(sha256: string, storage: string): boolean {
+		return (
+			this.#db
+				.query<{ ok: number }, [string, string]>(
+					'SELECT 1 AS ok FROM file_copies WHERE sha256 = ? AND storage = ?',
+				)
+				.get(sha256, storage) !== null
+		)
+	}
+
+	addCopy(sha256: string, storage: string, now: number) {
+		this.#db.run(
+			`INSERT INTO file_copies (sha256, storage, copied_at)
+			 VALUES (?, ?, ?) ON CONFLICT (sha256, storage) DO NOTHING`,
+			[sha256, storage, now],
+		)
+	}
+
+	deleteCopy(sha256: string, storage: string) {
+		this.#db.run('DELETE FROM file_copies WHERE sha256 = ? AND storage = ?', [
+			sha256,
+			storage,
+		])
+	}
+
+	/** Every known file not yet recorded as copied to `storage`, oldest first. */
+	uncopiedFiles(storage: string): string[] {
+		return this.#db
+			.query<{ sha256: string }, [string]>(
+				`SELECT f.sha256 FROM files f
+				 LEFT JOIN file_copies c ON c.sha256 = f.sha256 AND c.storage = ?
+				 WHERE c.sha256 IS NULL
+				 ORDER BY f.created_at`,
+			)
+			.all(storage)
+			.map((row) => row.sha256)
 	}
 }
 

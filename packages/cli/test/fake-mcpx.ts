@@ -1,17 +1,45 @@
 #!/usr/bin/env bun
-// Higgsfield as the CLI sees it through `mcpx repl --code -`. Every call is
-// appended to PICA_TEST_MCPX_LOG; an account listed in PICA_TEST_HF_BROKE has no
-// credits, one in PICA_TEST_HF_DEAF takes the job and never answers, and one in
+// Higgsfield as the CLI sees it through `mcpx repl --code -` and
+// `mcpx account.list`. Every repl call is appended to PICA_TEST_MCPX_LOG when
+// set; an account listed in PICA_TEST_HF_BROKE has no credits, one in
+// PICA_TEST_HF_DEAF takes the job and never answers, and one in
 // PICA_TEST_HF_SIGNED_OUT answers nothing at all.
 import { appendFileSync } from 'node:fs'
+
+const argv = process.argv.slice(2)
+if (argv[0] === 'account.list') {
+	if (process.env.PICA_TEST_MCPX_NO_HF === '1') {
+		process.stderr.write(
+			'$mcpx:\n  error:\n    code: RUNTIME_ERROR\n    message: "Unknown MCP server: higgsfield."\n',
+		)
+		process.exit(1)
+	}
+	const raw = process.env.PICA_TEST_MCPX_ACCOUNTS ?? ''
+	const accounts: Record<string, string> = {}
+	for (const item of raw.split(',')) {
+		const trimmed = item.trim()
+		if (!trimmed) continue
+		const [name, status = 'ready'] = trimmed.split(':')
+		if (name) accounts[name] = status
+	}
+	const pairs = Object.entries(accounts)
+		.map(([k, v]) => `${k}: ${v}`)
+		.join(', ')
+	process.stdout.write(
+		`higgsfield:\n  auth: oauth\n  selection: round-robin\n  accounts: { ${pairs} }\n`,
+	)
+	process.exit(0)
+}
 
 const code = await Bun.stdin.text()
 const [, tool, input, account] =
 	/^return await mcpx\.higgsfield\.(\w+)\((.*), \{ account: "(.*)" \}\)\n$/su.exec(
 		code,
 	)!
-appendFileSync(process.env.PICA_TEST_MCPX_LOG!, `${account} ${tool}\n`)
+if (process.env.PICA_TEST_MCPX_LOG)
+	appendFileSync(process.env.PICA_TEST_MCPX_LOG, `${account} ${tool}\n`)
 const args = JSON.parse(input!) as {
+	action?: string
 	jobId?: string
 	model_id?: string
 	params?: Record<string, unknown>
@@ -33,6 +61,12 @@ if (process.env.PICA_TEST_HF_SIGNED_OUT === account)
 
 switch (tool) {
 	case 'models_explore':
+		if (args.action === 'list') {
+			answer({
+				items: [{ id: 'draw', name: 'Draw', output_type: 'image' }],
+			})
+			break
+		}
 		if (args.model_id !== 'draw')
 			refuse('MCP_TOOL_ERROR', `Model not found: ${args.model_id}`)
 		answer({

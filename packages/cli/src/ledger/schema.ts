@@ -3,7 +3,16 @@
  * for twice: an attempt holds its job's only place until it is dismissed,
  * whether it is running, done or failed.
  */
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
+
+export const MIGRATION_V2 = `
+CREATE TABLE IF NOT EXISTS file_copies (
+	sha256 TEXT NOT NULL REFERENCES files(sha256),
+	storage TEXT NOT NULL,
+	copied_at INTEGER NOT NULL,
+	PRIMARY KEY (sha256, storage)
+) STRICT;
+`
 
 export const SCHEMA = `
 CREATE TABLE jobs (
@@ -58,4 +67,5 @@ CREATE TABLE files (
 	source_url TEXT,
 	created_at INTEGER NOT NULL
 ) STRICT;
+${MIGRATION_V2}
 `

@@ -1,5 +1,6 @@
 import type { RangeReader } from '@celados/pica-core/probe'
 import type { FileFacts } from '@celados/pica-core/provider'
+import type { Storage } from '@celados/pica-core/storage'
 
 import { domainError } from '@celados/argc'
 import { normalizeMediaType, typeOfUrl } from '@celados/pica-core/media-type'
@@ -29,11 +30,14 @@ export type FileStoreView = {
 		file(sha256: string): FileFacts | null
 		fileFrom(url: string): string | null
 		addFile?(file: FileFacts, sourceUrl: string | null, now: number): void
+		addCopy?(sha256: string, storage: string, now: number): void
 	}
 	files: {
 		pathOf(sha256: string): string | null
+		put?: Bench['files']['put']
 		ingest?: Bench['files']['ingest']
 	}
+	storage?: Storage | null
 }
 
 /** What a script calls a file: a local path, an address, or a hash. */
@@ -65,17 +69,43 @@ export class ScriptFiles {
 	}
 
 	async #ingest(from: string, signal: AbortSignal): Promise<string> {
-		if (from.startsWith('sha256:')) return this.#stored(from)
+		if (from.startsWith('sha256:')) return await this.#stored(from, signal)
 		if (/^https?:\/\//u.test(from)) return await this.#fetched(from, signal)
 		return await this.#local(from, signal)
 	}
 
-	#stored(from: string): string {
+	async #stored(from: string, signal: AbortSignal): Promise<string> {
 		const sha256 = from.slice('sha256:'.length)
 		const facts = this.#store.ledger.file(sha256)
 		if (facts && this.#store.files.pathOf(sha256) !== null) {
 			this.#facts.set(sha256, facts)
 			return sha256
+		}
+		const { storage } = this.#store
+		if (facts && storage) {
+			try {
+				if (this.#readOnly || !this.#store.files.put) {
+					if (await storage.has(sha256)) {
+						this.#facts.set(sha256, facts)
+						return sha256
+					}
+				} else {
+					const body = await storage.get(sha256, signal)
+					if (body !== null) {
+						await this.#store.files.put(
+							sha256,
+							body,
+							{ contentType: facts.contentType, size: facts.size },
+							signal,
+						)
+						this.#store.ledger.addCopy?.(sha256, storage.id, Date.now())
+						this.#facts.set(sha256, facts)
+						return sha256
+					}
+				}
+			} catch {
+				// Fall through to missing error below.
+			}
 		}
 		throw missing(
 			from,

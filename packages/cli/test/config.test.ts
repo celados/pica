@@ -1,7 +1,23 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
-import { definePica, fal, parseConfig } from '../src/config/define.ts'
+import { definePica, fal, parseConfig, r2 } from '../src/config/define.ts'
+import { loadConfig } from '../src/config/load.ts'
 import { mask, readSecret } from '../src/secrets.ts'
+import { FakeFal } from './fake-fal.ts'
+import { FakeS3 } from './fake-s3.ts'
+
+const BIN = join(import.meta.dir, '..', 'dist', 'pica')
+const PRELOAD = join(import.meta.dir, 'fal-preload.ts')
 
 const thrown = (act: () => unknown): string => {
 	try {
@@ -17,6 +33,61 @@ describe('config', () => {
 		const said = thrown(() => fal({ apiKey: 'abc:real-key-by-mistake' }))
 		expect(said).toContain('must be a reference')
 		expect(said).not.toContain('real-key-by-mistake')
+	})
+
+	test('refuses raw R2 secrets without repeating them and normalizes prefix', () => {
+		const akErr = thrown(() =>
+			r2({
+				accountId: 'acct123',
+				bucket: 'media',
+				accessKeyId: 'raw-access-key-secret',
+				secretAccessKey: 'env:R2_SECRET_ACCESS_KEY',
+			}),
+		)
+		expect(akErr).toContain('must be a reference')
+		expect(akErr).not.toContain('raw-access-key-secret')
+
+		const skErr = thrown(() =>
+			r2({
+				accountId: 'acct123',
+				bucket: 'media',
+				accessKeyId: 'env:R2_ACCESS_KEY_ID',
+				secretAccessKey: 'raw-secret-access-key',
+			}),
+		)
+		expect(skErr).toContain('must be a reference')
+		expect(skErr).not.toContain('raw-secret-access-key')
+
+		const badPrefix = thrown(() =>
+			r2({
+				accountId: 'acct123',
+				bucket: 'media',
+				accessKeyId: 'env:R2_ACCESS_KEY_ID',
+				secretAccessKey: 'env:R2_SECRET_ACCESS_KEY',
+				prefix: '../escape',
+			}),
+		)
+		expect(badPrefix).toContain('..')
+
+		const storage = r2({
+			accountId: 'acct123',
+			bucket: 'my-bucket',
+			accessKeyId: 'env:R2_ACCESS_KEY_ID',
+			secretAccessKey: 'env:R2_SECRET_ACCESS_KEY',
+			prefix: '/pica/assets/',
+		})
+		const config = definePica({
+			providers: [fal({ apiKey: 'env:FAL_KEY' })],
+			storage,
+		})
+		expect(config.storage).toEqual({
+			kind: 'r2',
+			accountId: 'acct123',
+			bucket: 'my-bucket',
+			accessKeyId: 'env:R2_ACCESS_KEY_ID',
+			secretAccessKey: 'env:R2_SECRET_ACCESS_KEY',
+			prefix: 'pica/assets',
+		})
 	})
 
 	test('has a budget unless told otherwise, and tells accounts apart by name', () => {
@@ -43,4 +114,241 @@ test('a secret that was read is hidden from then on', async () => {
 	)
 	expect(mask(`bearer ${value}`)).toBe('bearer [secret]')
 	delete process.env.PICA_TEST_SECRET
+})
+
+describe('pica config.init and pica config.check', () => {
+	const FAL_SECRET = 'fal-secret-never-shown'
+	const R2_AK = 'r2-ak-never-shown'
+	const R2_SK = 'r2-sk-never-shown'
+
+	let fakeFal: FakeFal
+	let fakeS3: FakeS3
+	let dir: string
+
+	beforeEach(() => {
+		fakeFal = new FakeFal()
+		fakeS3 = new FakeS3({
+			bucket: 'pica-assets',
+			accessKeyId: R2_AK,
+			secretAccessKey: R2_SK,
+		})
+		fakeFal.s3 = fakeS3
+		dir = mkdtempSync(join(tmpdir(), 'pica-cfg-'))
+		mkdirSync(join(dir, 'bin'))
+		symlinkSync(join(import.meta.dir, 'fake-mcpx.ts'), join(dir, 'bin', 'mcpx'))
+	})
+
+	afterEach(() => {
+		fakeFal.stop()
+		rmSync(dir, { recursive: true, force: true })
+	})
+
+	async function pica(
+		args: string[],
+		envOverrides: Record<string, string | undefined> = {},
+	) {
+		const env: Record<string, string | undefined> = {
+			...process.env,
+			PATH: `${join(dir, 'bin')}:${process.env.PATH}`,
+			PICA_HOME: join(dir, 'home'),
+			XDG_CACHE_HOME: join(dir, 'cache'),
+			PICA_TEST_FAL: fakeFal.url,
+			FAL_KEY: undefined,
+			R2_ACCESS_KEY_ID: undefined,
+			R2_SECRET_ACCESS_KEY: undefined,
+			...envOverrides,
+		}
+		const cleanEnv = Object.fromEntries(
+			Object.entries(env).filter(
+				(entry): entry is [string, string] => typeof entry[1] === 'string',
+			),
+		)
+		const proc = Bun.spawn(
+			[process.execPath, '--preload', PRELOAD, BIN, ...args],
+			{
+				cwd: dir,
+				stdin: 'ignore',
+				stdout: 'pipe',
+				stderr: 'pipe',
+				env: cleanEnv,
+			},
+		)
+		const [stdout, stderr, code] = await Promise.all([
+			new Response(proc.stdout).text(),
+			new Response(proc.stderr).text(),
+			proc.exited,
+		])
+		const text = stdout + stderr
+		for (const secret of [FAL_SECRET, R2_AK, R2_SK]) {
+			expect(text).not.toContain(secret)
+		}
+		return { stdout, stderr, text, code }
+	}
+
+	test('config.init writes a working config for FAL_KEY + mcpx Higgsfield accounts and refuses to overwrite', async () => {
+		const init = await pica(['config.init'], {
+			FAL_KEY: FAL_SECRET,
+			PICA_TEST_MCPX_ACCOUNTS: 'work:ready,spare:reauth_required',
+		})
+		expect(init.code).toBe(0)
+		expect(init.stdout).toContain('pica.config.ts')
+		expect(init.stdout).toContain('usdPerCredit')
+		expect(init.stdout).toContain('spare')
+		expect(init.stdout).toContain('pica config.check')
+
+		const written = readFileSync(join(dir, 'pica.config.ts'), 'utf8')
+		expect(written).not.toContain(FAL_SECRET)
+		expect(written).toContain("fal({ apiKey: 'env:FAL_KEY' })")
+		expect(written).toContain(
+			"higgsfield({ account: 'work', usdPerCredit: 0.05 })",
+		)
+		expect(written).toContain(
+			"higgsfield({ account: 'spare', usdPerCredit: 0.05 })",
+		)
+		expect(written).toContain(
+			'divide your Higgsfield plan price by the credits',
+		)
+
+		// Generated file loads cleanly through loadConfig.
+		const loaded = await loadConfig(dir)
+		expect(
+			loaded.config.providers.map((p) => `${p.kind}:${p.account}`),
+		).toEqual(['fal:main', 'hf:work', 'hf:spare'])
+
+		// Refuses to replace an existing file.
+		const again = await pica(['config.init'], { FAL_KEY: FAL_SECRET })
+		expect(again.code).toBe(1)
+		expect(again.text).toContain('CONFIG_EXISTS')
+		expect(readFileSync(join(dir, 'pica.config.ts'), 'utf8')).toBe(written)
+	})
+
+	test('config.init works with only Higgsfield accounts or with nothing configured', async () => {
+		// Only Higgsfield
+		const hfOnly = await pica(['config.init'], {
+			PICA_TEST_MCPX_ACCOUNTS: 'work:ready',
+		})
+		expect(hfOnly.code).toBe(0)
+		const hfFile = readFileSync(join(dir, 'pica.config.ts'), 'utf8')
+		expect(hfFile).not.toContain('fal(')
+		expect(hfFile).toContain(
+			"higgsfield({ account: 'work', usdPerCredit: 0.05 })",
+		)
+
+		// Nothing configured
+		rmSync(join(dir, 'pica.config.ts'))
+		const none = await pica(['config.init'], {
+			PICA_TEST_MCPX_NO_HF: '1',
+		})
+		expect(none.code).toBe(0)
+		expect(none.stdout).toContain('Set FAL_KEY')
+		const starter = readFileSync(join(dir, 'pica.config.ts'), 'utf8')
+		expect(starter).toContain("fal({ apiKey: 'env:FAL_KEY' })")
+		expect(starter).not.toContain('higgsfield')
+	})
+
+	test('config.check verifies fal, Higgsfield, local storage and R2 (probe written, read, deleted) with zero paid calls', async () => {
+		writeFileSync(
+			join(dir, 'pica.config.ts'),
+			`import { definePica, fal, higgsfield, r2 } from '@celados/pica/config'
+export default definePica({
+	providers: [
+		fal({ apiKey: 'env:FAL_KEY' }),
+		higgsfield({ account: 'work', usdPerCredit: 0.05 }),
+	],
+	storage: r2({
+		accountId: 'acct123',
+		bucket: 'pica-assets',
+		accessKeyId: 'env:R2_ACCESS_KEY_ID',
+		secretAccessKey: 'env:R2_SECRET_ACCESS_KEY',
+		prefix: 'proj',
+	}),
+})`,
+		)
+		const check = await pica(['config.check'], {
+			FAL_KEY: FAL_SECRET,
+			R2_ACCESS_KEY_ID: R2_AK,
+			R2_SECRET_ACCESS_KEY: R2_SK,
+		})
+		expect(check.code).toBe(0)
+		expect(check.stdout).toContain('fal:main')
+		expect(check.stdout).toContain('hf:work')
+		expect(check.stdout).toContain('r2:acct123/pica-assets/proj')
+		expect(check.stdout).toContain('status: ok')
+		// Never called a paid queue endpoint.
+		expect(fakeFal.sent).toHaveLength(0)
+		// R2 probe wrote, read back, and cleaned up its tiny object.
+		expect(fakeS3.puts.some((k) => k.startsWith('proj/.pica-check-'))).toBe(
+			true,
+		)
+		expect(fakeS3.gets.some((k) => k.startsWith('proj/.pica-check-'))).toBe(
+			true,
+		)
+		expect(fakeS3.deletes.some((k) => k.startsWith('proj/.pica-check-'))).toBe(
+			true,
+		)
+		expect(fakeS3.objects.size).toBe(0)
+	})
+
+	test('config.check exits 0 when at least one provider can generate, reporting broken ones and broken R2 with actions', async () => {
+		writeFileSync(
+			join(dir, 'pica.config.ts'),
+			`import { definePica, fal, higgsfield, r2 } from '@celados/pica/config'
+export default definePica({
+	providers: [
+		fal({ apiKey: 'env:FAL_KEY' }),
+		higgsfield({ account: 'broken', usdPerCredit: 0.05 }),
+	],
+	storage: r2({
+		accountId: 'acct123',
+		bucket: 'pica-assets',
+		accessKeyId: 'env:R2_ACCESS_KEY_ID',
+		secretAccessKey: 'env:R2_SECRET_ACCESS_KEY',
+	}),
+})`,
+		)
+		const check = await pica(['config.check'], {
+			FAL_KEY: FAL_SECRET,
+			PICA_TEST_HF_SIGNED_OUT: 'broken',
+			R2_ACCESS_KEY_ID: 'wrong-ak',
+			R2_SECRET_ACCESS_KEY: 'wrong-sk',
+		})
+		expect(check.code).toBe(0)
+		expect(check.stdout).toContain('fal:main')
+		expect(check.stdout).toContain('hf:broken')
+		expect(check.stdout).toContain('status: error')
+		expect(check.stdout).toContain('Sign in to Higgsfield')
+		expect(check.stdout).toContain('HTTP 403')
+		expect(check.stdout).not.toContain('wrong-ak')
+		expect(check.stdout).not.toContain('wrong-sk')
+	})
+
+	test('config.check exits 1 when nothing can generate', async () => {
+		fakeFal.invalidKeys.add(FAL_SECRET)
+		writeFileSync(
+			join(dir, 'pica.config.ts'),
+			`import { definePica, fal, higgsfield } from '@celados/pica/config'
+export default definePica({
+	providers: [
+		fal({ apiKey: 'env:FAL_KEY' }),
+		higgsfield({ account: 'out', usdPerCredit: 0.05 }),
+	],
+})`,
+		)
+		const check = await pica(['config.check'], {
+			FAL_KEY: FAL_SECRET,
+			PICA_TEST_HF_SIGNED_OUT: 'out',
+		})
+		expect(check.code).toBe(1)
+		expect(check.text).toContain('NOTHING_READY')
+		expect(check.text).toContain('fal refused the key (HTTP 401)')
+		expect(check.text).toContain('Replace the key at env:FAL_KEY')
+		expect(check.text).toContain('Sign in to Higgsfield')
+
+		// Default config with no FAL_KEY also exits 1 cleanly.
+		rmSync(join(dir, 'pica.config.ts'))
+		const noKey = await pica(['config.check'])
+		expect(noKey.code).toBe(1)
+		expect(noKey.text).toContain('NOTHING_READY')
+		expect(noKey.text).toContain('env:FAL_KEY')
+	})
 })
