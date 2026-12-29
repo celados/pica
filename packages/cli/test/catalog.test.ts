@@ -424,6 +424,17 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 		)
 		expect(decl).toContain('mask_url?: File | string')
 
+		// The catalog is attached beside the ledger, and still cannot be written.
+		await expect(
+			executeQuery(
+				'WITH mine AS (SELECT id FROM jobs) DELETE FROM cat.models WHERE id NOT IN mine',
+				{
+					openLedgerAndFiles: () => ({ ledger, files }),
+					catalog: { cacheDir, skipBackgroundRefresh: true },
+				},
+			),
+		).rejects.toThrow(/readonly/u)
+
 		// hf model renders with default credits
 		const hfSpec = await executeQuery(
 			"SELECT spec('hf:studio/motion-v1') AS decl",

@@ -6,7 +6,6 @@ import { renderSpecs } from '@celados/pica-core/spec'
 import { normalizeTask } from '@celados/pica-core/types'
 import { formatExternalPrice } from '@celados/pica-fal/pricing'
 import { Database } from 'bun:sqlite'
-import { pathToFileURL } from 'node:url'
 
 import type { LocalFiles } from '../files/local.ts'
 import type { Ledger } from '../ledger/ledger.ts'
@@ -347,9 +346,9 @@ export async function executeQuery(
 		if (usage.usesLedger) {
 			const { ledger, files } = options.openLedgerAndFiles()
 			db = openViews(ledger, files)
-			db.query('ATTACH DATABASE ? AS cat').run(
-				`${pathToFileURL(ensured.dbPath).href}?mode=ro`,
-			)
+			// A plain path: SQLite on Linux is built without file: URIs.
+			db.query('ATTACH DATABASE ? AS cat').run(ensured.dbPath)
+			db.run('PRAGMA query_only = ON;')
 			const metaRow = db
 				.query("SELECT value FROM cat.catalog_meta WHERE key = 'generated_at'")
 				.get() as { value?: unknown } | null
