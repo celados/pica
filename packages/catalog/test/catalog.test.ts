@@ -434,6 +434,14 @@ describe('incremental builder, races, cut-short lists, and pruning', () => {
 				maxWaitMs: 5,
 			})
 
+		const cut = await collectFalCatalogIncremental({
+			previous: [prev, { ...prev, id: 'fal:acme/unseen' }],
+			fetch: async () => Response.json({ models: [], has_more: true }),
+			paceMs: 0,
+		})
+		expect(cut.listComplete).toBe(false)
+		expect(cut.models).toHaveLength(2)
+
 		const failed = await collect([prev])
 		expect(failed.models[0]!.inputSchema).toEqual(prev.inputSchema)
 		expect(failed.models[0]!.updatedAt).toBe('2026-12-01T00:00:00Z')

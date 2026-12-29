@@ -376,7 +376,12 @@ export async function collectFalCatalogIncremental(
 			{ concurrency: 1, paceMs, signal: options.signal },
 			async (chunk) => {
 				try {
-					const batch = await fetchPricingBatch(chunk, apiKey, reqOpts)
+					const batch = await fetchPricingBatch(chunk, apiKey, {
+						...reqOpts,
+						...(options.maxWaitMs !== undefined
+							? { maxWaitMs: options.maxWaitMs }
+							: {}),
+					})
 					for (const [endpoint, price] of batch ?? [])
 						prices.set(endpoint, price)
 					// Only a refused batch is taken apart. One that ran into the limit

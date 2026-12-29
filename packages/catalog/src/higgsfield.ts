@@ -383,7 +383,13 @@ async function listHiggsfieldModelsPartial(
 				value.next_page_token.length > 0
 					? value.next_page_token
 					: undefined
-			if (value.has_more !== true || !nextToken || nextToken === after) break
+			if (value.has_more !== true) break
+			if (!nextToken || nextToken === after || page + 1 === MAX_LIST_PAGES)
+				return {
+					items,
+					complete: false,
+					error: `Higgsfield models_explore(list, type=${type}) stopped before its last page`,
+				}
 			after = nextToken
 		}
 	}

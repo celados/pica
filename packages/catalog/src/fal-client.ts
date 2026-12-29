@@ -230,13 +230,17 @@ export async function listActiveModelsPartial(
 
 		options.onPage?.({ page, count: entries.length })
 
+		if (body.has_more === false) return { entries, complete: true }
 		if (
-			body.has_more !== true ||
 			typeof body.next_cursor !== 'string' ||
 			body.next_cursor.length === 0 ||
 			seenCursors.has(body.next_cursor)
 		) {
-			return { entries, complete: true }
+			return {
+				entries,
+				complete: false,
+				error: 'fal catalog list stopped without saying it was the last page',
+			}
 		}
 		seenCursors.add(body.next_cursor)
 		cursor = body.next_cursor
@@ -324,7 +328,7 @@ export async function fetchOpenApiBatch(
 export async function fetchPricingBatch(
 	endpoints: readonly string[],
 	key: string,
-	options: RequestOptions = {},
+	options: RequestOptions & { maxWaitMs?: number } = {},
 ): Promise<Map<string, ExternalPrice> | null> {
 	const batch = endpoints.slice(0, PRICING_BATCH_MAX)
 	const out = new Map<string, ExternalPrice>()
@@ -336,7 +340,7 @@ export async function fetchPricingBatch(
 	const response = await readPatiently(url.toString(), authHeaders(key), {
 		...options,
 		timeoutMs: 20_000,
-		maxWaitMs: 16_000,
+		maxWaitMs: options.maxWaitMs ?? 16_000,
 		retryTransient: true,
 	})
 	if ([400, 404, 422].includes(response.status)) {
