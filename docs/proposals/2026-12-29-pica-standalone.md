@@ -5,7 +5,7 @@ description: >
   Pica 从 Delta 拆成独立项目：一个不需要账号的 CLI，agent 用 SQL 查、用 REPL 脚本生成；
   provider 和 storage 是两道可替换的接口，去重账本在本机。云端仍在 Delta，以 provider 身份接入。
 status: draft # draft | accepted | superseded
-version: 0.6
+version: 0.7
 generated: { by: claude-code/claude-opus-5-6, at: '2026-12-29T00:00:00+08:00' }
 stale_after: 2027-03-31
 tags: [pica, aigc, cli, repl, byok, idempotency]
@@ -188,10 +188,8 @@ stateDiagram-v2
 // pica.config.ts，从当前目录向上找，随脚本进 Git
 import { definePica, fal, picaCloud, r2 } from '@celados/pica/config'
 
-const mine = fal.account({ name: 'main', apiKey: 'env:FAL_KEY' })
-
 export default definePica({
-	providers: [fal(mine)], // 每种 provider 最多一个账号，前缀决定用谁
+	providers: [fal({ apiKey: 'env:FAL_KEY' })], // 每种 provider 最多一个账号，前缀决定用谁
 	outDir: './public/assets', // pull() 的默认去处，默认 ./pica-files
 	storage: r2({ … }), // 可选：本地之外再存一份
 	budget: { perRunUsd: 5, perDayUsd: 20 },
@@ -201,13 +199,13 @@ export default definePica({
 - 这就是项目级配置，不另设 `pica.json`。
 - 密钥只能是引用：`env:`、`file:`、`latch://`，写明文直接拒绝。做法照搬 tap。
 - 没有配置文件时，若有 `FAL_KEY` 环境变量，等价于上面的默认配置。装完就能用。
-- **尝试绑定账号名**（`fal:main`），轮换 key 不影响恢复。配置里找不到原账号时报错并说明缺哪个，不会换到别的账号继续。
+- **尝试绑定账号名**（`fal:main`，来自 `fal({ account: 'main', … })`，不写就是 `main`），轮换 key 不影响恢复。配置里找不到原账号时报错并说明缺哪个，不会换到别的账号继续。
 - **预算**在 §5 第 3 步的事务里核对，并发进程不会一起越线。
   - `perDayUsd` 是主要的闸门：累计当天全部尝试，含作废的；花费未知的按报价计。
   - `perRunUsd` 只管一次命令，防一段脚本写错。重跑会重新计，由每日上限兜底。
   - 超出时只停新的发送，已付费的任务照常收完。
   - 两者按报价控制。报价标为 `estimate` 的模型（§8）可能超出，结算后计入当天。
-  - **报不出价的模型默认拒绝**，要在配置里逐个写明：`budget.allowUnpriced: ['fal:…']`。
+  - **报不出价的模型默认拒绝**，要在配置里逐个写明：`budget.allowUnpriced: ['fal:…']`。360 个 fal 模型里能报价的约一半（2026-12-29），其余按 `units`、计算秒或输出时长计费，提交前没有依据。`peek` 里仍能看到单价。
 
 ## 7. 接口
 
@@ -308,6 +306,7 @@ type Job<Response> = {
 - **只要一个文件，或要指定文件名**：`clip.result.video.pull('./out/hero.mp4')`。
 - **取以前的任务**：命令行用 `pica job.pull job_…`；脚本里用 `job('job_…')`，得到同样的 job，可以接着当输入。没做完就接着等，但绝不触发新的生成。
 - 重复 pull 无害：内容相同就跳过。
+- **`file`、`job` 可以被脚本里的变量遮住**：`const job = await generate(…)` 是最自然的写法，不能报错。
 - **两处容易写错，当场提示**：把整个 job 当文件传，报错并指出该用 `job.result.<字段>`；同一轮用完全相同的参数调两次，提醒想要另一张要写 `{ take: 1 }`。
 
 ### 文件
@@ -336,10 +335,10 @@ type Job<Response> = {
 
 - **无会话**：重跑就能恢复变量，不需要 session id。脚本文件是可提交的产物。
 - **只有三种副作用**：生成、push、pull，都按内容去重。没有 `fetch`、`import`。
-- **等不完就重跑**：单轮默认等 100 秒（低于 agent 常见的 120 秒命令时限），未完成则以 `PENDING` 结束，附 job id 和建议的再次检查时间。任务在厂商侧继续。
+- **等不完就重跑**：单轮默认等 85 秒，再留 30 秒给已发出的请求收回执（合计低于 agent 常见的 120 秒命令时限）；`PICA_WAIT_SECONDS` 可调。未完成则以 `PENDING` 结束，附 job id 和可以原样执行的命令。任务在厂商侧继续。
 - **脚本只能捕获已经定案的失败**（`rejected`、`failed`），因为重跑时它们不变，换备用模型的分支也就稳定。`PENDING`、`unknown`、账号错误、预算用尽都由宿主直接终止本轮，脚本接不住。否则一个 `try/catch` 就会让备用模型被白付一次。
 - **终止时不丢回执**：先关闭发送资格，还在准备的调用不会再发出；已发出的提交用自己的限时信号，不随本轮取消，宿主等它存好回执再退出。argc 现在的 `stop()` 会取消全部并只等 250 毫秒，不能直接拿来用。
-- **没有时钟和随机数**：它们会让提示词每次不同，配合“超时就重跑”等于反复付费。在运行环境里移除，lint 只负责把报错说清楚。
+- **没有时钟和随机数**：它们会让提示词每次不同，配合“超时就重跑”等于反复付费。运行前检查语法树，拒绝无参 `new Date()`、`Date.now`、`Math.random`、`crypto`，以及给 `Date`、`Math` 起别名。没有在运行环境里移除：沙箱没有 `globalThis`，也没有 `eval` 可绕，检查语法树就够，还能指出行列。
 - **脚本契约：重跑时输入要相同。** `pull` 不得覆盖本轮读过的文件；要固定旧素材，写 `file('sha256:…')`，不写本机绝对路径。
 - **重跑的是同一个文件，不是重新写一遍。** agent 重新输出脚本时多一个空格，提示词就变了，会再付一次。所以 `repl` 直接收脚本文件；从 stdin 传入的，本轮未完成时先存成文件，提示里给出可以原样执行的 `Next: pica repl <文件>`。
 - **调用次数上限**调高到不妨碍正常批量。真超限时提示拆分脚本，不提示重跑，因为重跑同样会超限。
@@ -359,12 +358,12 @@ type Job<Response> = {
 
 - 目录：`models`（含跨 provider 统一的 `task`、`takes`、`makes` 三列，后两列是输入、输出的媒介；只用于查找，不参与调用）、`model_fields`（`dir`、`path`、`type`、`required`、`is_file`）、`examples`（厂商自带的示例提示词，抽查中 259 个有提示词的模型里 241 个有）、`rates`。
 - 账本：`jobs`（提示词单独成列）、`attempts`、`files`（含本地 `path`）、`spend`。
-- 模型说明、示例和历史提示词可全文检索。
+- 模型说明、示例和历史提示词可全文检索（第 3 步）。
 - `pica query --help` 直接列出全部视图和列，附检索示例，agent 不必先查表结构。
 
 目录是一份随版本发布的快照，由 CI 定期生成：fal 的列表接口有频率限制，不适合每台机器自己全量拉。`peek` 和 `generate` 始终用实时 schema。
 
-视图是明确挑选的列，不含 `wire`、`ticket`、`draft` 和 `source_url`，因为里面可能有仍然有效的签名地址。
+查询读的是账本的内存副本，怎么写都改不到账本。视图是明确挑选的列，不含 `wire`、`ticket`、`draft` 和 `source_url`，因为里面可能有仍然有效的签名地址。
 
 ## 9. 云端叠加与应用
 
@@ -382,7 +381,7 @@ type Job<Response> = {
    - 账本与执行器，配假 provider。
    - `File` 与 `{"$file"}`，SVG 放开；`peek` 渲染原生 schema，本地校验参数；fal 实现 `describe`、`prepare` 和文件标记；修正报价标记；不认识的 fal 状态算读取异常而不是等待。
    - 移出精选目录和映射（`catalog.ts` 的模型表、`routes.ts`），Delta 自带的那份继续用；其中的计价公式改写成按 endpoint 的计价补充。`pica peek` 改为 `fal:…`。
-   - argc-repl 补一个通用能力：宿主终止本轮。引擎内部已有不可捕获的 `stop()`（`CALL_LIMIT` 在用），要开放给宿主，并把“停收新调用”与“取消在途调用”分开。时钟和随机数由 Pica 自己的 prelude 移除，不用改 argc。
+   - argc-repl 补一个通用能力：宿主终止本轮。引擎内部已有不可捕获的 `stop()`（`CALL_LIMIT` 在用），要开放给宿主，并把“停收新调用”与“取消在途调用”分开。时钟和随机数由 Pica 自己的语法检查拒绝，不用改 argc。
    - 验收：oracle 测试在任意交错的崩溃、丢应答、并发、作废和重跑下，下面的不变量全部成立。
 2. **一次真实生成**：`fal:` 模型、`repl`、`pull`、`job.*`、顺带收尾、预算、只含账本的 `query`。
    - 先花几分钱实测 §11 的待验证项。
@@ -390,11 +389,16 @@ type Job<Response> = {
 3. **找得到，换得了**：目录快照与完整 `query`、`plan`、`config.*`、R2。
    - 验收：两个模型家族的 agent 零知识完成同一任务书；R2 与 fs 跑同一套存储契约测试。
 4. **云端接入**：发布两个包，`apps/pica` 改用它们，积分与加价移到 Convex 侧；`picaCloud` provider 与 `auth.*`；云端按尝试 id 幂等。
-5. **切换团队 CLI**：先查云端近期是否还有直接调用 `job.submit` 或 HTTP 接口的；有，就为它们保留旧身份的查找。再停收新的 YAML 清单，等在途的跑完，再删 Delta 的 `cli/` 和清单后端（`reconcile.ts`、`manifests` 等表）。
+5. **Higgsfield**：走它的 MCP，写作 `hf:<model>`。只验证了接口形状，没有花过钱。
+   - `generate_{image,video,audio,3d}` 只是提交通道，真正的模型在 `params.model`；按模型的输出类型选工具，签名取自 `models_explore`。`*_batch` 不用：每个任务要有自己的身份和花费。
+   - `medias[].value` 填 `File`，提交前换成它的素材 id。报价用 `estimate_*_cost`，实际花费取 `job_status` 的 credits，按配置里“一个 credit 值多少美元”折算。
+   - 不收 `model: "auto"` 和大于 1 的 `count`（用 `take`）。付款方式放账号配置。必须固定账号：换账号查不到原任务。
+   - 未定：应答丢失后怎么对账。历史里的参数已补上默认值，不能直接比较；先试把尝试 id 放进 `run_id`。
+6. **切换团队 CLI**：先查云端近期是否还有直接调用 `job.submit` 或 HTTP 接口的；有，就为它们保留旧身份的查找。再停收新的 YAML 清单，等在途的跑完，再删 Delta 的 `cli/` 和清单后端（`reconcile.ts`、`manifests` 等表）。
 
-第 5 步之前，Delta 里的旧 `pica` 照常可用，fal 协议代码会短暂重复，改动只在本仓库做。精选目录始终归 Delta。
+第 6 步之前，Delta 里的旧 `pica` 照常可用，fal 协议代码会短暂重复，改动只在本仓库做。精选目录始终归 Delta。
 
-不迁移云端的旧任务身份：旧清单在新 CLI 里跑不了，不会有人原样重跑；旧成品可以当素材引用。Delta 仓库里除 `apps/pica` 自身外没有调用方，仓库外的由第 5 步检查。
+不迁移云端的旧任务身份：旧清单在新 CLI 里跑不了，不会有人原样重跑；旧成品可以当素材引用。Delta 仓库里除 `apps/pica` 自身外没有调用方，仓库外的由第 6 步检查。
 
 一处能力变化：旧清单由服务器一路推进到底，新脚本退出后只有已提交的那一步继续，下游要等下次运行。
 

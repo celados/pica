@@ -1,17 +1,36 @@
 import { defineArgc } from '@celados/argc'
+import { createRepl } from '@celados/argc-repl'
 
 import packageJson from '../package.json' with { type: 'json' }
 
-// The whole CLI in one declaration. `query`, `plan` and `repl` land with
-// docs/proposals/2026-12-29-pica-standalone.md; commands load lazily.
+// The whole CLI in one declaration; commands load lazily. `plan`, `config.*`
+// and the model catalog land with docs/proposals/2026-12-29-pica-standalone.md.
 export default defineArgc({
 	name: 'pica',
 	version: packageJson.version,
 	description: 'Generate images, video and audio from code an agent writes',
-	summary:
-		'`pica peek fal:<endpoint>…` prints native params and response types for one or more fal models.',
-	docs: ['./docs/*.md'],
+	summary: `1. See a model's parameters: \`pica peek fal:<endpoint>\`.
+2. Write a script and run it: \`pica repl <file.js>\`.
+
+\`\`\`js
+const hero = await generate('fal:fal-ai/flux/schnell', { prompt: 'a red bicycle' })
+await hero.pull('./public/hero')
+hero
+\`\`\`
+
+The same request is never paid for twice. Run the same file again until it finishes: what is done is reused, what is running is picked up. Do not rewrite the prompt on the way, that is another job.
+
+Read \`guide.md\` before your first script, \`pica.d.ts\` for \`generate\` / \`file\` / \`job\`, \`config.d.ts\` for pica.config.ts.`,
+	docs: ['./docs/*.md', './docs/*.d.ts'],
 	commands: {
 		peek: () => import('./commands/peek.ts'),
+		repl: createRepl({
+			guestDescription:
+				'Run a script with generate(model, params), file(from) and job(id). From a file: `pica repl <file.js>`.',
+			host: () => import('./repl/host.ts'),
+			modules: {},
+		}),
+		job: () => import('./commands/job.ts'),
+		query: () => import('./commands/query.ts'),
 	},
 })

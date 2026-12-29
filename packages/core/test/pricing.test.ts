@@ -69,8 +69,25 @@ describe('external fal rate cards', () => {
 		['second', { seconds: 4.2 }, [{ meter: 'second', quantity: 5 }], 'exact'],
 		['seconds', {}, null, null],
 		['megapixels', { num_images: 2 }, null, null],
+		[
+			'megapixels',
+			{ image_size: { width: 1536, height: 1024 }, num_images: 2 },
+			[{ meter: 'megapixel', quantity: 4 }],
+			'exact',
+		],
+		[
+			'megapixels',
+			{ image_size: 'square' },
+			[{ meter: 'megapixel', quantity: 1 }],
+			'estimate',
+		],
 		['1000 tokens', { duration: 5 }, null, null],
-		['1000 characters', { text: 'hi' }, null, null],
+		[
+			'1000 characters',
+			{ text: 'hi' },
+			[{ meter: 'character', quantity: 2 }],
+			'exact',
+		],
 		['minutes', { duration: 30 }, null, null],
 		['units', {}, null, null],
 		['compute seconds', { duration: 5 }, null, null],
@@ -88,6 +105,22 @@ describe('external fal rate cards', () => {
 			expect(estimate?.bound ?? null).toBe(bound)
 		},
 	)
+
+	it('leans on a model default for the price only, and says so', () => {
+		const card = externalRateCard({
+			endpoint: 'owner/vid',
+			price: { unitPrice: 0.1, unit: 'seconds' },
+			now: NOW,
+		})!
+		expect(externalEstimate(card, {}, { duration: '5' })).toEqual({
+			usage: [{ meter: 'second', quantity: 5 }],
+			bound: 'estimate',
+		})
+		expect(externalEstimate(card, { duration: 8 }, { duration: '5' })).toEqual({
+			usage: [{ meter: 'second', quantity: 8 }],
+			bound: 'exact',
+		})
+	})
 
 	it('measures delivered images by file count and preserves non-image usage', () => {
 		const imageCard = externalRateCard({

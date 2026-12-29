@@ -33,6 +33,7 @@ import {
 	sanitizeError,
 	SUBMIT_TIMEOUT_MS,
 	uploadToFalStorage,
+	type ExternalPrice,
 	type FetchLike,
 } from './client.ts'
 import { INPUT_FILE_OVERRIDES, isBase64InputField } from './openapi.ts'
@@ -49,8 +50,11 @@ const SIGNED_URL_TTL_SECONDS = 24 * 60 * 60
 export type FalProviderOptions = {
 	/** Account label (e.g. `'main'`), forming `Provider.id = 'fal:<account>'`. */
 	account: string
-	/** fal API key; never written into wire, tickets, logs or errors. Optional for read-only `describe`. */
-	apiKey?: string
+	/**
+	 * fal API key, or how to read it, asked for once and only when needed. Never
+	 * written into wire, tickets, logs or errors. Optional for `describe`.
+	 */
+	apiKey?: string | (() => Promise<string>)
 	/** Injectable fetch implementation for testing or custom runtimes. */
 	fetch?: FetchLike
 	/** Injectable clock for rate card dates. */
@@ -87,6 +91,20 @@ function parseWire(wire: Wire): {
 		throw new Error('Invalid fal wire input')
 	}
 	return { endpoint, input }
+}
+
+/** What the model uses for a field the caller left out, by its own schema. */
+function defaultsOf(
+	schema: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+	const fields = isRecord(schema?.properties) ? schema.properties : {}
+	return Object.fromEntries(
+		Object.entries(fields).flatMap(([name, field]) =>
+			isRecord(field) && field.default !== undefined && field.default !== null
+				? [[name, field.default]]
+				: [],
+		),
+	)
 }
 
 function abortIfNeeded(signal: AbortSignal): void {
@@ -260,10 +278,34 @@ async function resolveInputFiles(args: {
 export function createFalProvider(options: FalProviderOptions): Provider {
 	const account = options.account.trim()
 	if (!account) throw new Error('fal account name must not be empty')
-	const apiKey = options.apiKey ?? ''
+	const source = options.apiKey ?? ''
+	let reading: Promise<string> | null = null
+	const readKey = async (): Promise<string> => {
+		if (typeof source === 'string') return source
+		reading ??= source()
+		return await reading
+	}
 	const fetchImpl = options.fetch ?? fetch
 	const now = options.now ?? (() => new Date())
 	const specCache = new Map<string, { model: Model; expiresAt: number }>()
+	const priceCache = new Map<
+		string,
+		{ price: Promise<ExternalPrice | null>; expiresAt: number }
+	>()
+
+	/** Many requests for one model ask for its price once. */
+	const priceOf = async (endpoint: string, signal: AbortSignal) => {
+		const ts = now().getTime()
+		const cached = priceCache.get(endpoint)
+		if (cached && cached.expiresAt > ts) return await cached.price
+		const apiKey = await readKey()
+		const price = apiKey
+			? fetchPricing(endpoint, apiKey, { fetch: fetchImpl, signal })
+			: Promise.resolve(null)
+		priceCache.set(endpoint, { price, expiresAt: ts + SPEC_CACHE_TTL_MS })
+		price.catch(() => priceCache.delete(endpoint))
+		return await price
+	}
 
 	const describe = async (
 		model: string,
@@ -274,7 +316,8 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 		const cached = specCache.get(model)
 		if (cached && cached.expiresAt > ts) return cached.model
 
-		const fetched = await fetchSpec(model, apiKey || undefined, {
+		// Schemas are public: no key is read for one.
+		const fetched = await fetchSpec(model, undefined, {
 			fetch: fetchImpl,
 			signal,
 		})
@@ -315,14 +358,7 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 			}
 		}
 
-		if (!apiKey) {
-			return { request: preparedRequest, price: null }
-		}
-
-		const livePrice = await fetchPricing(endpoint, apiKey, {
-			fetch: fetchImpl,
-			signal,
-		})
+		const livePrice = await priceOf(endpoint, signal)
 		if (!livePrice) return { request: preparedRequest, price: null }
 
 		const rateCard = externalRateCard({
@@ -332,7 +368,12 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 		})
 		if (!rateCard) return { request: preparedRequest, price: null }
 
-		const estimate = externalEstimate(rateCard, request.input)
+		const model = await describe(endpoint, signal)
+		const estimate = externalEstimate(
+			rateCard,
+			request.input,
+			defaultsOf(model?.inputSchema),
+		)
 		if (!estimate) return { request: preparedRequest, price: null }
 
 		return {
@@ -346,6 +387,7 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 		turn: SubmitTurn,
 	): Promise<Submitted> => {
 		const { endpoint, input } = parsePrepared(prepared)
+		const apiKey = await readKey()
 		if (!apiKey) {
 			return { kind: 'account', message: 'fal API key is missing' }
 		}
@@ -406,6 +448,12 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 			}
 		}
 		void wire
+		let apiKey: string
+		try {
+			apiKey = await readKey()
+		} catch (error) {
+			return { kind: 'no_answer' as const, reason: sanitizeError(error) }
+		}
 		return await pollQueue(apiKey, statusUrl, responseUrl, {
 			fetch: fetchImpl,
 			signal,
@@ -432,7 +480,7 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 			lookup: async (wire, sentAt, signal) => {
 				const parsed = parseWire(wire)
 				return await lookupRequests(
-					apiKey,
+					await readKey(),
 					parsed.endpoint,
 					parsed.input,
 					sentAt,

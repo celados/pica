@@ -482,6 +482,24 @@ export class Ledger {
 			.immediate()
 	}
 
+	/** Everything a person may query: no request as sent, no address that may still be signed. */
+	tables() {
+		const all = (sql: string) =>
+			this.#db.query<Record<string, string | number | null>, []>(sql).all()
+		return this.#db.transaction(() => ({
+			jobs: all('SELECT id, model, take, input, created_at FROM jobs'),
+			attempts: all(
+				`SELECT id, job_id, provider, run_id, state, result, failure, trouble,
+				 quoted_nano_usd, cost_nano_usd, claimed_at, sent_at, settled_at,
+				 dismissed_at FROM attempts`,
+			),
+			files: all(
+				`SELECT sha256, content_type, bytes, width, height, duration_seconds,
+				 fps, created_at FROM files`,
+			),
+		}))()
+	}
+
 	file(sha256: string): FileFacts | null {
 		const row = this.#db
 			.query<
@@ -508,6 +526,17 @@ export class Ledger {
 				: { durationSeconds: row.duration_seconds }),
 			...(row.fps === null ? {} : { fps: row.fps }),
 		}
+	}
+
+	/** The last bytes this address gave, for when it no longer answers. */
+	fileFrom(url: string): string | null {
+		return (
+			this.#db
+				.query<{ sha256: string }, [string]>(
+					'SELECT sha256 FROM files WHERE source_url = ? ORDER BY created_at DESC LIMIT 1',
+				)
+				.get(url)?.sha256 ?? null
+		)
 	}
 
 	sourceOf(sha256: string): string | null {

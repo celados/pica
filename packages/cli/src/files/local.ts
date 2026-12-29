@@ -10,7 +10,14 @@ import {
 } from '@celados/pica-core/media-type'
 import { probeMedia } from '@celados/pica-core/probe'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs'
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	realpathSync,
+	rmSync,
+	statSync,
+} from 'node:fs'
 import { open, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -23,6 +30,8 @@ export type FileStore = Pick<Storage, 'has' | 'get'> & {
 		signal: AbortSignal,
 	): Promise<FileFacts>
 }
+
+const ABANDONED_MS = 24 * 60 * 60_000
 
 const OCTET_STREAM = 'application/octet-stream'
 
@@ -50,6 +59,18 @@ export class LocalFiles implements FileStore, Storage {
 		mkdirSync(join(root, 'tmp'), { recursive: true })
 		this.#root = realpathSync(root)
 		this.id = `fs:${this.#root}`
+		this.#sweep()
+	}
+
+	/** What a killed process was still writing, once nobody can be. */
+	#sweep() {
+		const folder = join(this.#root, 'tmp')
+		for (const name of readdirSync(folder)) {
+			const path = join(folder, name)
+			const stat = statSync(path, { throwIfNoEntry: false })
+			if (stat && Date.now() - stat.mtimeMs > ABANDONED_MS)
+				rmSync(path, { force: true })
+		}
 	}
 
 	/** Where a hash is on disk; null when it is not. */
