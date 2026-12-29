@@ -1,5 +1,6 @@
 import type { JobRequest } from '@celados/pica-core/identity'
 import type { FileFacts, Provider } from '@celados/pica-core/provider'
+import type { Storage } from '@celados/pica-core/storage'
 import type { Model } from '@celados/pica-core/types'
 
 import { domainError } from '@celados/argc'
@@ -17,6 +18,7 @@ import type { Outcome, Stop } from './run/executor.ts'
 
 import { loadConfig } from './config/load.ts'
 import { LocalFiles } from './files/local.ts'
+import { R2Storage } from './files/r2.ts'
 import { Ledger } from './ledger/ledger.ts'
 import { dataDir } from './paths.ts'
 import { Run } from './run/executor.ts'
@@ -83,6 +85,32 @@ function providerOf(account: Account): Provider {
 export const providersOf = (config: PicaConfig): Provider[] =>
 	config.providers.map(providerOf)
 
+/** Builds the configured remote storage (second copy), or null when none is set. */
+function storageOf(config: PicaConfig): R2Storage | null {
+	const { storage } = config
+	if (!storage) return null
+	switch (storage.kind) {
+		case 'r2':
+			return new R2Storage({
+				accountId: storage.accountId,
+				bucket: storage.bucket,
+				prefix: storage.prefix,
+				credentials: async () => {
+					const signal = AbortSignal.timeout(30_000)
+					const [accessKeyId, secretAccessKey] = await Promise.all([
+						readSecret(storage.accessKeyId, signal),
+						readSecret(storage.secretAccessKey, signal),
+					])
+					return { accessKeyId, secretAccessKey }
+				},
+			})
+		default: {
+			const _exhaustive: never = storage.kind
+			return _exhaustive
+		}
+	}
+}
+
 /** Said before a job is recorded: without any key, nothing can be sent. */
 async function requireKey(config: PicaConfig, prefix: string) {
 	if (prefix !== 'fal') return
@@ -97,6 +125,7 @@ async function requireKey(config: PicaConfig, prefix: string) {
 export type Bench = {
 	ledger: Ledger
 	files: LocalFiles
+	storage: Storage | null
 	outDir: string
 	/** One run of a command: it stops waiting after `waitMs`. */
 	run(): Run
@@ -115,15 +144,18 @@ export async function openBench(cwd: string): Promise<Bench> {
 	const { config, root } = await loadConfig(cwd)
 	const ledger = openLedger()
 	const files = openFiles()
+	const storage = storageOf(config)
 	const providers = providersOf(config)
 	return {
 		ledger,
 		files,
+		storage,
 		outDir: resolve(root, config.outDir),
 		run: () =>
 			new Run({
 				ledger,
 				files,
+				...(storage ? { storage } : {}),
 				providers,
 				machine,
 				runId: `run_${randomUUID()}`,

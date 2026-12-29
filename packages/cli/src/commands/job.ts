@@ -62,11 +62,15 @@ function refuseUnsettled(bench: Bench, outcomes: Outcome[], next: string) {
 	})
 }
 
-async function follow(bench: Bench, ids: readonly string[]) {
+async function follow(bench: Bench, ids: readonly string[], catchUp = false) {
 	known(bench, ids)
 	const run = bench.run()
 	try {
-		return await Promise.all(ids.map(async (id) => await run.follow(id)))
+		const [outcomes] = await Promise.all([
+			Promise.all(ids.map(async (id) => await run.follow(id))),
+			catchUp ? run.catchUp() : Promise.resolve(),
+		])
+		return outcomes
 	} finally {
 		run.close()
 	}
@@ -104,7 +108,7 @@ export default group(
 			async ({ input }) => {
 				const bench = await openBench(process.cwd())
 				const ids = input.jobs.length ? input.jobs : bench.ledger.inFlight()
-				const outcomes = await follow(bench, ids)
+				const outcomes = await follow(bench, ids, input.jobs.length === 0)
 				refuseUnsettled(
 					bench,
 					outcomes,

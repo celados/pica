@@ -9,6 +9,7 @@ import type {
 	ProviderRequest,
 	Submitted,
 } from '@celados/pica-core/provider'
+import type { Storage } from '@celados/pica-core/storage'
 
 import { filesOf, replaceValues } from '@celados/pica-core/file'
 import { identityOf } from '@celados/pica-core/identity'
@@ -68,6 +69,8 @@ export type Outcome =
 type RunOptions = {
 	ledger: Ledger
 	files: FileStore
+	/** Optional second copy (e.g. R2): written after local is safe, restored before BYTES_LOST. */
+	storage?: Storage
 	providers: Provider[]
 	machine: Machine
 	runId: string
@@ -121,6 +124,10 @@ export class Run {
 	readonly #refused = new Map<string, string>()
 	/** Accounts that were busy, and when to ask them again. */
 	readonly #cooling = new Map<string, number>()
+	/** In-flight mirror uploads in this run, deduplicated by hash. */
+	readonly #mirroring = new Map<string, Promise<void>>()
+	/** Hashes that failed to mirror in this run; retried on a later run. */
+	readonly #mirrorFailed = new Set<string>()
 
 	constructor(options: RunOptions) {
 		this.#o = options
@@ -160,9 +167,18 @@ export class Run {
 
 	/** Follows everything this machine paid for and has not stored, whoever asked. */
 	async harvest(): Promise<Outcome[]> {
-		return await Promise.all(
-			this.#o.ledger.inFlight().map((jobId) => this.follow(jobId)),
-		)
+		const [outcomes] = await Promise.all([
+			Promise.all(this.#o.ledger.inFlight().map((jobId) => this.follow(jobId))),
+			this.catchUp(),
+		])
+		return outcomes
+	}
+
+	/** Best-effort catch-up of files not yet copied to remote storage. */
+	async catchUp(): Promise<void> {
+		const { storage } = this.#o
+		if (!storage) return
+		await this.#mirror(this.#o.ledger.uncopiedFiles(storage.id))
 	}
 
 	async #advance(
@@ -204,16 +220,18 @@ export class Run {
 				return await this.#poll(attempt)
 			case 'delivering':
 				return await this.#store(attempt)
-			case 'done':
-				return (
-					(await this.#missingBytes(attempt)) ?? {
-						kind: 'done',
-						jobId: attempt.jobId,
-						attemptId: attempt.id,
-						result: attempt.result,
-						costNanoUsd: attempt.costNanoUsd,
-					}
-				)
+			case 'done': {
+				const missing = await this.#missingBytes(attempt)
+				if (missing) return missing
+				await this.#mirror(filesOf(attempt.result))
+				return {
+					kind: 'done',
+					jobId: attempt.jobId,
+					attemptId: attempt.id,
+					result: attempt.result,
+					costNanoUsd: attempt.costNanoUsd,
+				}
+			}
 			case 'failed':
 				switch (attempt.failure.kind) {
 					case 'busy': {
@@ -350,9 +368,10 @@ export class Run {
 		let sent = false
 		let answer: Submitted
 		try {
+			const files = await this.#inputFilesOf(input)
 			answer = await provider.submit(prepared, {
 				attemptId: attempt.id,
-				files: this.#inputFilesOf(input),
+				files,
 				signal: this.#abort.signal,
 				send: (wire) => {
 					if (this.#closed || this.#sealed)
@@ -659,16 +678,42 @@ export class Run {
 	}
 
 	/**
-	 * Null when every file of a result is here, or could be fetched again
-	 * unchanged. Lost bytes can be paid for again, so a server that merely does
+	 * Null when every file of a result is here, or could be brought back
+	 * unchanged (from remote storage first, then from the provider's source_url).
+	 * Lost bytes can be paid for again, so a storage or server that merely does
 	 * not answer must not look like one.
 	 */
 	async #missingBytes(
 		attempt: Attempt & { state: 'done' },
 	): Promise<Outcome | null> {
-		const { files, ledger } = this.#o
+		const { files, ledger, storage } = this.#o
 		for (const sha256 of filesOf(attempt.result)) {
 			if (await files.has(sha256)) continue
+			let storageError: string | null = null
+			if (storage) {
+				try {
+					const body = await storage.get(sha256, this.#abort.signal)
+					if (body !== null) {
+						const facts = ledger.file(sha256)
+						if (facts) {
+							await files.put(
+								sha256,
+								body,
+								{ contentType: facts.contentType, size: facts.size },
+								this.#abort.signal,
+							)
+							ledger.addCopy(sha256, storage.id, this.#o.machine.now())
+							continue
+						}
+						await body.cancel().catch(() => {})
+					} else {
+						ledger.deleteCopy(sha256, storage.id)
+					}
+				} catch (error) {
+					if (this.#over()) return this.#pending(attempt.jobId, attempt)
+					storageError = messageOf(error)
+				}
+			}
 			const source = ledger.sourceOf(sha256)
 			try {
 				const facts =
@@ -685,6 +730,14 @@ export class Run {
 					`Its files are not on this machine and cannot be fetched now: ${messageOf(error)}`,
 				)
 			}
+			if (storageError !== null) {
+				return this.#stop(
+					'PROVIDER_UNREACHABLE',
+					attempt.jobId,
+					attempt,
+					`Its files are not on this machine and storage could not be reached: ${storageError}`,
+				)
+			}
 			return this.#stop(
 				'BYTES_LOST',
 				attempt.jobId,
@@ -693,6 +746,43 @@ export class Run {
 			)
 		}
 		return null
+	}
+
+	/** Copies locally safe files to remote storage without ever failing a result. */
+	async #mirror(hashes: readonly string[]): Promise<void> {
+		if (!this.#o.storage || hashes.length === 0) return
+		await Promise.all(hashes.map((sha256) => this.#mirrorOne(sha256)))
+	}
+
+	async #mirrorOne(sha256: string): Promise<void> {
+		const { storage } = this.#o
+		if (!storage || this.#closed || this.#o.machine.now() >= this.#o.deadline)
+			return
+		if (this.#o.ledger.hasCopy(sha256, storage.id)) return
+		if (this.#mirrorFailed.has(sha256)) return
+		const running = this.#mirroring.get(sha256)
+		if (running) return await running
+		const work = (async () => {
+			try {
+				const facts = this.#o.ledger.file(sha256)
+				if (!facts) return
+				const body = await this.#o.files.get(sha256, this.#abort.signal)
+				if (!body) return
+				await storage.put(
+					sha256,
+					body,
+					{ contentType: facts.contentType, size: facts.size },
+					this.#abort.signal,
+				)
+				this.#o.ledger.addCopy(sha256, storage.id, this.#o.machine.now())
+			} catch {
+				this.#mirrorFailed.add(sha256)
+			} finally {
+				this.#mirroring.delete(sha256)
+			}
+		})()
+		this.#mirroring.set(sha256, work)
+		await work
 	}
 
 	#factsOf(input: unknown): Record<string, FileFacts> {
@@ -705,20 +795,40 @@ export class Run {
 		)
 	}
 
-	#inputFilesOf(input: unknown): Record<string, InputFile> {
-		return Object.fromEntries(
-			Object.entries(this.#factsOf(input)).map(([sha256, facts]) => [
-				sha256,
-				{
+	async #inputFilesOf(input: unknown): Promise<Record<string, InputFile>> {
+		const { storage } = this.#o
+		const storageUrl = storage?.url.kind === 'signed' ? storage.url : null
+		const entries = await Promise.all(
+			Object.entries(this.#factsOf(input)).map(async ([sha256, facts]) => {
+				let canSign = false
+				if (storage && storageUrl) {
+					try {
+						canSign = await storage.has(sha256)
+						if (canSign)
+							this.#o.ledger.addCopy(sha256, storage.id, this.#o.machine.now())
+						else this.#o.ledger.deleteCopy(sha256, storage.id)
+					} catch {
+						canSign = false
+					}
+				}
+				const file: InputFile = {
 					...facts,
 					open: async () => {
 						const body = await this.#o.files.get(sha256, this.#abort.signal)
 						if (!body) throw new Error(`File ${sha256} is gone.`)
 						return body
 					},
-				},
-			]),
+					...(canSign && storageUrl
+						? {
+								sign: async (ttlSeconds: number) =>
+									await storageUrl.sign(sha256, ttlSeconds),
+							}
+						: {}),
+				}
+				return [sha256, file] as const
+			}),
 		)
+		return Object.fromEntries(entries)
 	}
 
 	#providerOf(attempt: Attempt) {

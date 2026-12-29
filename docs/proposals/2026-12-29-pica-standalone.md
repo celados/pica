@@ -100,6 +100,12 @@ CREATE TABLE files (
   width INTEGER, height INTEGER, duration_seconds REAL, fps REAL,
   source_url TEXT                        -- 从哪里取来的；字节丢失时先试它，取回后必须核对哈希
 );
+CREATE TABLE file_copies (
+  sha256 TEXT NOT NULL REFERENCES files(sha256),
+  storage TEXT NOT NULL,                 -- 远端副本标识（如 r2:<account>/<bucket>/<prefix>）
+  copied_at INTEGER NOT NULL,
+  PRIMARY KEY (sha256, storage)
+);
 ```
 
 **`one_attempt` 是防重复付费的核心。** 已完成和已失败的尝试也占着位置，所以拿着过期查询结果的进程插不进第二次。随机交错模拟（两个以上进程、崩溃、丢应答，各 2 万轮）：只约束“进行中”的旧索引重复付费 462 次，这条为 0 次。

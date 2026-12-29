@@ -3,13 +3,13 @@ import { createRepl } from '@celados/argc-repl'
 
 import packageJson from '../package.json' with { type: 'json' }
 
-// The whole CLI in one declaration; commands load lazily. `config.*` lands with
-// docs/proposals/2026-12-29-pica-standalone.md.
+// The whole CLI in one declaration; commands load lazily.
 export default defineArgc({
 	name: 'pica',
 	version: packageJson.version,
 	description: 'Generate images, video and audio from code an agent writes',
-	summary: `1. Find a model: \`pica query "SELECT id, name, unit_price, unit FROM models WHERE task = 'text-to-image' ORDER BY popularity_rank LIMIT 10"\` (schema: \`pica query --help\`).
+	summary: `0. New project: \`pica config.init\` then \`pica config.check\` (optional with \`FAL_KEY\` in env).
+1. Find a model: \`pica query "SELECT id, name, unit_price, unit FROM models WHERE task = 'text-to-image' ORDER BY popularity_rank LIMIT 10"\` (schema: \`pica query --help\`).
 2. See its live parameters: \`pica peek <id>\` (\`fal:<endpoint>\`, \`hf:<model>\`).
 3. Write a script and see what it would reuse and cost: \`pica plan <file.js>\`.
 4. Run it: \`pica repl <file.js>\`.
@@ -35,5 +35,6 @@ Read \`guide.md\` before your first script, \`pica.d.ts\` for \`generate\` / \`f
 		}),
 		job: () => import('./commands/job.ts'),
 		query: () => import('./commands/query.ts'),
+		config: () => import('./commands/config.ts'),
 	},
 })

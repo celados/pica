@@ -1,8 +1,11 @@
 import { identityOf } from '@celados/pica-core/identity'
+import { Database } from 'bun:sqlite'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+import { Ledger } from '../src/ledger/ledger.ts'
 
 const folder = mkdtempSync(join(tmpdir(), 'pica-ledger-'))
 afterAll(() => rmSync(folder, { recursive: true }))
@@ -77,5 +80,29 @@ describe('one ledger, several processes', () => {
 			'taken',
 			'taken',
 		])
+	})
+
+	test('migrates a v1 ledger to v2 with file_copies intact', () => {
+		const path = join(folder, 'v1-ledger.db')
+		const raw = new Database(path, { create: true })
+		raw.run(`
+			CREATE TABLE jobs (id TEXT PRIMARY KEY, identity TEXT NOT NULL UNIQUE, model TEXT NOT NULL, input TEXT NOT NULL, take INTEGER NOT NULL, created_at INTEGER NOT NULL) STRICT;
+			CREATE TABLE attempts (id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), provider TEXT NOT NULL, run_id TEXT NOT NULL, owner INTEGER NOT NULL, state TEXT NOT NULL, wire TEXT, request_id TEXT, ticket TEXT, draft TEXT, result TEXT, failure TEXT, trouble TEXT, rate_card TEXT, quote TEXT, quoted_nano_usd INTEGER NOT NULL, cost_nano_usd INTEGER, claimed_at INTEGER NOT NULL, sent_at INTEGER, settled_at INTEGER, dismissed_at INTEGER) STRICT;
+			CREATE TABLE files (sha256 TEXT PRIMARY KEY, content_type TEXT NOT NULL, bytes INTEGER NOT NULL, width INTEGER, height INTEGER, duration_seconds REAL, fps REAL, source_url TEXT, created_at INTEGER NOT NULL) STRICT;
+			INSERT INTO files VALUES ('${sha}', 'image/png', 42, 1, 1, NULL, NULL, NULL, 1000);
+			PRAGMA user_version = 1;
+		`)
+		raw.close()
+
+		// Read-only open still works before migration.
+		const ro = new Ledger(path, { readOnly: true })
+		expect(ro.file(sha)?.size).toBe(42)
+
+		// Writable open migrates v1 -> v2 and supports file_copies.
+		const rw = new Ledger(path)
+		expect(rw.uncopiedFiles('r2:acct/bucket')).toEqual([sha])
+		rw.addCopy(sha, 'r2:acct/bucket', 2000)
+		expect(rw.hasCopy(sha, 'r2:acct/bucket')).toBe(true)
+		expect(rw.uncopiedFiles('r2:acct/bucket')).toEqual([])
 	})
 })

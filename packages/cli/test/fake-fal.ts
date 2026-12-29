@@ -3,6 +3,8 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import type { FakeS3 } from './fake-s3.ts'
+
 const PIXEL = readFileSync(join(import.meta.dir, 'pixel.png'))
 
 const fileObj = {
@@ -144,6 +146,12 @@ export class FakeFal {
 	mute = false
 	/** Keys of accounts without money. */
 	readonly broke = new Set<string>()
+	/** Keys refused by fal's pricing/auth APIs. */
+	readonly invalidKeys = new Set<string>()
+	/** When true, result downloads from fal CDN return 404 (expired). */
+	filesGone = false
+	/** Optional in-process S3/R2 fake for `*.r2.cloudflarestorage.com` hosts. */
+	s3: FakeS3 | null = null
 	readonly #server = Bun.serve({
 		port: 0,
 		idleTimeout: 0,
@@ -182,6 +190,9 @@ export class FakeFal {
 					: new Response('', { status: 404 })
 			case 'api.fal.ai':
 				if (path.endsWith('/pricing')) {
+					const key = request.headers.get('authorization')?.slice('Key '.length)
+					if (key !== undefined && this.invalidKeys.has(key))
+						return Response.json({ detail: 'Invalid API key' }, { status: 401 })
 					const custom = Object.hasOwn(PRICES, endpoint)
 						? PRICES[endpoint]
 						: { unit_price: 0.01, unit: 'images' }
@@ -218,12 +229,15 @@ export class FakeFal {
 				})
 			}
 			case 'v3.fal.media':
-				return request.method === 'PUT'
-					? new Response('')
-					: new Response(PIXEL, { headers: { 'content-type': 'image/png' } })
+				if (request.method === 'PUT') return new Response('')
+				if (this.filesGone) return new Response('gone', { status: 404 })
+				return new Response(PIXEL, { headers: { 'content-type': 'image/png' } })
 			case 'queue.fal.run':
 				return await this.#queue(request, path)
 			default:
+				if (this.s3 && host?.endsWith('.r2.cloudflarestorage.com')) {
+					return await this.s3.handle(request, host, `/${path}`)
+				}
 				return new Response(`Unexpected host ${host}`, { status: 500 })
 		}
 	}
