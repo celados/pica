@@ -767,14 +767,28 @@ export function createHiggsfieldProvider(
 		measure,
 		submit,
 		poll,
-		recover: {
-			kind: 'lookup',
-			// Read-only inspection of `show_generations` and `job_status` (including
-			// `raw_data: true`) shows no `run_id` field and server-normalized `params`
-			// (filled defaults, coerced media roles, random seed). Nothing identifies
-			// a submitted request reliably without risking a wrong claim; returning []
-			// keeps an ambiguous submit in `unknown`.
-			lookup: async () => [],
-		},
+		// Checked with a paid request: neither the history nor `job_status` gives
+		// back `run_id`, and both show rewritten params. Any match is a guess.
+		recover: { kind: 'none' },
 	}
+}
+
+/** Model ids like `query`, best first; empty when they cannot be asked. */
+export async function suggestHiggsfieldModels(
+	call: HiggsfieldCall,
+	query: string,
+	signal: AbortSignal,
+): Promise<string[]> {
+	const outcome = await call(
+		'models_explore',
+		{ action: 'search', query, limit: 5 },
+		signal,
+	)
+	if (outcome.kind !== 'ok' || !isRecord(outcome.value)) return []
+	const { items } = outcome.value
+	if (!Array.isArray(items)) return []
+	return items
+		.map((item) => (isRecord(item) ? item.id : null))
+		.filter((id): id is string => typeof id === 'string' && id !== 'auto')
+		.map((id) => `hf:${id}`)
 }

@@ -1130,23 +1130,4 @@ describe('poll, delivery and recover', () => {
 			expect(res.kind, label).toBe(expected)
 		}
 	})
-
-	test('recover.lookup returns an empty list rather than guessing a claim', async () => {
-		const { call } = fixtureCall()
-		const provider = createHiggsfieldProvider({
-			account: 'acct-a',
-			call,
-			usdPerCredit: USD_PER_CREDIT,
-		})
-		expect(provider.recover.kind).toBe('lookup')
-		if (provider.recover.kind === 'lookup') {
-			expect(
-				await provider.recover.lookup(
-					wire,
-					new Date('2026-12-29T00:00:00Z'),
-					AbortSignal.timeout(5000),
-				),
-			).toEqual([])
-		}
-	})
 })

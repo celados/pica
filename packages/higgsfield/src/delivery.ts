@@ -116,7 +116,7 @@ function creditsOf(generation: Record<string, unknown>): number | null {
  * Extracts a `Delivered` payload from a completed Higgsfield `generation`
  * object, converting credit cost to integer nano-USD when reported.
  */
-export function extractHiggsfieldDelivery(
+function extractHiggsfieldDelivery(
 	generation: Record<string, unknown>,
 	usdPerCredit: number,
 ): Delivered {

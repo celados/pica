@@ -6,6 +6,8 @@ import { domainError } from '@celados/argc'
 import { filesOf, isFileRef, replaceValues } from '@celados/pica-core/file'
 import { validateSchema } from '@celados/pica-core/schema'
 import { createFalProvider } from '@celados/pica-fal/provider'
+import { mcpxCall } from '@celados/pica-higgsfield/mcpx'
+import { createHiggsfieldProvider } from '@celados/pica-higgsfield/provider'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -13,7 +15,6 @@ import { join, resolve } from 'node:path'
 import type { PicaConfig } from './config/define.ts'
 import type { Outcome, Stop } from './run/executor.ts'
 
-import { suggestSimilar } from './commands/peek.ts'
 import { loadConfig } from './config/load.ts'
 import { LocalFiles } from './files/local.ts'
 import { Ledger } from './ledger/ledger.ts'
@@ -21,6 +22,7 @@ import { dataDir } from './paths.ts'
 import { Run } from './run/executor.ts'
 import { machine } from './run/machine.ts'
 import { readSecret } from './secrets.ts'
+import { similarModels } from './similar.ts'
 
 /** How long one command waits for results, below the two minutes agents allow. */
 const WAIT_MS = 85_000
@@ -37,45 +39,57 @@ export const nano = (usd: number) => Math.round(usd * 1e9)
 
 export const startOfToday = () => new Date().setHours(0, 0, 0, 0)
 
-const readKey = async (account: PicaConfig['providers'][number]) =>
+type Account = PicaConfig['providers'][number]
+type FalAccount = Extract<Account, { kind: 'fal' }>
+
+const readKey = async (account: FalAccount) =>
 	await readSecret(account.apiKey, AbortSignal.timeout(30_000))
 
-export const keyOf = async (config: PicaConfig, prefix: string) => {
-	const accounts = config.providers.filter((each) => each.kind === prefix)
-	if (accounts.length === 0)
-		throw new Error(`No account is configured for ${prefix}.`)
-	let lastError: unknown
-	for (const account of accounts) {
+/** The first fal key that can be read. */
+export async function falKeyOf(config: PicaConfig): Promise<string> {
+	const reasons: string[] = []
+	for (const account of config.providers) {
+		if (account.kind !== 'fal') continue
 		try {
 			return await readKey(account)
 		} catch (error) {
-			lastError = error
+			reasons.push(error instanceof Error ? error.message : String(error))
 		}
 	}
-	throw lastError instanceof Error ? lastError : new Error(String(lastError))
+	throw new Error(reasons.join(' ') || 'No account is configured for fal.')
+}
+
+function providerOf(account: Account): Provider {
+	switch (account.kind) {
+		case 'fal':
+			return createFalProvider({
+				account: account.account,
+				apiKey: async () => await readKey(account),
+			})
+		case 'hf':
+			return createHiggsfieldProvider({
+				account: account.account,
+				call: mcpxCall({ account: account.account }),
+				usdPerCredit: account.usdPerCredit,
+			})
+		default: {
+			const _exhaustive: never = account
+			return _exhaustive
+		}
+	}
 }
 
 /** In the order of the config: the first account of a vendor is asked first. */
 export const providersOf = (config: PicaConfig): Provider[] =>
-	config.providers.map((each) =>
-		createFalProvider({
-			account: each.account,
-			apiKey: async () => await readKey(each),
-		}),
-	)
+	config.providers.map(providerOf)
 
 /** Said before a job is recorded: without any key, nothing can be sent. */
 async function requireKey(config: PicaConfig, prefix: string) {
-	const reasons: string[] = []
-	for (const account of config.providers.filter((each) => each.kind === prefix))
-		try {
-			await readKey(account)
-			return
-		} catch (error) {
-			reasons.push(error instanceof Error ? error.message : String(error))
-		}
-	throw domainError('KEY_MISSING', reasons.join(' '), {
-		hint: 'Set it, or point apiKey in pica.config.ts at it (env:, file: or latch://).',
+	if (prefix !== 'fal') return
+	await falKeyOf(config).catch((error: Error) => {
+		throw domainError('KEY_MISSING', error.message, {
+			hint: 'Set it, or point apiKey in pica.config.ts at it (env:, file: or latch://).',
+		})
 	})
 }
 
@@ -128,24 +142,45 @@ export async function openBench(cwd: string): Promise<Bench> {
 	}
 }
 
+/** Asks the accounts of one vendor in order until one can answer. */
+export async function askInOrder<T>(
+	accounts: readonly Provider[],
+	ask: (provider: Provider) => Promise<T>,
+): Promise<T> {
+	const reasons = new Set<string>()
+	for (const account of accounts)
+		try {
+			return await ask(account)
+		} catch (error) {
+			reasons.add(error instanceof Error ? error.message : String(error))
+		}
+	throw domainError('PROVIDER_UNREACHABLE', [...reasons].join(' '), {
+		hint: 'Nothing was sent. Run the same again, or let a person check the account.',
+	})
+}
+
 export async function describeModel(
 	providers: readonly Provider[],
 	id: string,
 	signal: AbortSignal,
 ): Promise<Model> {
-	const provider = providers.find((each) => id.startsWith(`${each.prefix}:`))
-	if (!provider)
+	const accounts = providers.filter((each) => id.startsWith(`${each.prefix}:`))
+	if (accounts.length === 0)
 		throw domainError('PROVIDER_MISSING', `No provider serves ${id}.`, {
-			hint: `A model id starts with its provider: ${providers.map((each) => `${each.prefix}:…`).join(', ')}. Add others in pica.config.ts.`,
+			hint: `A model id starts with its provider: ${[...new Set(providers.map((each) => `${each.prefix}:…`))].join(', ')}. Add others in pica.config.ts (config.d.ts).`,
 		})
-	const name = id.slice(provider.prefix.length + 1)
-	const model = await provider.describe(name, signal)
+	const name = id.slice(id.indexOf(':') + 1)
+	const { model, provider } = await askInOrder(accounts, async (each) => ({
+		provider: each,
+		model: await each.describe(name, signal),
+	}))
 	if (model) return model
-	const near = await suggestSimilar(name, undefined, undefined, signal)
+	const near = await similarModels(id, provider, { signal })
 	throw domainError('MODEL_NOT_FOUND', `There is no model ${id}.`, {
 		hint: near.length
 			? `Did you mean ${near.join(', ')}?`
-			: 'Find models on https://fal.ai/models.',
+			: 'Find models with `pica query --help`.',
+		...(near.length ? { did_you_mean: near } : {}),
 	})
 }
 
@@ -190,6 +225,8 @@ export function adviceOf(stop: Stop, next: string): string {
 			return `It goes on at the provider. Run the same again to pick it up, nothing is paid twice: ${next}`
 		case 'UNKNOWN_SUBMIT':
 			return `Run the same again later, it keeps looking for the request: ${next}\nTo give up on it and allow paying again: pica job.retry ${stop.attemptId}`
+		case 'CHECK_BY_HAND':
+			return `Look at the newest generations of that account on the provider's site. Only when it is not there, allow paying again: pica job.retry ${stop.attemptId}`
 		case 'ACCOUNT_REFUSED':
 			return `A person must fix the provider account (key or balance). Then run the same again: ${next}`
 		case 'BUDGET_EXCEEDED':

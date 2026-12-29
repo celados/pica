@@ -40,6 +40,7 @@ export type Stop = {
 	code:
 		| 'PENDING'
 		| 'UNKNOWN_SUBMIT'
+		| 'CHECK_BY_HAND'
 		| 'ACCOUNT_REFUSED'
 		| 'BUDGET_EXCEEDED'
 		| 'PRICE_UNKNOWN'
@@ -451,6 +452,7 @@ export class Run {
 		const provider = this.#providerOf(attempt)
 		if (!provider) return this.#missing(attempt)
 		if (this.#over()) return this.#unsettled(attempt)
+		if (provider.recover.kind === 'none') return this.#unsettled(attempt)
 		if (provider.recover.kind === 'resubmit') {
 			const request = ledger.request(attempt.jobId)
 			if (!request) throw new Error(`The ledger lost job ${attempt.jobId}.`)
@@ -785,6 +787,13 @@ export class Run {
 	}
 
 	#unsettled(attempt: Attempt) {
+		if (this.#providerOf(attempt)?.recover.kind === 'none')
+			return this.#stop(
+				'CHECK_BY_HAND',
+				attempt.jobId,
+				attempt,
+				`It was sent with ${attempt.provider} but no answer came back, so it may have been charged. That provider cannot be asked about it.`,
+			)
 		return this.#stop(
 			'UNKNOWN_SUBMIT',
 			attempt.jobId,

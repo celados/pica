@@ -31,8 +31,9 @@ import type { Attempt } from '../ledger/ledger.ts'
 import type { PlanNode } from './placeholder.ts'
 
 import {
+	askInOrder,
 	describeModel,
-	keyOf,
+	falKeyOf,
 	nano,
 	providersOf,
 	startOfToday,
@@ -282,7 +283,7 @@ async function explainUnpriced(
 		return 'pricing supplement does not cover these parameters'
 	let apiKey: string
 	try {
-		apiKey = await keyOf(env.config, provider.prefix)
+		apiKey = await falKeyOf(env.config)
 	} catch (error) {
 		return mask(
 			error instanceof Error
@@ -369,7 +370,7 @@ function makePlanJobWire(
 
 async function quoteNewJob(
 	turn: PlanTurn,
-	provider: Provider,
+	accounts: readonly Provider[],
 	endpoint: string,
 	request: JobRequest,
 	placeholderShas: ReadonlySet<string>,
@@ -395,11 +396,16 @@ async function quoteNewJob(
 		),
 	})
 
+	let provider = accounts[0]!
 	let quote: Quote | null = null
 	let unpricedReason: string | null = null
 	try {
-		const prepared = await provider.prepare(makeProviderRequest(), signal)
-		quote = prepared.price?.quote ?? null
+		const first = await askInOrder(accounts, async (each) => ({
+			provider: each,
+			prepared: await each.prepare(makeProviderRequest(), signal),
+		}))
+		provider = first.provider
+		quote = first.prepared.price?.quote ?? null
 	} catch (error) {
 		unpricedReason = mask(
 			error instanceof Error ? error.message : String(error),
@@ -544,13 +550,13 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 	validateInput(described, input)
 	call.check()
 
-	const provider = turn.env.providers.find((each) =>
+	const accounts = turn.env.providers.filter((each) =>
 		model.startsWith(`${each.prefix}:`),
-	)!
-	const endpoint = model.slice(provider.prefix.length + 1)
+	)
+	const endpoint = model.slice(model.indexOf(':') + 1)
 	const { quote, unpricedReason, dependsOnUpstream } = await quoteNewJob(
 		turn,
-		provider,
+		accounts,
 		endpoint,
 		request,
 		placeholderShas,

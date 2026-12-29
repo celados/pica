@@ -11,6 +11,16 @@
  * 	budget: { perRunUsd: 2, perDayUsd: 10 },
  * })
  * ```
+ *
+ * With Higgsfield, two accounts of it here:
+ *
+ * ```ts
+ * providers: [
+ * 	fal({ apiKey: 'env:FAL_KEY' }),
+ * 	higgsfield({ account: 'work', usdPerCredit: 0.05 }),
+ * 	higgsfield({ account: 'spare', usdPerCredit: 0.05 }),
+ * ]
+ * ```
  */
 
 /** A fal account, with your own key. */
@@ -24,7 +34,21 @@ export declare function fal(account: {
 	account?: string
 }): Provider
 
-type Provider = { kind: 'fal'; account: string; apiKey: string }
+/**
+ * A Higgsfield account, for `hf:<model>`. There is no key: requests go through
+ * `mcpx`, which holds the sign-in (`mcpx account.list "{ server: 'higgsfield' }"`).
+ */
+export declare function higgsfield(account: {
+	/** The name `mcpx` gives it. */
+	account: string
+	/**
+	 * What one credit costs you: the price of the plan divided by its credits.
+	 * Budgets and `spend` count in dollars.
+	 */
+	usdPerCredit: number
+}): Provider
+
+type Provider = { kind: 'fal' | 'hf'; account: string }
 
 export declare function definePica(config: {
 	/**
@@ -42,7 +66,7 @@ export declare function definePica(config: {
 		perRunUsd?: number
 		/** All of today on this machine, given up attempts included. Default 20. */
 		perDayUsd?: number
-		/** Models to run although their price cannot be told: `fal:…`. */
+		/** Models to run although their price cannot be told, by full id. */
 		allowUnpriced?: string[]
 	}
 }): unknown

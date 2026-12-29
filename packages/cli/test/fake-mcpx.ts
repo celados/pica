@@ -1,0 +1,73 @@
+#!/usr/bin/env bun
+// Higgsfield as the CLI sees it through `mcpx repl --code -`. Every call is
+// appended to PICA_TEST_MCPX_LOG; an account listed in PICA_TEST_HF_BROKE has no
+// credits, one in PICA_TEST_HF_DEAF takes the job and never answers, and one in
+// PICA_TEST_HF_SIGNED_OUT answers nothing at all.
+import { appendFileSync } from 'node:fs'
+
+const code = await Bun.stdin.text()
+const [, tool, input, account] =
+	/^return await mcpx\.higgsfield\.(\w+)\((.*), \{ account: "(.*)" \}\)\n$/su.exec(
+		code,
+	)!
+appendFileSync(process.env.PICA_TEST_MCPX_LOG!, `${account} ${tool}\n`)
+const args = JSON.parse(input!) as {
+	jobId?: string
+	model_id?: string
+	params?: Record<string, unknown>
+}
+
+const answer = (output: unknown) => {
+	process.stdout.write(JSON.stringify({ $mcpx: { notices: [] }, output }))
+	process.exit(0)
+}
+const refuse = (codeName: string, message: string) => {
+	process.stderr.write(
+		JSON.stringify({ $mcpx: { error: { code: codeName, message } } }),
+	)
+	process.exit(1)
+}
+
+if (process.env.PICA_TEST_HF_SIGNED_OUT === account)
+	refuse('REAUTH_REQUIRED', 'higgsfield must sign in again')
+
+switch (tool) {
+	case 'models_explore':
+		if (args.model_id !== 'draw')
+			refuse('MCP_TOOL_ERROR', `Model not found: ${args.model_id}`)
+		answer({
+			id: 'draw',
+			name: 'Draw',
+			output_type: 'image',
+			parameters: [],
+			medias: [],
+			aspect_ratios: ['1:1'],
+		})
+		break
+	case 'estimate_image_cost':
+		answer({ cost: { credits: 0.5, credits_exact: 0.5 } })
+		break
+	case 'generate_image':
+		if (process.env.PICA_TEST_HF_BROKE === account)
+			refuse('MCP_TOOL_ERROR', 'Insufficient credits: need 0.5, balance is 0.')
+		if (process.env.PICA_TEST_HF_DEAF === account)
+			refuse('MCP_TIMEOUT', 'Runtime Call timed out.')
+		answer({ results: [{ id: crypto.randomUUID(), status: 'pending' }] })
+		break
+	case 'job_status':
+		answer({
+			generation: {
+				id: args.jobId,
+				type: 'image',
+				status: 'completed',
+				results: {
+					rawUrl: 'https://v3.fal.media/pixel.png',
+					minUrl: 'https://v3.fal.media/pixel_min.webp',
+				},
+				payment: { source: 'credits', credits: 0.25 },
+			},
+		})
+		break
+	default:
+		refuse('UNKNOWN_TOOL', `Unknown tool ${tool}`)
+}
