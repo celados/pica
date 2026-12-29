@@ -5,7 +5,7 @@ description: >
   Pica 从 Delta 拆成独立项目：一个不需要账号的 CLI，agent 用 SQL 查、用 REPL 脚本生成；
   provider 和 storage 是两道可替换的接口，去重账本在本机。云端仍在 Delta，以 provider 身份接入。
 status: draft # draft | accepted | superseded
-version: 0.8
+version: 0.9
 generated: { by: claude-code/claude-opus-5-6, at: '2026-12-29T00:00:00+08:00' }
 stale_after: 2027-03-31
 tags: [pica, aigc, cli, repl, byok, idempotency]
@@ -189,7 +189,7 @@ stateDiagram-v2
 import { definePica, fal, picaCloud, r2 } from '@celados/pica/config'
 
 export default definePica({
-	providers: [fal({ apiKey: 'env:FAL_KEY' })], // 每种 provider 最多一个账号，前缀决定用谁
+	providers: [fal({ apiKey: 'env:FAL_KEY' })], // 前缀决定用哪家；同一家可以有几个账号，按顺序用
 	outDir: './public/assets', // pull() 的默认去处，默认 ./pica-files
 	storage: r2({ … }), // 可选：本地之外再存一份
 	budget: { perRunUsd: 5, perDayUsd: 20 },
@@ -200,6 +200,7 @@ export default definePica({
 - 密钥只能是引用：`env:`、`file:`、`latch://`，写明文直接拒绝。做法照搬 tap。
 - 没有配置文件时，若有 `FAL_KEY` 环境变量，等价于上面的默认配置。装完就能用。
 - **尝试绑定账号名**（`fal:main`，来自 `fal({ account: 'main', … })`，不写就是 `main`），轮换 key 不影响恢复。配置里找不到原账号时报错并说明缺哪个，不会换到别的账号继续。
+- **同一家可以配几个账号**，写在前面的先用。只有**确定没被接受**（`account`：余额或 key 有问题；`busy`：并发已满）才换下一个；`unknown` 绝不换，否则可能付两次。全部账号都被拒，才停掉本轮的新发送。任务身份不含账号，所以用哪个账号做出来的结果都能复用，已提交的始终由原账号读回。
 - **预算**在 §5 第 3 步的事务里核对，并发进程不会一起越线。
   - `perDayUsd` 是主要的闸门：累计当天全部尝试，含作废的；花费未知的按报价计。
   - `perRunUsd` 只管一次命令，防一段脚本写错。重跑会重新计，由每日上限兜底。
@@ -387,12 +388,13 @@ type Job<Response> = {
    - 验收：图生视频两步脚本，中途杀掉进程再跑，fal 侧只有两个请求；两个进程同时跑同一脚本，同样只有两个请求。
 3. **找得到，换得了**：目录快照与完整 `query`、`plan`、`config.*`、R2。
    - 验收：两个模型家族的 agent 零知识完成同一任务书；R2 与 fs 跑同一套存储契约测试。
-4. **云端接入**：发布两个包，`apps/pica` 改用它们，积分与加价移到 Convex 侧；`picaCloud` provider 与 `auth.*`；云端按尝试 id 幂等。
-5. **Higgsfield**：走它的 MCP，写作 `hf:<model>`。只验证了接口形状，没有花过钱。
+4. **Higgsfield**（与第 3 步并行）：写作 `hf:<model>`，`higgsfield({ account })`，两个账号都用上（§6 的换账号规则）。
+   - **经 `mcpx` 调用**，它已经持有两个账号的授权，每次调用都指定账号；Pica 不自己做 OAuth。调用层可替换，以后能换成直连。
    - `generate_{image,video,audio,3d}` 只是提交通道，真正的模型在 `params.model`；按模型的输出类型选工具，签名取自 `models_explore`。`*_batch` 不用：每个任务要有自己的身份和花费。
-   - `medias[].value` 填 `File`，提交前换成它的素材 id。报价用 `estimate_*_cost`，实际花费取 `job_status` 的 credits，按配置里“一个 credit 值多少美元”折算。
-   - 不收 `model: "auto"` 和大于 1 的 `count`（用 `take`）。付款方式放账号配置。必须固定账号：换账号查不到原任务。
-   - 未定：应答丢失后怎么对账。历史里的参数已补上默认值，不能直接比较；先试把尝试 id 放进 `run_id`。
+   - `medias[].value` 填 `File`，提交前换成它的素材 id。素材 id 只属于一个账号，换账号要重传。报价用 `estimate_*_cost`，实际花费取 `job_status` 的 credits，按配置里“一个 credit 值多少美元”折算。
+   - 不收 `model: "auto"` 和大于 1 的 `count`、`batch_size`（用 `take`）。付款方式放账号配置，不放模型参数。
+   - 未定：应答丢失后怎么对账。历史里的参数已补上默认值，不能直接比较；先试把尝试 id 放进 `run_id`。查不到就停在 `unknown`。
+5. **云端接入**：发布两个包，`apps/pica` 改用它们，积分与加价移到 Convex 侧；`picaCloud` provider 与 `auth.*`；云端按尝试 id 幂等。
 6. **切换团队 CLI**：先查云端近期是否还有直接调用 `job.submit` 或 HTTP 接口的；有，就为它们保留旧身份的查找。再停收新的 YAML 清单，等在途的跑完，再删 Delta 的 `cli/` 和清单后端（`reconcile.ts`、`manifests` 等表）。
 
 第 6 步之前，Delta 里的旧 `pica` 照常可用，fal 协议代码会短暂重复，改动只在本仓库做。精选目录始终归 Delta。
