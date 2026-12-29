@@ -3,6 +3,7 @@ import type {
 	Delivered,
 	FileFacts,
 	InputFile,
+	Prepared,
 	PreparedRequest,
 	Provider,
 	ProviderRequest,
@@ -85,6 +86,14 @@ const POLL_MAX_MS = 10_000
 const LOOKUP_MS = 15_000
 const BUSY_MAX_MS = 30_000
 
+const backoffOf = (tries: number) => Math.min(1000 * 2 ** tries, BUSY_MAX_MS)
+
+/** What each account said; its name is left out when there is only one. */
+const reasonsOf = (reasons: ReadonlyMap<string, string>) =>
+	reasons.size === 1
+		? [...reasons.values()][0]!
+		: [...reasons].map(([id, why]) => `${id}: ${why}`).join('; ')
+
 const fail = (message: string): never => {
 	throw new Error(message)
 }
@@ -107,6 +116,10 @@ export class Run {
 	readonly #generating = new Map<string, Promise<Outcome>>()
 	readonly #following = new Map<string, Promise<Outcome>>()
 	readonly #busy = new Map<string, number>()
+	/** Accounts that take nothing more in this run, and what they said. */
+	readonly #refused = new Map<string, string>()
+	/** Accounts that were busy, and when to ask them again. */
+	readonly #cooling = new Map<string, number>()
 
 	constructor(options: RunOptions) {
 		this.#o = options
@@ -206,10 +219,8 @@ export class Run {
 						const tries = this.#busy.get(attempt.jobId) ?? 0
 						const paused =
 							tries > 0 &&
-							(await this.#wait(
-								attempt,
-								Math.min(1000 * 2 ** tries, BUSY_MAX_MS),
-							))
+							!this.#hasFreeAccount(attempt.provider) &&
+							(await this.#wait(attempt, backoffOf(tries)))
 						return paused || (await start(attempt))
 					}
 					case 'account':
@@ -248,34 +259,9 @@ export class Run {
 		const { ledger, machine } = this.#o
 		const early = this.#held(job.id, replaces)
 		if (early) return early
-		const provider = this.#o.providers.find((each) =>
-			request.model.startsWith(`${each.prefix}:`),
-		)
-		if (!provider)
-			return this.#stop(
-				'PROVIDER_MISSING',
-				job.id,
-				replaces,
-				`No provider is configured for ${request.model}.`,
-			)
-		let prepared
-		try {
-			prepared = await provider.prepare(
-				this.#requestOf(provider, {
-					...request,
-					input: JSON.parse(job.input) as Record<string, unknown>,
-				}),
-				this.#abort.signal,
-			)
-		} catch (error) {
-			if (this.#over()) return this.#pending(job.id, replaces)
-			return this.#stop(
-				'PROVIDER_UNREACHABLE',
-				job.id,
-				replaces,
-				messageOf(error),
-			)
-		}
+		const ready = await this.#prepare(job, request, replaces)
+		if ('kind' in ready) return ready
+		const { provider, prepared } = ready
 		if (!prepared.price && !this.#o.allowUnpriced.has(request.model))
 			return this.#stop(
 				'PRICE_UNKNOWN',
@@ -315,6 +301,43 @@ export class Run {
 		)
 	}
 
+	/** The request as the first account that can be asked would send it. */
+	async #prepare(
+		job: JobIdentity,
+		request: JobRequest,
+		replaces: Attempt | null,
+	): Promise<{ provider: Provider; prepared: Prepared } | Outcome> {
+		const accounts = this.#accountsOf(request.model.split(':')[0]!)
+		const failures = new Map<string, string>()
+		for (const provider of accounts)
+			try {
+				const prepared = await provider.prepare(
+					this.#requestOf(provider, {
+						...request,
+						input: JSON.parse(job.input) as Record<string, unknown>,
+					}),
+					this.#abort.signal,
+				)
+				return { provider, prepared }
+			} catch (error) {
+				if (this.#over()) return this.#pending(job.id, replaces)
+				failures.set(provider.id, messageOf(error))
+			}
+		return failures.size === 0
+			? this.#stop(
+					'PROVIDER_MISSING',
+					job.id,
+					replaces,
+					`No provider is configured for ${request.model}.`,
+				)
+			: this.#stop(
+					'PROVIDER_UNREACHABLE',
+					job.id,
+					replaces,
+					reasonsOf(failures),
+				)
+	}
+
 	async #submit(
 		attempt: Attempt,
 		provider: Provider,
@@ -348,7 +371,7 @@ export class Run {
 					{ kind: 'busy', message: messageOf(error) },
 					machine.now(),
 				)
-			this.#countBusy(attempt.jobId)
+			this.#countBusy(attempt)
 			return sent ? null : this.#held(attempt.jobId, attempt)
 		}
 		switch (answer.kind) {
@@ -369,13 +392,16 @@ export class Run {
 				// Turning this resend away says nothing of the first one.
 				if (again && kind !== 'rejected') ledger.unknown(attempt.id)
 				else ledger.failed(attempt.id, { kind, message }, machine.now())
-				if (kind === 'busy') this.#countBusy(attempt.jobId)
+				if (kind === 'busy') this.#countBusy(attempt)
 				if (kind !== 'account') return null
+				this.#refused.set(provider.id, message)
+				// Certainly not accepted, so another account may take it.
+				if (!again && this.#accountsOf(provider.prefix).length > 0) return null
 				return this.#sealWith(
 					'ACCOUNT_REFUSED',
 					attempt.jobId,
 					attempt,
-					message,
+					reasonsOf(this.#refused),
 				)
 			}
 			default: {
@@ -385,8 +411,37 @@ export class Run {
 		}
 	}
 
-	#countBusy(jobId: string) {
-		this.#busy.set(jobId, (this.#busy.get(jobId) ?? 0) + 1)
+	#countBusy(attempt: Attempt) {
+		const tries = (this.#busy.get(attempt.jobId) ?? 0) + 1
+		this.#busy.set(attempt.jobId, tries)
+		this.#cooling.set(
+			attempt.provider,
+			this.#o.machine.now() + backoffOf(tries),
+		)
+	}
+
+	#isCooling(provider: Provider) {
+		return (this.#cooling.get(provider.id) ?? 0) > this.#o.machine.now()
+	}
+
+	/**
+	 * The accounts of one vendor that may take a request, in the order to ask
+	 * them: as configured, those that were just busy last.
+	 */
+	#accountsOf(prefix: string): Provider[] {
+		const open = this.#o.providers.filter(
+			(each) => each.prefix === prefix && !this.#refused.has(each.id),
+		)
+		return [
+			...open.filter((each) => !this.#isCooling(each)),
+			...open.filter((each) => this.#isCooling(each)),
+		]
+	}
+
+	/** Whether another account of the same vendor can be asked without waiting. */
+	#hasFreeAccount(busy: string) {
+		const next = this.#accountsOf(busy.split(':')[0]!)[0]
+		return next !== undefined && next.id !== busy && !this.#isCooling(next)
 	}
 
 	async #recover(

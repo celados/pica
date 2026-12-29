@@ -33,23 +33,51 @@ const waitMs = () => {
 /** One command in all: the wait, then the time a request already sent gets to answer. */
 export const turnMs = () => waitMs() + 30_000
 
-const nano = (usd: number) => Math.round(usd * 1e9)
+export const nano = (usd: number) => Math.round(usd * 1e9)
 
-const startOfToday = () => new Date().setHours(0, 0, 0, 0)
+export const startOfToday = () => new Date().setHours(0, 0, 0, 0)
 
-const keyOf = async (config: PicaConfig, prefix: string) => {
-	const account = config.providers.find((each) => each.kind === prefix)
-	if (!account) throw new Error(`No account is configured for ${prefix}.`)
-	return await readSecret(account.apiKey, AbortSignal.timeout(30_000))
+const readKey = async (account: PicaConfig['providers'][number]) =>
+	await readSecret(account.apiKey, AbortSignal.timeout(30_000))
+
+export const keyOf = async (config: PicaConfig, prefix: string) => {
+	const accounts = config.providers.filter((each) => each.kind === prefix)
+	if (accounts.length === 0)
+		throw new Error(`No account is configured for ${prefix}.`)
+	let lastError: unknown
+	for (const account of accounts) {
+		try {
+			return await readKey(account)
+		} catch (error) {
+			lastError = error
+		}
+	}
+	throw lastError instanceof Error ? lastError : new Error(String(lastError))
 }
 
-const providersOf = (config: PicaConfig): Provider[] =>
+/** In the order of the config: the first account of a vendor is asked first. */
+export const providersOf = (config: PicaConfig): Provider[] =>
 	config.providers.map((each) =>
 		createFalProvider({
 			account: each.account,
-			apiKey: async () => await keyOf(config, each.kind),
+			apiKey: async () => await readKey(each),
 		}),
 	)
+
+/** Said before a job is recorded: without any key, nothing can be sent. */
+async function requireKey(config: PicaConfig, prefix: string) {
+	const reasons: string[] = []
+	for (const account of config.providers.filter((each) => each.kind === prefix))
+		try {
+			await readKey(account)
+			return
+		} catch (error) {
+			reasons.push(error instanceof Error ? error.message : String(error))
+		}
+	throw domainError('KEY_MISSING', reasons.join(' '), {
+		hint: 'Set it, or point apiKey in pica.config.ts at it (env:, file: or latch://).',
+	})
+}
 
 /** Everything one command works with: the machine's ledger and files, the project's config. */
 export type Bench = {
@@ -95,18 +123,13 @@ export async function openBench(cwd: string): Promise<Bench> {
 			}),
 		validate: async (request, signal) => {
 			await validate(providers, request, signal)
-			const prefix = request.model.split(':')[0]!
-			await keyOf(config, prefix).catch((error: Error) => {
-				throw domainError('KEY_MISSING', error.message, {
-					hint: `Set it, or point apiKey in pica.config.ts at it (env:, file: or latch://).`,
-				})
-			})
+			await requireKey(config, request.model.split(':')[0]!)
 		},
 	}
 }
 
-async function describe(
-	providers: Provider[],
+export async function describeModel(
+	providers: readonly Provider[],
 	id: string,
 	signal: AbortSignal,
 ): Promise<Model> {
@@ -126,28 +149,38 @@ async function describe(
 	})
 }
 
-async function validate(
-	providers: Provider[],
-	request: JobRequest,
-	signal: AbortSignal,
-): Promise<void> {
-	const model = await describe(providers, request.model, signal)
+export function validateInput(
+	model: Model,
+	input: Record<string, unknown>,
+	isFilePlaceholder?: (value: Record<string, unknown>) => boolean,
+): void {
 	// A file goes wherever the vendor takes an address, marked or not.
-	const input = replaceValues(request.input, (value) =>
-		isFileRef(value) ? 'https://file.invalid/' : undefined,
+	const checked = replaceValues(input, (value) =>
+		isFileRef(value) || isFilePlaceholder?.(value)
+			? 'https://file.invalid/'
+			: undefined,
 	)
-	const issues = validateSchema(model.inputSchema, input, {
+	const issues = validateSchema(model.inputSchema, checked, {
 		rejectUnknown: true,
 	})
 	if (issues.length === 0) return
 	throw domainError(
 		'INVALID_PARAMS',
-		`${request.model}: ${issues
+		`${model.id}: ${issues
 			.slice(0, 5)
 			.map((issue) => `${issue.path || 'params'} ${issue.message}`)
 			.join('; ')}.`,
-		{ hint: `Its parameters: pica peek ${request.model}` },
+		{ hint: `Its parameters: pica peek ${model.id}` },
 	)
+}
+
+async function validate(
+	providers: readonly Provider[],
+	request: JobRequest,
+	signal: AbortSignal,
+): Promise<void> {
+	const model = await describeModel(providers, request.model, signal)
+	validateInput(model, request.input)
 }
 
 /** What to do about a stop, as commands that can be run as they are. */

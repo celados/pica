@@ -5,12 +5,20 @@ import { join } from 'node:path'
 
 const PIXEL = readFileSync(join(import.meta.dir, 'pixel.png'))
 
-const image = { type: 'object', properties: { url: { type: 'string' } } }
+const fileObj = {
+	type: 'object',
+	required: ['url'],
+	properties: {
+		url: { type: 'string' },
+		content_type: { type: 'string' },
+	},
+}
 
 const specOf = (
 	endpoint: string,
 	input: Record<string, unknown>,
 	required: string[],
+	output?: Record<string, unknown> | null,
 ) => ({
 	paths: {
 		[`/${endpoint}`]: {
@@ -24,22 +32,28 @@ const specOf = (
 				},
 			},
 		},
-		[`/${endpoint}/requests/{request_id}`]: {
-			get: {
-				responses: {
-					200: {
-						content: {
-							'application/json': {
-								schema: {
-									type: 'object',
-									properties: { images: { type: 'array', items: image } },
+		...(output === null
+			? {}
+			: {
+					[`/${endpoint}/requests/{request_id}`]: {
+						get: {
+							responses: {
+								200: {
+									content: {
+										'application/json': {
+											schema: output ?? {
+												type: 'object',
+												properties: {
+													images: { type: 'array', items: fileObj },
+												},
+											},
+										},
+									},
 								},
 							},
 						},
 					},
-				},
-			},
-		},
+				}),
 	},
 })
 
@@ -50,6 +64,68 @@ const SPECS: Record<string, unknown> = {
 		'prompt',
 		'image_url',
 	]),
+	'acme/draw-exact': specOf(
+		'acme/draw-exact',
+		{ prompt, num_images: { type: 'integer', default: 1 } },
+		['prompt'],
+		{
+			type: 'object',
+			properties: {
+				images: { type: 'array', items: fileObj },
+				seed: { type: 'integer' },
+				description: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+			},
+		},
+	),
+	'acme/video': specOf(
+		'acme/video',
+		{
+			prompt,
+			image_url: { type: 'string' },
+			duration: { type: 'integer', default: 5 },
+		},
+		['prompt', 'image_url'],
+		{
+			type: 'object',
+			properties: {
+				video: fileObj,
+				seed: { type: 'integer' },
+			},
+		},
+	),
+	'acme/layers': specOf(
+		'acme/layers',
+		{ prompt, max_images: { type: 'integer', default: 6 } },
+		['prompt'],
+		{
+			type: 'object',
+			properties: {
+				images: { type: 'array', items: fileObj },
+			},
+		},
+	),
+	'acme/unpriced': specOf('acme/unpriced', { prompt }, ['prompt']),
+	'acme/noprice': specOf('acme/noprice', { prompt }, ['prompt']),
+	'acme/opaque': specOf('acme/opaque', { prompt }, ['prompt'], null),
+	'alibaba/happy-wan/edit-video': specOf(
+		'alibaba/happy-wan/edit-video',
+		{
+			prompt,
+			video_url: { type: 'string' },
+			resolution: { type: 'string', default: '1080p' },
+		},
+		['prompt', 'video_url'],
+		{
+			type: 'object',
+			properties: { video: fileObj },
+		},
+	),
+}
+
+const PRICES: Record<string, { unit_price: number; unit: string } | null> = {
+	'acme/video': { unit_price: 0.05, unit: 'videos' },
+	'acme/unpriced': { unit_price: 0.05, unit: 'units' },
+	'acme/noprice': null,
 }
 
 type Sent = {
@@ -66,6 +142,8 @@ export class FakeFal {
 	working = false
 	/** While set, a request arrives but its answer does not. */
 	mute = false
+	/** Keys of accounts without money. */
+	readonly broke = new Set<string>()
 	readonly #server = Bun.serve({
 		port: 0,
 		idleTimeout: 0,
@@ -76,6 +154,10 @@ export class FakeFal {
 
 	get url() {
 		return `http://127.0.0.1:${this.#server.port}`
+	}
+
+	get uploads() {
+		return this.#uploads
 	}
 
 	stop() {
@@ -99,17 +181,23 @@ export class FakeFal {
 					? Response.json(SPECS[endpoint])
 					: new Response('', { status: 404 })
 			case 'api.fal.ai':
-				if (path.endsWith('/pricing'))
+				if (path.endsWith('/pricing')) {
+					const custom = Object.hasOwn(PRICES, endpoint)
+						? PRICES[endpoint]
+						: { unit_price: 0.01, unit: 'images' }
 					return Response.json({
-						prices: [
-							{
-								endpoint_id: endpoint,
-								unit_price: 0.01,
-								unit: 'images',
-								currency: 'USD',
-							},
-						],
+						prices: custom
+							? [
+									{
+										endpoint_id: endpoint,
+										unit_price: custom.unit_price,
+										unit: custom.unit,
+										currency: 'USD',
+									},
+								]
+							: [],
 					})
+				}
 				if (path.endsWith('/by-endpoint'))
 					return Response.json({
 						items: this.sent
@@ -143,6 +231,9 @@ export class FakeFal {
 	async #queue(request: Request, path: string): Promise<Response> {
 		if (request.method === 'POST') {
 			const input = (await request.json()) as Record<string, unknown>
+			const key = request.headers.get('authorization')?.slice('Key '.length)
+			if (key !== undefined && this.broke.has(key))
+				return Response.json({ detail: 'Exhausted balance' }, { status: 403 })
 			if (input.prompt === 'refuse me')
 				return Response.json({ detail: 'not this prompt' }, { status: 422 })
 			const id = `req_${this.sent.length + 1}`
@@ -166,10 +257,25 @@ export class FakeFal {
 				status: this.working ? 'IN_PROGRESS' : 'COMPLETED',
 			})
 		const id = path.split('/').at(-1)
+		if (path.startsWith('acme/video/')) {
+			return Response.json({
+				video: {
+					url: `https://v3.fal.media/${id}.png`,
+					content_type: 'image/png',
+				},
+				seed: 42,
+			})
+		}
+		const sent = this.sent.find((each) => each.id === id)
+		const count =
+			typeof sent?.input.num_images === 'number' && sent.input.num_images > 0
+				? sent.input.num_images
+				: 1
 		return Response.json({
-			images: [
-				{ url: `https://v3.fal.media/${id}.png`, content_type: 'image/png' },
-			],
+			images: Array.from({ length: count }, (_, index) => ({
+				url: `https://v3.fal.media/${id}-${index}.png`,
+				content_type: 'image/png',
+			})),
 		})
 	}
 }

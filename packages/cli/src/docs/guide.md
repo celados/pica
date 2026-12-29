@@ -49,6 +49,19 @@ await clip.result.video.pull('./public/boat.mp4')
   `file('https://…')` or `file('sha256:…')`.
 - Independent generations: `await Promise.all([...])`.
 
+## Plan before paying
+
+Run `pica plan clip.js` (or `pica plan --code -`) before running a new, edited or
+multi-step script—especially with video models or batches. It checks parameters,
+shows every `generate()` in order (`hit`, `running`, `known` or `estimated`) with
+its quote and bound, and checks the total against `perRunUsd` and what is left of
+`perDayUsd`. It never submits, uploads, writes to the ledger or writes `pull` files.
+
+- After the first job that is not done yet, later steps are `estimated` and receive
+  file placeholders only (counts from params or defaults).
+- If the script reads text, numbers or an unknown array length that does not exist
+  yet, `plan` exits 0 with what it planned so far and names the field that stopped it.
+
 ## Running it again
 
 A request is recorded before it is sent, by model, parameters, file contents and

@@ -264,6 +264,29 @@ describe('commands', () => {
 		expect(fal.sent).toHaveLength(1)
 	})
 
+	test('a second account takes over when the first has no money', async () => {
+		fal.broke.add(KEY)
+		writeFileSync(
+			join(dir, 'pica.config.ts'),
+			`import { definePica, fal } from '@celados/pica/config'
+export default definePica({ providers: [
+	fal({ apiKey: 'env:FAL_KEY' }),
+	fal({ account: 'second', apiKey: 'env:XDG_CACHE_HOME' }),
+] })`,
+		)
+		const code = `(await generate('fal:acme/draw', { prompt: 'a boat' })).id`
+		expect(await script(code)).toMatchObject({ code: 0 })
+		// Whoever made it, it is there for both.
+		fal.broke.clear()
+		expect(await script(code)).toMatchObject({ code: 0 })
+		expect(fal.sent).toHaveLength(1)
+		const { text } = await pica(
+			'query',
+			'SELECT provider, state, failure_kind FROM attempts ORDER BY claimed_at',
+		)
+		expect(text).toMatch(/fal:main.*account[^]*fal:second.*done/u)
+	})
+
 	test('a budget stops new requests', async () => {
 		writeFileSync(
 			join(dir, 'pica.config.ts'),
