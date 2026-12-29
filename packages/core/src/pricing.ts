@@ -305,6 +305,20 @@ export function externalEstimate(
 	return { usage: [{ meter, quantity: 1 }], bound: 'exact' }
 }
 
+/** What to state so that `externalEstimate` can work the price out. */
+export function externalAdvice(card: RateCard): string {
+	switch (externalMeterOf(card)) {
+		case 'megapixel':
+			return "state image_size as { width, height } or a named size like 'square_hd'"
+		case 'second':
+			return 'state the duration in seconds'
+		case 'character':
+			return 'the text to bill is not in the parameters'
+		default:
+			return 'quantity not fixed in the parameters'
+	}
+}
+
 /**
  * A fal request's delivered usage: images by files delivered, megapixels by
  * their sizes; a request or the requested seconds otherwise (fal bills the

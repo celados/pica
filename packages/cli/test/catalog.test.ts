@@ -334,6 +334,12 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 			provider: 'fal',
 			name: `Model ${i + 1}`,
 			popularityRank: i + 1,
+			...(i === 14
+				? {
+						retiresAt: '2027-02-01T08:00:00.000Z',
+						replacement: 'fal:acme/model-01',
+					}
+				: {}),
 		}),
 	)
 	const manySnapshot: CatalogSnapshot = {
@@ -395,6 +401,22 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 			},
 		)
 		expect(unknown.rows).toEqual([{ s: null }])
+
+		const ending = await executeQuery(
+			"SELECT replacement, spec(id) AS s FROM models WHERE retires_at < '2028'",
+			{
+				openLedgerAndFiles: () => ({ ledger, files }),
+				catalog: { cacheDir, skipBackgroundRefresh: true },
+			},
+		)
+		expect(ending.rows).toEqual([
+			{
+				replacement: 'fal:acme/model-01',
+				s: expect.stringContaining(
+					'Retires 2027-02-01; use fal:acme/model-01.',
+				),
+			},
+		])
 
 		// WHERE + ORDER BY + all models evaluated (no re-entrancy failure!)
 		const allWhere = await executeQuery(

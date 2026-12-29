@@ -17,16 +17,27 @@ export const SANDBOX_HINT =
 export const badArguments = (message: string, hint: string) =>
 	domainError('INVALID_CALL', message, { hint })
 
-export const jobFailedError = (
-	jobId: string,
-	attemptId: string,
-	message: string,
-) =>
-	domainError('JOB_FAILED', message, {
-		hint: `It fails the same way each time. Change the parameters or the model. To pay for the same again: pica job.retry ${attemptId}`,
-		job: jobId,
-		attempt: attemptId,
-	})
+/** The vendor turned the model itself off, in its own words. */
+const WITHDRAWN =
+	/\b(?:endpoint|model|application)\b[^.]*\b(?:deprecated|no longer available|retired|sunset|discontinued)\b/iu
+
+export const jobFailedError = (failed: {
+	model: string | null
+	jobId: string
+	attemptId: string
+	message: string
+}) =>
+	domainError(
+		'JOB_FAILED',
+		failed.model ? `${failed.model}: ${failed.message}` : failed.message,
+		{
+			hint: WITHDRAWN.test(failed.message)
+				? 'The vendor turned this model off; no parameters bring it back. Pick another: pica query "SELECT id, name, unit_price, unit FROM models WHERE task = \'text-to-image\' ORDER BY popularity_rank LIMIT 5" (with your task)'
+				: `It fails the same way each time. Change the parameters or the model. To pay for the same again: pica job.retry ${failed.attemptId}`,
+			job: failed.jobId,
+			attempt: failed.attemptId,
+		},
+	)
 
 export const jobNotFoundError = (id: string) =>
 	domainError('JOB_NOT_FOUND', `There is no ${id} here.`, {

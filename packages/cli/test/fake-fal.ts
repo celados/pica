@@ -115,6 +115,7 @@ const SPECS: Record<string, unknown> = {
 	),
 	'acme/unpriced': specOf('acme/unpriced', { prompt }, ['prompt']),
 	'acme/noprice': specOf('acme/noprice', { prompt }, ['prompt']),
+	'acme/sized': specOf('acme/sized', { prompt, image_size: {} }, ['prompt']),
 	'acme/opaque': specOf('acme/opaque', { prompt }, ['prompt'], null),
 	'alibaba/happy-wan/edit-video': specOf(
 		'alibaba/happy-wan/edit-video',
@@ -135,6 +136,7 @@ const PRICES: Record<string, { unit_price: number; unit: string } | null> = {
 	'acme/video': { unit_price: 0.05, unit: 'videos' },
 	'acme/unpriced': { unit_price: 0.05, unit: 'units' },
 	'acme/noprice': null,
+	'acme/sized': { unit_price: 0.01, unit: 'megapixels' },
 }
 
 function buildFakeCatalogPackage(): {
@@ -159,6 +161,8 @@ function buildFakeCatalogPackage(): {
 				tags: ['fake'],
 				releasedAt: '2026-12-01T00:00:00.000Z',
 				updatedAt: '2026-12-20T00:00:00.000Z',
+				retiresAt: null,
+				replacement: null,
 				family: 'acme',
 				kind: 'inference',
 				license: 'commercial',
@@ -349,6 +353,13 @@ export class FakeFal {
 				return Response.json({ detail: 'Exhausted balance' }, { status: 403 })
 			if (input.prompt === 'refuse me')
 				return Response.json({ detail: 'not this prompt' }, { status: 422 })
+			if (input.prompt === 'too late')
+				return Response.json(
+					{
+						detail: 'This endpoint is deprecated and no longer available.',
+					},
+					{ status: 404 },
+				)
 			const id = `req_${this.sent.length + 1}`
 			this.sent.push({
 				id,

@@ -336,14 +336,16 @@ await Promise.all([
 await Promise.all([
 	generate('fal:acme/unpriced', { prompt: 'a' }),
 	generate('fal:acme/noprice', { prompt: 'b' }),
+	generate('fal:acme/sized', { prompt: 'c', image_size: 'auto' }),
 ])
 `)
 		expect(blocked.code).toBe(0)
 		expect(blocked.stdout).toContain('billed by units ($0.05 / units)')
 		expect(blocked.stdout).toContain('provider published no price')
+		expect(blocked.stdout).toContain('state image_size as { width, height }')
 		expect(blocked.stdout).toContain('blocked (not in budget.allowUnpriced)')
 		expect(blocked.stdout).toContain(
-			'Unpriced: blocked for fal:acme/unpriced, fal:acme/noprice',
+			'Unpriced: blocked for fal:acme/unpriced, fal:acme/noprice, fal:acme/sized',
 		)
 
 		writeFileSync(

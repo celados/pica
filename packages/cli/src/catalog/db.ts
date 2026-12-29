@@ -43,6 +43,8 @@ type SpecRow = {
 	unit_price: number | null
 	unit: string | null
 	default_credits: number | null
+	retires_at: string | null
+	replacement: string | null
 	input_schema: string | null
 	output_schema: string | null
 }
@@ -85,6 +87,11 @@ export function renderCatalogSpec(entry: CatalogModelRecord): string {
 	return renderSpecs([entry.model], { prices })
 }
 
+const retirementNote = (row: SpecRow): string =>
+	row.retires_at
+		? `Retires ${row.retires_at.slice(0, 10)}${row.replacement ? `; use ${row.replacement}` : ''}.`
+		: ''
+
 function rowToCatalogRecord(
 	row: SpecRow,
 	generatedAt: string | null,
@@ -94,7 +101,9 @@ function rowToCatalogRecord(
 	const outputSchema = parseJsonSchema(row.output_schema)
 	const model: Model = {
 		id: row.id,
-		description: row.description,
+		description: [retirementNote(row), row.description]
+			.filter(Boolean)
+			.join(' '),
 		task: normalizeTask(row.task),
 		status: 'active',
 		inputSchema,
@@ -112,7 +121,7 @@ function rowToCatalogRecord(
 
 const SPEC_LOOKUP_SQL = `
 SELECT m.id, m.description, m.task, m.category,
-       m.unit_price, m.unit, m.default_credits,
+       m.unit_price, m.unit, m.default_credits, m.retires_at, m.replacement,
        s.input_schema, s.output_schema
 FROM models m
 LEFT JOIN model_schemas s ON s.model = m.id
