@@ -37,19 +37,32 @@ const nano = (usd: number) => Math.round(usd * 1e9)
 
 const startOfToday = () => new Date().setHours(0, 0, 0, 0)
 
-const keyOf = async (config: PicaConfig, prefix: string) => {
-	const account = config.providers.find((each) => each.kind === prefix)
-	if (!account) throw new Error(`No account is configured for ${prefix}.`)
-	return await readSecret(account.apiKey, AbortSignal.timeout(30_000))
-}
+const readKey = async (account: PicaConfig['providers'][number]) =>
+	await readSecret(account.apiKey, AbortSignal.timeout(30_000))
 
+/** In the order of the config: the first account of a vendor is asked first. */
 const providersOf = (config: PicaConfig): Provider[] =>
 	config.providers.map((each) =>
 		createFalProvider({
 			account: each.account,
-			apiKey: async () => await keyOf(config, each.kind),
+			apiKey: async () => await readKey(each),
 		}),
 	)
+
+/** Said before a job is recorded: without any key, nothing can be sent. */
+async function requireKey(config: PicaConfig, prefix: string) {
+	const reasons: string[] = []
+	for (const account of config.providers.filter((each) => each.kind === prefix))
+		try {
+			await readKey(account)
+			return
+		} catch (error) {
+			reasons.push(error instanceof Error ? error.message : String(error))
+		}
+	throw domainError('KEY_MISSING', reasons.join(' '), {
+		hint: 'Set it, or point apiKey in pica.config.ts at it (env:, file: or latch://).',
+	})
+}
 
 /** Everything one command works with: the machine's ledger and files, the project's config. */
 export type Bench = {
@@ -95,12 +108,7 @@ export async function openBench(cwd: string): Promise<Bench> {
 			}),
 		validate: async (request, signal) => {
 			await validate(providers, request, signal)
-			const prefix = request.model.split(':')[0]!
-			await keyOf(config, prefix).catch((error: Error) => {
-				throw domainError('KEY_MISSING', error.message, {
-					hint: `Set it, or point apiKey in pica.config.ts at it (env:, file: or latch://).`,
-				})
-			})
+			await requireKey(config, request.model.split(':')[0]!)
 		},
 	}
 }
