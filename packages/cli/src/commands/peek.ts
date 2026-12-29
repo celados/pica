@@ -15,6 +15,9 @@ import { createFalProvider } from '@celados/pica-fal/provider'
 import { toStandardJsonSchema } from '@valibot/to-json-schema'
 import * as v from 'valibot'
 
+import { loadConfig } from '../config/load.ts'
+import { readSecret } from '../secrets.ts'
+
 const base = defineBase({ jsonSchema: toStandardJsonSchema })
 
 function parseModelTarget(raw: string): { prefix: 'fal'; endpoint: string } {
@@ -44,7 +47,7 @@ function parseModelTarget(raw: string): { prefix: 'fal'; endpoint: string } {
 	})
 }
 
-async function suggestSimilar(
+export async function suggestSimilar(
 	endpoint: string,
 	apiKey: string | undefined,
 	fetchImpl: FetchLike | undefined,
@@ -81,7 +84,7 @@ export async function peekModels(
 	models: readonly string[],
 	options: PeekOptions = {},
 ): Promise<string> {
-	const apiKey = options.apiKey ?? process.env.FAL_KEY ?? ''
+	const apiKey = options.apiKey ?? ''
 	const signal = options.signal ?? AbortSignal.timeout(20_000)
 	const targets = models.map(parseModelTarget)
 	const provider = createFalProvider({
@@ -136,6 +139,19 @@ export async function peekModels(
 	return renderSpecs(specs, { prices })
 }
 
+/** Types need no key, only the price does: without one it is left out. */
+async function priceKey(): Promise<string> {
+	try {
+		const { config } = await loadConfig(process.cwd())
+		return await readSecret(
+			config.providers[0]!.apiKey,
+			AbortSignal.timeout(10_000),
+		)
+	} catch {
+		return ''
+	}
+}
+
 export default base.command(
 	{
 		description:
@@ -154,6 +170,6 @@ export default base.command(
 		positional: ['models'],
 	},
 	async (ctx) => {
-		return await peekModels(ctx.input.models)
+		return await peekModels(ctx.input.models, { apiKey: await priceKey() })
 	},
 )

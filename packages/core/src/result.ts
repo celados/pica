@@ -1,78 +1,23 @@
+import { isFileRef, type FileRef } from './file.ts'
 import { isRecord, parsePointer, pointerOf } from './pointer.ts'
-import { isOutputRef, validateSchema } from './schema.ts'
 
 /**
- * A result document:
- * finding its file references by JSON Pointer in a deterministic order,
- * rewriting them, and naming them as files. Web APIs only.
+ * A result document: where its files are, by JSON Pointer in a deterministic
+ * order, rewriting them, and naming them. Web APIs only.
  */
 
-/** One value in a document, at its RFC 6901 JSON Pointer. */
-export type MediaAt<T = unknown> = { pointer: string; value: T }
-
-/** Deeper than any result a model returns; a guard against hostile nesting. */
-const MAX_DEPTH = 64
-
-/** How to find files: by a native output schema (`format: file`), or by a predicate. */
-type MediaRule =
-	| { schema: Record<string, unknown> }
-	| { isMedia: (value: unknown) => boolean }
-
-/** Every matched file in a document, in deterministic order. */
-export function mediaOf(doc: unknown, rule: MediaRule): MediaAt[] {
-	const found: MediaAt[] = []
-	const bySchema = (
-		schema: Record<string, unknown>,
-		value: unknown,
-		path: (string | number)[],
-	): void => {
-		if (path.length > MAX_DEPTH) return
-		const variants = (schema.oneOf ?? schema.anyOf) as
-			| Record<string, unknown>[]
-			| undefined
-		if (variants) {
-			const branch = variants.find(
-				(variant) => validateSchema(variant, value).length === 0,
-			)
-			if (branch) bySchema(branch, value, path)
-			return
-		}
-		if (schema.format === 'file') {
-			found.push({ pointer: pointerOf(path), value })
-			return
-		}
-		const items = schema.items as Record<string, unknown> | undefined
-		if (schema.type === 'array' && items && Array.isArray(value)) {
-			value.forEach((item, index) => bySchema(items, item, [...path, index]))
-			return
-		}
-		const properties = schema.properties as
-			| Record<string, Record<string, unknown>>
-			| undefined
-		if (properties && isRecord(value))
-			for (const key of Object.keys(properties))
-				if (Object.hasOwn(value, key))
-					bySchema(properties[key]!, value[key], [...path, key])
-	}
-	const byValue = (
-		isMedia: (value: unknown) => boolean,
-		value: unknown,
-		path: (string | number)[],
-	): void => {
-		if (path.length > MAX_DEPTH) return
-		if (isMedia(value)) {
-			found.push({ pointer: pointerOf(path), value })
-			return
-		}
-		if (Array.isArray(value))
-			value.forEach((item, index) => byValue(isMedia, item, [...path, index]))
-		else if (isRecord(value))
-			for (const key of Object.keys(value).sort())
-				byValue(isMedia, value[key], [...path, key])
-	}
-	if ('schema' in rule) bySchema(rule.schema, doc, [])
-	else byValue(rule.isMedia, doc, [])
-	return found
+/** Every file of a document, at its RFC 6901 JSON Pointer; keys in sorted order. */
+export function filesAt(
+	doc: unknown,
+	path: (string | number)[] = [],
+): { pointer: string; file: FileRef & { extra?: unknown } }[] {
+	if (isFileRef(doc)) return [{ pointer: pointerOf(path), file: doc }]
+	if (Array.isArray(doc))
+		return doc.flatMap((item, index) => filesAt(item, [...path, index]))
+	if (!isRecord(doc)) return []
+	return Object.keys(doc)
+		.sort()
+		.flatMap((key) => filesAt(doc[key], [...path, key]))
 }
 
 /**
@@ -99,18 +44,6 @@ export function replaceAt(
 	}
 	return visit(doc, [])
 }
-
-/**
- * Every `{ $output: n }` placeholder in a delivered result, in deterministic
- * key order, with its pointer and index in `Delivered.files`.
- */
-export const outputsOf = (
-	result: unknown,
-): { pointer: string; index: number }[] =>
-	mediaOf(result, { isMedia: isOutputRef }).map((entry) => ({
-		pointer: entry.pointer,
-		index: (entry.value as { $output: number }).$output,
-	}))
 
 /** File stems longer than this are cut and suffixed with a short hash. */
 const MAX_STEM = 100

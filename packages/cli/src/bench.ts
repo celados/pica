@@ -1,0 +1,212 @@
+import type { JobRequest } from '@celados/pica-core/identity'
+import type { FileFacts, Provider } from '@celados/pica-core/provider'
+import type { Model } from '@celados/pica-core/types'
+
+import { domainError } from '@celados/argc'
+import { filesOf, isFileRef, replaceValues } from '@celados/pica-core/file'
+import { validateSchema } from '@celados/pica-core/schema'
+import { createFalProvider } from '@celados/pica-fal/provider'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+
+import type { PicaConfig } from './config/define.ts'
+import type { Outcome, Stop } from './run/executor.ts'
+
+import { suggestSimilar } from './commands/peek.ts'
+import { loadConfig } from './config/load.ts'
+import { LocalFiles } from './files/local.ts'
+import { Ledger } from './ledger/ledger.ts'
+import { dataDir } from './paths.ts'
+import { Run } from './run/executor.ts'
+import { machine } from './run/machine.ts'
+import { readSecret } from './secrets.ts'
+
+/** How long one command waits for results, below the two minutes agents allow. */
+const WAIT_MS = 85_000
+
+const waitMs = () => {
+	const seconds = Number(process.env.PICA_WAIT_SECONDS)
+	return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : WAIT_MS
+}
+
+/** One command in all: the wait, then the time a request already sent gets to answer. */
+export const turnMs = () => waitMs() + 30_000
+
+const nano = (usd: number) => Math.round(usd * 1e9)
+
+const startOfToday = () => new Date().setHours(0, 0, 0, 0)
+
+const keyOf = async (config: PicaConfig, prefix: string) => {
+	const account = config.providers.find((each) => each.kind === prefix)
+	if (!account) throw new Error(`No account is configured for ${prefix}.`)
+	return await readSecret(account.apiKey, AbortSignal.timeout(30_000))
+}
+
+const providersOf = (config: PicaConfig): Provider[] =>
+	config.providers.map((each) =>
+		createFalProvider({
+			account: each.account,
+			apiKey: async () => await keyOf(config, each.kind),
+		}),
+	)
+
+/** Everything one command works with: the machine's ledger and files, the project's config. */
+export type Bench = {
+	ledger: Ledger
+	files: LocalFiles
+	outDir: string
+	/** One run of a command: it stops waiting after `waitMs`. */
+	run(): Run
+	/** Refuses what the model would, before anything is recorded or paid. */
+	validate(request: JobRequest, signal: AbortSignal): Promise<void>
+}
+
+export function openLedger(): Ledger {
+	mkdirSync(dataDir(), { recursive: true })
+	return new Ledger(join(dataDir(), 'ledger.db'))
+}
+
+export const openFiles = () => new LocalFiles(join(dataDir(), 'files'))
+
+export async function openBench(cwd: string): Promise<Bench> {
+	const { config, root } = await loadConfig(cwd)
+	const ledger = openLedger()
+	const files = openFiles()
+	const providers = providersOf(config)
+	return {
+		ledger,
+		files,
+		outDir: resolve(root, config.outDir),
+		run: () =>
+			new Run({
+				ledger,
+				files,
+				providers,
+				machine,
+				runId: `run_${randomUUID()}`,
+				budget: {
+					perRunNanoUsd: nano(config.budget.perRunUsd),
+					perDayNanoUsd: nano(config.budget.perDayUsd),
+					dayStart: startOfToday(),
+				},
+				allowUnpriced: new Set(config.budget.allowUnpriced),
+				deadline: Date.now() + waitMs(),
+			}),
+		validate: async (request, signal) => {
+			await validate(providers, request, signal)
+			const prefix = request.model.split(':')[0]!
+			await keyOf(config, prefix).catch((error: Error) => {
+				throw domainError('KEY_MISSING', error.message, {
+					hint: `Set it, or point apiKey in pica.config.ts at it (env:, file: or latch://).`,
+				})
+			})
+		},
+	}
+}
+
+async function describe(
+	providers: Provider[],
+	id: string,
+	signal: AbortSignal,
+): Promise<Model> {
+	const provider = providers.find((each) => id.startsWith(`${each.prefix}:`))
+	if (!provider)
+		throw domainError('PROVIDER_MISSING', `No provider serves ${id}.`, {
+			hint: `A model id starts with its provider: ${providers.map((each) => `${each.prefix}:…`).join(', ')}. Add others in pica.config.ts.`,
+		})
+	const name = id.slice(provider.prefix.length + 1)
+	const model = await provider.describe(name, signal)
+	if (model) return model
+	const near = await suggestSimilar(name, undefined, undefined, signal)
+	throw domainError('MODEL_NOT_FOUND', `There is no model ${id}.`, {
+		hint: near.length
+			? `Did you mean ${near.join(', ')}?`
+			: 'Find models on https://fal.ai/models.',
+	})
+}
+
+async function validate(
+	providers: Provider[],
+	request: JobRequest,
+	signal: AbortSignal,
+): Promise<void> {
+	const model = await describe(providers, request.model, signal)
+	// A file goes wherever the vendor takes an address, marked or not.
+	const input = replaceValues(request.input, (value) =>
+		isFileRef(value) ? 'https://file.invalid/' : undefined,
+	)
+	const issues = validateSchema(model.inputSchema, input, {
+		rejectUnknown: true,
+	})
+	if (issues.length === 0) return
+	throw domainError(
+		'INVALID_PARAMS',
+		`${request.model}: ${issues
+			.slice(0, 5)
+			.map((issue) => `${issue.path || 'params'} ${issue.message}`)
+			.join('; ')}.`,
+		{ hint: `Its parameters: pica peek ${request.model}` },
+	)
+}
+
+/** What to do about a stop, as commands that can be run as they are. */
+export function adviceOf(stop: Stop, next: string): string {
+	switch (stop.code) {
+		case 'PENDING':
+			return `It goes on at the provider. Run the same again to pick it up, nothing is paid twice: ${next}`
+		case 'UNKNOWN_SUBMIT':
+			return `Run the same again later, it keeps looking for the request: ${next}\nTo give up on it and allow paying again: pica job.retry ${stop.attemptId}`
+		case 'ACCOUNT_REFUSED':
+			return `A person must fix the provider account (key or balance). Then run the same again: ${next}`
+		case 'BUDGET_EXCEEDED':
+			return 'Raise budget.perRunUsd or budget.perDayUsd in pica.config.ts, if the user agrees. What is done stays done.'
+		case 'PRICE_UNKNOWN':
+			return 'Pick a model with a price, or, if the user agrees, list this one in budget.allowUnpriced in pica.config.ts.'
+		case 'PROVIDER_MISSING':
+			return 'Configure that account in pica.config.ts again: a job is only read back with the account that sent it.'
+		case 'PROVIDER_UNREACHABLE':
+			return `Nothing was sent. Run the same again: ${next}`
+		case 'BYTES_LOST':
+			return `To generate it again, and pay again: pica job.retry ${stop.attemptId}`
+		case 'NOT_SENT':
+			return 'Run the script that asks for it.'
+		default: {
+			const _exhaustive: never = stop.code
+			return _exhaustive
+		}
+	}
+}
+
+export const usdOf = (nanoUsd: number | null) =>
+	nanoUsd === null ? null : Number((nanoUsd / 1e9).toFixed(6))
+
+export type StoredFile = FileFacts & { path: string }
+
+/** A stored file's facts and where it is on disk. */
+export function storedFile(bench: Bench, sha256: string): StoredFile {
+	const facts = bench.ledger.file(sha256)
+	const path = bench.files.pathOf(sha256)
+	if (!facts || path === null)
+		throw domainError('FILE_NOT_FOUND', `No file ${sha256} on this machine.`)
+	return { ...facts, path }
+}
+
+/** A finished job as a script and a command see it: files with what is known of them. */
+export function viewOf(bench: Bench, done: Outcome & { kind: 'done' }) {
+	const fileOf = (sha256: string, extra?: unknown) => {
+		const { sha256: $file, ...facts } = storedFile(bench, sha256)
+		return { ...(extra as object | undefined), ...facts, $file }
+	}
+	const { result } = done
+	return {
+		id: done.jobId,
+		result: replaceValues(result, (value) =>
+			isFileRef(value)
+				? fileOf(value.$file, (value as { extra?: unknown }).extra)
+				: undefined,
+		),
+		assets: filesOf(result).map((sha256) => fileOf(sha256)),
+		costUsd: usdOf(done.costNanoUsd),
+	}
+}

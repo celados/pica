@@ -144,9 +144,28 @@ const EXTERNAL_METERS: Record<string, Meter> = {
 	// One video per request.
 	video: 'request',
 	videos: 'request',
+	generation: 'request',
+	generations: 'request',
+	request: 'request',
+	requests: 'request',
 	second: 'second',
 	seconds: 'second',
+	megapixel: 'megapixel',
+	megapixels: 'megapixel',
+	'1000 characters': 'character',
 }
+
+/** fal's named image sizes are all at most 1024 × 1024. */
+const NAMED_SIZE =
+	/^(?:square|square_hd|portrait_4_3|portrait_16_9|landscape_4_3|landscape_16_9)$/u
+
+/** fal bills every image by whole megapixels, one at least. */
+const megapixelsOf = (width: unknown, height: unknown): number | null =>
+	typeof width === 'number' && typeof height === 'number'
+		? Math.max(1, Math.ceil((width * height) / 1024 ** 2))
+		: null
+
+const TEXT_FIELDS = ['text', 'prompt', 'input', 'script'] as const
 
 function positiveSeconds(value: unknown): number | null {
 	const parsed =
@@ -169,9 +188,9 @@ const positiveCount = (value: unknown): number | null =>
 
 /**
  * The frozen card for a fal endpoint, from fal's live price. Null when fal
- * bills by a unit pica cannot meter from the input and delivery (megapixels,
- * tokens, characters, minutes, `units`): such a model needs a pricing
- * supplement or returns `price: null`.
+ * bills by a unit pica cannot meter from the input and delivery (tokens,
+ * minutes, compute seconds, `units`): such a model needs a pricing supplement
+ * or returns `price: null`.
  */
 export function externalRateCard(args: {
 	endpoint: string
@@ -191,7 +210,15 @@ export function externalRateCard(args: {
 			verifiedAt: day,
 		},
 		baseUsd: 0,
-		rates: [{ meter, unitUsd: args.price.unitPrice }],
+		rates: [
+			{
+				meter,
+				unitUsd:
+					meter === 'character'
+						? args.price.unitPrice / 1000
+						: args.price.unitPrice,
+			},
+		],
 	}
 }
 
@@ -202,17 +229,60 @@ const externalMeterOf = (card: RateCard) => card.rates[0]!.meter
  * - per-image: `num_images` (`exact`), `max_images` (`upper`), or 1 (`estimate`
  *   when no count is stated).
  * - per-second: explicit positive `duration` / `seconds` (`exact`), or null.
+ * - per-megapixel: whole megapixels of `image_size` times the image count.
+ * - per-character: the text's length (`exact`).
  * - per-request: 1 (`exact`).
+ *
+ * `defaults` are the model's own, used for the price alone: what is sent stays
+ * as the caller wrote it. A quote that leans on one is an `estimate`.
  */
 export function externalEstimate(
 	card: RateCard,
-	input: Record<string, unknown>,
+	given: Record<string, unknown>,
+	defaults: Record<string, unknown> = {},
 ): Estimate | null {
 	const meter = externalMeterOf(card)
+	const input = { ...defaults, ...given }
+	const boundOf = (...fields: string[]) =>
+		fields.every((field) => given[field] !== undefined)
+			? ('exact' as const)
+			: ('estimate' as const)
+	if (meter === 'megapixel') {
+		const size = input.image_size
+		const each =
+			typeof size === 'string'
+				? NAMED_SIZE.test(size)
+					? 1
+					: null
+				: size && typeof size === 'object'
+					? megapixelsOf(
+							(size as Record<string, unknown>).width,
+							(size as Record<string, unknown>).height,
+						)
+					: megapixelsOf(input.width, input.height)
+		if (!each) return null
+		return {
+			usage: [
+				{ meter, quantity: each * (positiveCount(input.num_images) ?? 1) },
+			],
+			bound: boundOf('image_size', 'num_images'),
+		}
+	}
+	if (meter === 'character') {
+		const text = TEXT_FIELDS.map((field) => given[field]).find(
+			(value) => typeof value === 'string',
+		)
+		return typeof text === 'string'
+			? { usage: [{ meter, quantity: text.length }], bound: 'exact' }
+			: null
+	}
 	if (meter === 'image') {
 		const numImages = positiveCount(input.num_images)
 		if (numImages !== null)
-			return { usage: [{ meter, quantity: numImages }], bound: 'exact' }
+			return {
+				usage: [{ meter, quantity: numImages }],
+				bound: boundOf('num_images'),
+			}
 		const maxImages = positiveCount(input.max_images)
 		if (maxImages !== null)
 			return { usage: [{ meter, quantity: maxImages }], bound: 'upper' }
@@ -223,14 +293,21 @@ export function externalEstimate(
 			positiveSeconds(input.duration) ?? positiveSeconds(input.seconds)
 		return quantity === null
 			? null
-			: { usage: [{ meter, quantity }], bound: 'exact' }
+			: {
+					usage: [{ meter, quantity }],
+					bound:
+						given.duration === undefined && given.seconds === undefined
+							? 'estimate'
+							: 'exact',
+				}
 	}
 	return { usage: [{ meter, quantity: 1 }], bound: 'exact' }
 }
 
 /**
- * A fal request's delivered usage: images by files delivered; a request
- * or the requested seconds otherwise (fal bills the duration asked for).
+ * A fal request's delivered usage: images by files delivered, megapixels by
+ * their sizes; a request or the requested seconds otherwise (fal bills the
+ * duration asked for).
  */
 export function externalMeasure(
 	card: RateCard,
@@ -239,5 +316,12 @@ export function externalMeasure(
 ): Usage[] {
 	const meter = externalMeterOf(card)
 	if (meter === 'image') return [{ meter, quantity: outcome.files.length }]
+	if (meter === 'megapixel') {
+		const each = outcome.files.map((file) =>
+			megapixelsOf(file.width, file.height),
+		)
+		if (each.length > 0 && each.every((size) => size !== null))
+			return [{ meter, quantity: each.reduce((sum, size) => sum + size, 0) }]
+	}
 	return estimatedUsage.map((usage) => ({ ...usage }))
 }

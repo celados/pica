@@ -58,6 +58,30 @@ function combineSignal(
 	return signal ? AbortSignal.any([signal, timeout]) : timeout
 }
 
+/**
+ * A free read, tried again when fal says there were too many: its catalog and
+ * price endpoints allow only a few a second.
+ */
+async function readPatiently(
+	url: string,
+	headers: Record<string, string>,
+	options: RequestOptions,
+): Promise<Response> {
+	const fetchImpl = options.fetch ?? fetch
+	for (let wait = 500; ; wait *= 2) {
+		const response = await fetchImpl(url, {
+			headers,
+			signal: combineSignal(options.signal, CATALOG_TIMEOUT_MS),
+			redirect: 'error',
+		})
+		if (response.status !== 429 || wait > 4_000) return response
+		await response.text().catch(() => '')
+		// Runs that were turned away together must not come back together.
+		await new Promise((done) => setTimeout(done, wait * (0.5 + Math.random())))
+		options.signal?.throwIfAborted()
+	}
+}
+
 /** Strips the API key from any error text so secrets never enter logs or errors. */
 export function sanitizeError(error: unknown, apiKey?: string): string {
 	const text = error instanceof Error ? error.message : String(error)
@@ -125,13 +149,8 @@ export async function fetchSpec(
 	options: RequestOptions = {},
 ): Promise<Model | null> {
 	if (!isValidEndpoint(endpoint)) return null
-	const fetchImpl = options.fetch ?? fetch
 	const url = `${OPENAPI_BASE}?endpoint_id=${encodeURIComponent(endpoint)}`
-	const response = await fetchImpl(url, {
-		headers: authHeaders(key),
-		signal: combineSignal(options.signal, CATALOG_TIMEOUT_MS),
-		redirect: 'error',
-	})
+	const response = await readPatiently(url, authHeaders(key), options)
 	if (
 		response.status === 400 ||
 		response.status === 404 ||
@@ -226,13 +245,8 @@ export async function fetchPricing(
 	key: string,
 	options: RequestOptions = {},
 ): Promise<ExternalPrice | null> {
-	const fetchImpl = options.fetch ?? fetch
 	const url = `${API_BASE}/models/pricing?endpoint_id=${encodeURIComponent(endpoint)}`
-	const response = await fetchImpl(url, {
-		headers: authHeaders(key),
-		signal: combineSignal(options.signal, CATALOG_TIMEOUT_MS),
-		redirect: 'error',
-	})
+	const response = await readPatiently(url, authHeaders(key), options)
 	if (
 		response.status === 400 ||
 		response.status === 404 ||

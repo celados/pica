@@ -11,9 +11,16 @@ description: >
 An agent queries models and past work with SQL, and generates with a script.
 Running the script again reuses what is done and picks up what is not.
 
-Status: the ledger and executor exist (`packages/cli/src/ledger`, `src/run`), but only
-`pica peek fal:<endpoint>` is a command yet; the design and its phases are in
-[the proposal](docs/proposals/2026-12-29-pica-standalone.md). Until phase 4 the
+```sh
+export FAL_KEY=…                       # or a reference in pica.config.ts
+pica peek fal:fal-ai/flux/schnell      # the model's own parameters
+pica repl hero.js                      # generate; run it again to pick it up
+pica query "SELECT id, prompt, cost_usd FROM jobs"
+```
+
+Status: `peek`, `repl`, `job.*` and `query` work with fal. The model catalog, `plan`,
+R2 and Pica Cloud are the next phases of
+[the proposal](docs/proposals/2026-12-29-pica-standalone.md). Until the last one the
 `pica` on team machines is still the one in Delta (`apps/pica/cli`).
 
 ## Packages

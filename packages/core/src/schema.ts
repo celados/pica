@@ -148,7 +148,13 @@ function checkSingleType(
 				value >= schema.exclusiveMaximum
 			)
 				return at(`must be less than ${schema.exclusiveMaximum}`)
-			if (schema.multipleOf !== undefined && value % schema.multipleOf !== 0)
+			// 0.3 / 0.1 is not whole in floating point.
+			if (
+				schema.multipleOf !== undefined &&
+				Math.abs(
+					value / schema.multipleOf - Math.round(value / schema.multipleOf),
+				) > 1e-9
+			)
 				return at(`must be a multiple of ${schema.multipleOf}`)
 			return []
 		}

@@ -2,55 +2,22 @@ import { describe, expect, it } from 'bun:test'
 
 import { extensionOf, isExtensionOf, typeOfUrl } from '../src/media-type.ts'
 import { parsePointer, valueAt } from '../src/pointer.ts'
-import { fileStemsOf, mediaOf, outputsOf, replaceAt } from '../src/result.ts'
+import { filesAt, fileStemsOf, replaceAt } from '../src/result.ts'
 
-describe('mediaOf and outputsOf', () => {
-	const layerSchema = {
-		type: 'object',
-		required: ['base', 'layers'],
-		properties: {
-			base: { type: 'string', format: 'file' },
-			layers: {
-				type: 'array',
-				items: {
-					type: 'object',
-					required: ['image', 'z_index'],
-					properties: {
-						image: { type: 'object', format: 'file' },
-						z_index: { type: 'integer' },
-					},
-				},
-			},
-		},
-	}
-
-	it('orders schema-matched files by schema declaration order', () => {
+describe('filesAt and replaceAt', () => {
+	it('finds every file in deterministic key order', () => {
+		const file = (digit: string) => ({ $file: digit.repeat(64) })
 		const result = {
-			layers: [
-				{ image: { $output: 1 }, z_index: 1 },
-				{ image: { $output: 2 }, z_index: 2 },
-			],
-			base: { $output: 0 },
-		}
-		expect(mediaOf(result, { schema: layerSchema })).toEqual([
-			{ pointer: '/base', value: { $output: 0 } },
-			{ pointer: '/layers/0/image', value: { $output: 1 } },
-			{ pointer: '/layers/1/image', value: { $output: 2 } },
-		])
-	})
-
-	it('finds every { $output: n } in deterministic key order', () => {
-		const result = {
-			video: { $output: 2 },
-			audio: { clip: { $output: 0 }, note: 'plain' },
-			frames: [{ $output: 1 }, { $output: 2 }],
+			video: { ...file('2'), extra: { codec: 'h264' } },
+			audio: { clip: file('0'), note: 'plain' },
+			frames: [file('1'), file('2')],
 			seed: 3,
 		}
-		expect(outputsOf(result)).toEqual([
-			{ pointer: '/audio/clip', index: 0 },
-			{ pointer: '/frames/0', index: 1 },
-			{ pointer: '/frames/1', index: 2 },
-			{ pointer: '/video', index: 2 },
+		expect(filesAt(result)).toEqual([
+			{ pointer: '/audio/clip', file: file('0') },
+			{ pointer: '/frames/0', file: file('1') },
+			{ pointer: '/frames/1', file: file('2') },
+			{ pointer: '/video', file: result.video },
 		])
 	})
 

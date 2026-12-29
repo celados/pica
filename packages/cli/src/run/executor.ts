@@ -18,7 +18,7 @@ import type { Attempt, Budget, Draft, Ledger } from '../ledger/ledger.ts'
 import { GateClosed } from '../ledger/ledger.ts'
 
 /** The world outside, so that a test can stop, reorder and crash it. */
-type Machine = {
+export type Machine = {
 	now(): number
 	sleep(ms: number, signal: AbortSignal): Promise<void>
 	/** This process, and whether another one still runs. */
@@ -35,7 +35,7 @@ type Machine = {
 }
 
 /** Why a run cannot go on now. A script must not be able to catch one. */
-type Stop = {
+export type Stop = {
 	code:
 		| 'PENDING'
 		| 'UNKNOWN_SUBMIT'
@@ -116,6 +116,11 @@ export class Run {
 	close() {
 		this.#closed = true
 		this.#abort.abort()
+	}
+
+	/** Sends nothing new from now on; what was paid for goes on. */
+	seal(stop: Pick<Stop, 'code' | 'message'>) {
+		this.#sealed ??= { code: stop.code, message: stop.message }
 	}
 
 	async generate(request: JobRequest): Promise<Outcome> {
@@ -294,7 +299,7 @@ export class Run {
 		if (claim.kind === 'taken') return null
 		if (claim.kind === 'over_budget') {
 			const usd = (nano: number) => `$${(nano / 1e9).toFixed(2)}`
-			return this.#seal(
+			return this.#sealWith(
 				'BUDGET_EXCEEDED',
 				job.id,
 				replaces,
@@ -366,7 +371,12 @@ export class Run {
 				else ledger.failed(attempt.id, { kind, message }, machine.now())
 				if (kind === 'busy') this.#countBusy(attempt.jobId)
 				if (kind !== 'account') return null
-				return this.#seal('ACCOUNT_REFUSED', attempt.jobId, attempt, message)
+				return this.#sealWith(
+					'ACCOUNT_REFUSED',
+					attempt.jobId,
+					attempt,
+					message,
+				)
 			}
 			default: {
 				const _exhaustive: never = answer
@@ -689,14 +699,13 @@ export class Run {
 		}
 	}
 
-	/** Ends all new spending in this run; what was paid for goes on. */
-	#seal(
+	#sealWith(
 		code: Stop['code'],
 		jobId: string,
 		attempt: Attempt | null,
 		message: string,
 	): Outcome {
-		this.#sealed ??= { code, message }
+		this.seal({ code, message })
 		return this.#stop(code, jobId, attempt, message)
 	}
 
