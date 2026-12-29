@@ -72,6 +72,8 @@ CREATE TABLE attempts (
   id            TEXT PRIMARY KEY,        -- att_…，也是交给云端的幂等键
   job_id        TEXT NOT NULL REFERENCES jobs(id),
   provider      TEXT NOT NULL,           -- Provider.id，指到具体账号
+  run_id        TEXT NOT NULL,           -- 哪次命令发起，供 perRunUsd 求和
+  owner         INTEGER NOT NULL,        -- 发起进程的 pid，它退出后别人立即可以接手
   state         TEXT NOT NULL,           -- claimed | sending | unknown | accepted | delivering | done | failed
   wire          TEXT,                    -- 真正发出的请求，sending 起非空
   request_id    TEXT,                    -- 外部请求 id，accepted 起非空
@@ -80,8 +82,8 @@ CREATE TABLE attempts (
   result        TEXT,                    -- 文件同上，done 起非空
   failure       TEXT,                    -- { kind: rejected | busy | account | failed, message }
   trouble       TEXT,                    -- 最近一次读取或下载失败 { message, since }，成功即清空
-  rate_card     TEXT NOT NULL,           -- 提交时冻结
-  quote         TEXT NOT NULL,           -- 完整报价，结算要用其中的用量
+  rate_card     TEXT,                    -- 提交时冻结；用户同意跑报不出价的模型时为空
+  quote         TEXT,                    -- 完整报价，结算要用其中的用量；同上
   quoted_nano_usd INTEGER NOT NULL,      -- 报价金额，供预算求和
   cost_nano_usd INTEGER,                 -- 确认未收费为 0；不知道为空，按报价计
   claimed_at    INTEGER NOT NULL,
@@ -150,21 +152,21 @@ stateDiagram-v2
 - **闸门之后**没有明确应答，一律是 `unknown`。
 - 电脑休眠后醒来的旧进程、被宿主终止的本轮，都被同一道闸门拦下，不需要进程锁。模拟 1 万轮（崩溃、接手、作废、丢应答）：没有闸门时已作废的尝试仍发出 3256 次，有闸门为 0。
 
-没有后台进程。每次运行碰到一个尝试，就从它的状态往下推进。`sending` 超过提交超时仍未更新，转为 `unknown`。
+没有后台进程。每次运行碰到一个尝试，就从它的状态往下推进。`claimed` 和 `sending` 属于发起进程，它退出或超时后才由别人接手；误判它已退出也不会重付，闸门会拦下。`sending` 超过提交超时仍未更新，转为 `unknown`。
 
 **每次运行还会顺带收尾本机全部在途的尝试**，不限于当前脚本用到的。agent 常在等待时改提示词重跑，旧任务从此不再被脚本提到；没人收的话，付过费的视频会随远程地址过期而丢失，花费也一直悬着。收尾只推进、不发起，不阻塞当前脚本。
 
 **自动动作只由已知事实决定：**
 
-| 已知事实                   | 状态                     | 自动做什么                                      |
-| -------------------------- | ------------------------ | ----------------------------------------------- |
-| 没被接受，厂商繁忙         | `failed: busy`           | 作废并重发，花费记 0                            |
-| 没被接受，key 或余额有问题 | `failed: account`        | 停掉整轮；下次运行可重发，花费记 0              |
-| 没被接受，请求本身有问题   | `failed: rejected`       | 记住，重跑报同一个错误，花费记 0                |
-| 不知道有没有被接受         | `unknown`                | 只对账，**永不重发**                            |
-| 已接受，读不到状态或结果   | `accepted` + `trouble`   | 用原回执继续读，换 key 也一样                   |
-| 已有结果，下载或存储失败   | `delivering` + `trouble` | 继续下载                                        |
-| 已接受，之后失败           | `failed: failed`         | 记住。可能已收费（fal 对部分 422 照收），不重发 |
+| 已知事实                   | 状态                     | 自动做什么                                                 |
+| -------------------------- | ------------------------ | ---------------------------------------------------------- |
+| 没被接受，厂商繁忙         | `failed: busy`           | 作废并重发，花费记 0                                       |
+| 没被接受，key 或余额有问题 | `failed: account`        | 本轮不再发新请求，在途的照常收尾；下次运行可重发，花费记 0 |
+| 没被接受，请求本身有问题   | `failed: rejected`       | 记住，重跑报同一个错误，花费记 0                           |
+| 不知道有没有被接受         | `unknown`                | 只对账，**永不重发**                                       |
+| 已接受，读不到状态或结果   | `accepted` + `trouble`   | 用原回执继续读，换 key 也一样                              |
+| 已有结果，下载或存储失败   | `delivering` + `trouble` | 继续下载                                                   |
+| 已接受，之后失败           | `failed: failed`         | 记住。可能已收费（fal 对部分 422 照收），不重发            |
 
 **对账。** 按 provider 的 `recover` 处理：
 
@@ -176,7 +178,7 @@ stateDiagram-v2
 **唯一的付费重试入口：`pica job.retry <attempt>`。** 它不写进脚本，否则每次重跑都再付一次。
 
 - 绑定到具体尝试并做条件更新，重复执行同一条命令不会误伤后来的尝试。
-- 只接受已经有结论或确实卡住的：`failed`、`unknown`、带 `trouble` 的、被接受超过 24 小时仍无结果的、字节丢失且 `source_url` 取不回的 `done`。正常进行中的拒绝；想要另一张用 `take`。
+- 只接受已经有结论或确实卡住的：`failed`、`unknown`、带 `trouble` 的、被接受超过 24 小时仍无结果的、字节丢失且 `source_url` 取不回的 `done`（厂商明确说没了，或取回的内容变了；只是连不上不算，下次再取）。正常进行中的拒绝；想要另一张用 `take`。
 - 作废不抹掉花费，预算照常计入。
 
 ## 6. 配置
@@ -202,6 +204,7 @@ export default definePica({
 - **预算**在 §5 第 3 步的事务里核对，并发进程不会一起越线。
   - `perDayUsd` 是主要的闸门：累计当天全部尝试，含作废的；花费未知的按报价计。
   - `perRunUsd` 只管一次命令，防一段脚本写错。重跑会重新计，由每日上限兜底。
+  - 超出时只停新的发送，已付费的任务照常收完。
   - 两者按报价控制。报价标为 `estimate` 的模型（§8）可能超出，结算后计入当天。
   - **报不出价的模型默认拒绝**，要在配置里逐个写明：`budget.allowUnpriced: ['fal:…']`。
 
