@@ -7,8 +7,9 @@
   automatically, and nothing written in a script may force a paid retry.
 - **`packages/core` and `packages/fal` run in Bun, Workers and Convex**: Web APIs
   only, no `bun:*` or `node:*`, no credits, organizations or accounts.
-- **A published default of a curated model never changes**: it would silently change
-  what past task identities mean. New behavior is a new model id.
+- **A provider's parameters and results stay its own**: no renaming, merging or
+  filling in defaults. Only files are unified, as `File`. Curated models belong to
+  Pica Cloud, in Delta.
 - **Tests never call a paid endpoint.** A live check is run by hand, with a budget.
 - Secrets are references (`env:`, `file:`, `latch://`), never values, in config,
   output or logs.

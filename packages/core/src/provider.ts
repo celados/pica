@@ -1,4 +1,5 @@
 import type { MediaMeta, Outcome, Quote, RateCard } from './pricing.ts'
+import type { Model } from './types.ts'
 
 /**
  * Who runs a request and who is paid for it. `fal(your key)` calls fal
@@ -11,7 +12,15 @@ export type Provider = {
 	 * is only ever read back through the provider it was sent with.
 	 */
 	id: string
-	supports(model: string): boolean
+	/** What a model id starts with: `fal` in `fal:bytedance/seedance-2.5`. */
+	prefix: string
+	/**
+	 * The model's own schemas, as the vendor publishes them, with one addition:
+	 * a field that holds a file is marked `format: file`. The mark is for people
+	 * and `peek`; at run time a value says itself that it is a file. Null when
+	 * there is no such model.
+	 */
+	describe(model: string, signal: AbortSignal): Promise<Model | null>
 	/** Makes local bytes readable by the provider: its own temporary upload. */
 	stage(media: MediaBytes, signal: AbortSignal): Promise<string>
 	/**
@@ -47,16 +56,17 @@ export type MediaBytes = {
 }
 
 export type ProviderRequest = {
+	/** Without the prefix. */
 	model: string
 	/**
 	 * Which draw of the same input. A vendor ignores it; a provider that shares
 	 * results between machines needs it to work out the task's identity.
 	 */
 	take: number
-	/** The model's valid input, its media as `media://<sha256>`. */
+	/** The caller's input as written, each file as `{ $file: <sha256> }`. */
 	input: Record<string, unknown>
-	/** Every media the input names, by hash. */
-	media: Record<string, MediaMeta & { url: string }>
+	/** Every file the input names, by hash. */
+	files: Record<string, MediaMeta & { url: string }>
 }
 
 /** Plain JSON only its provider reads, versioned by it, and stored as is. */
@@ -95,7 +105,7 @@ export type Polled =
 	 * again with the same ticket.
 	 */
 	| { kind: 'no_answer'; reason: string }
-	/** `draft`: the model's result with its media as the provider's https URLs. */
+	/** `draft`: the model's result as the vendor returned it. */
 	| {
 			kind: 'done'
 			draft: unknown
