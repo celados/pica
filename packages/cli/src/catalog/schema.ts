@@ -1,0 +1,495 @@
+import { closestName } from '@celados/pica-core/schema'
+
+/**
+ * SQLite schema for the shipped model catalog, SQL table inspection for lazy
+ * loading, and actionable error hints for `pica query`.
+ */
+
+const CATALOG_TABLES: ReadonlySet<string> = new Set([
+	'models',
+	'model_fields',
+	'examples',
+	'models_fts',
+	'catalog_meta',
+])
+
+const LEDGER_TABLES: ReadonlySet<string> = new Set([
+	'jobs',
+	'attempts',
+	'files',
+	'job_files',
+	'spend',
+	'jobs_fts',
+])
+
+const INTROSPECTION_TABLES: ReadonlySet<string> = new Set([
+	'sqlite_master',
+	'sqlite_schema',
+	'sqlite_temp_master',
+	'sqlite_temp_schema',
+])
+
+const ALL_QUERY_TABLES: readonly string[] = [
+	'models',
+	'model_fields',
+	'examples',
+	'models_fts',
+	'jobs',
+	'attempts',
+	'files',
+	'job_files',
+	'spend',
+	'jobs_fts',
+]
+
+const TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+	models: [
+		'id',
+		'provider',
+		'name',
+		'description',
+		'task',
+		'category',
+		'takes',
+		'makes',
+		'unit_price',
+		'unit',
+		'quotable',
+		'popularity_rank',
+		'released_at',
+		'updated_at',
+		'tags',
+		'family',
+		'kind',
+		'license',
+	],
+	model_fields: [
+		'model',
+		'dir',
+		'path',
+		'type',
+		'required',
+		'is_file',
+		'default_value',
+		'enum_values',
+		'description',
+	],
+	examples: ['model', 'field', 'prompt', 'value'],
+	models_fts: ['id', 'name', 'description', 'tags', 'examples', 'rank'],
+	catalog_meta: ['key', 'value'],
+	jobs: [
+		'id',
+		'model',
+		'take',
+		'prompt',
+		'input',
+		'state',
+		'attempt',
+		'result',
+		'cost_usd',
+		'created_at',
+	],
+	attempts: [
+		'id',
+		'job',
+		'provider',
+		'run',
+		'state',
+		'failure_kind',
+		'failure',
+		'trouble',
+		'quoted_usd',
+		'cost_usd',
+		'claimed_at',
+		'sent_at',
+		'settled_at',
+		'dismissed_at',
+	],
+	files: [
+		'sha256',
+		'path',
+		'content_type',
+		'bytes',
+		'width',
+		'height',
+		'duration_seconds',
+		'fps',
+		'created_at',
+	],
+	job_files: ['job', 'role', 'pointer', 'sha256'],
+	spend: ['day', 'model', 'provider', 'attempts', 'usd'],
+	jobs_fts: ['id', 'model', 'prompt', 'rank'],
+}
+
+/** Semantic column aliases agents commonly guess instead of the real names. */
+const COLUMN_ALIASES: Readonly<Record<string, readonly string[]>> = {
+	price: ['unit_price'],
+	cost: ['unit_price', 'cost_usd'],
+	date: ['released_at', 'updated_at'],
+	created: ['released_at', 'created_at'],
+	popularity: ['popularity_rank'],
+	rank: ['popularity_rank'],
+	input: ['takes'],
+	output: ['makes'],
+	inputs: ['takes'],
+	outputs: ['makes'],
+	media_in: ['takes'],
+	media_out: ['makes'],
+	field: ['path'],
+	field_name: ['path'],
+	default: ['default_value'],
+	enum: ['enum_values'],
+	allowed: ['enum_values'],
+	allowed_values: ['enum_values'],
+	values: ['enum_values'],
+	file: ['is_file'],
+	group: ['family'],
+	license_type: ['license'],
+	model_id: ['id', 'model'],
+	endpoint: ['id'],
+	endpoint_id: ['id'],
+}
+
+/** Internal DDL used to build the shipped SQLite catalog database. */
+export const CATALOG_DDL = `
+CREATE TABLE catalog_meta (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+CREATE TABLE models (
+	id TEXT PRIMARY KEY,
+	provider TEXT NOT NULL,
+	name TEXT NOT NULL,
+	description TEXT NOT NULL,
+	task TEXT NOT NULL,
+	category TEXT,
+	takes TEXT NOT NULL,
+	makes TEXT NOT NULL,
+	unit_price REAL,
+	unit TEXT,
+	quotable INTEGER NOT NULL,
+	popularity_rank INTEGER,
+	released_at TEXT,
+	updated_at TEXT,
+	tags TEXT,
+	family TEXT,
+	kind TEXT,
+	license TEXT
+);
+CREATE TABLE model_fields (
+	model TEXT NOT NULL,
+	dir TEXT NOT NULL,
+	path TEXT NOT NULL,
+	type TEXT NOT NULL,
+	required INTEGER NOT NULL,
+	is_file INTEGER NOT NULL,
+	default_value TEXT,
+	enum_values TEXT,
+	description TEXT
+);
+CREATE TABLE examples (
+	model TEXT NOT NULL,
+	field TEXT NOT NULL,
+	prompt TEXT,
+	value TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE models_fts USING fts5(
+	id,
+	name,
+	description,
+	tags,
+	examples,
+	tokenize='porter unicode61'
+);
+`
+
+export const CATALOG_INDEXES = `
+CREATE INDEX idx_models_task ON models(task);
+CREATE INDEX idx_models_provider ON models(provider);
+CREATE INDEX idx_models_price ON models(unit_price);
+CREATE INDEX idx_models_released ON models(released_at);
+CREATE INDEX idx_models_popularity ON models(popularity_rank);
+CREATE INDEX idx_models_quotable ON models(quotable);
+CREATE INDEX idx_model_fields_model ON model_fields(model, dir);
+CREATE INDEX idx_model_fields_path ON model_fields(path, dir);
+CREATE INDEX idx_model_fields_file ON model_fields(is_file, dir);
+CREATE INDEX idx_examples_model ON examples(model);
+`
+
+/** Human-readable schema printed by `pica query --help`. */
+export const CATALOG_VIEWS = `-- Model catalog (snapshot shipped with the CLI; loaded only when named)
+CREATE TABLE models (
+	id TEXT,              -- 'fal:<endpoint>' (pass directly to pica peek / generate)
+	provider TEXT,        -- 'fal'
+	name TEXT,            -- display name
+	description TEXT,
+	task TEXT,            -- text-to-image | image-to-image | text-to-video | image-to-video | video-to-video | audio-to-video | text-to-audio | text-to-speech | audio-to-audio | speech-to-text | image-to-3d | text-to-3d | vision | other
+	category TEXT,        -- vendor category before normalization (e.g. 'video-to-audio', '3d-to-3d')
+	takes TEXT,           -- comma-separated input media (for finding only): text,image,video,audio,3d,document,file
+	makes TEXT,           -- comma-separated output media (for finding only): text,image,video,audio,3d,file
+	unit_price REAL,      -- USD per unit (null when not published)
+	unit TEXT,            -- billing unit: image(s) | megapixel(s) | second(s) | video(s) | request(s) | generation(s) | 1000 characters | units | ...
+	quotable INTEGER,     -- 1: pica can quote before sending (incl. built-in tiered rate cards); 0: needs budget.allowUnpriced
+	popularity_rank INTEGER, -- 1 = most popular in provider listing; null if unknown
+	released_at TEXT,     -- ISO 8601 release date
+	updated_at TEXT,      -- ISO 8601 last update date
+	tags TEXT,            -- comma-separated lowercase tags
+	family TEXT,          -- model family/group key (e.g. 'nano-banana-3')
+	kind TEXT,            -- 'inference' | 'training'
+	license TEXT          -- 'commercial' | 'research' | 'private'
+);
+CREATE TABLE model_fields (
+	model TEXT,           -- joins models.id
+	dir TEXT,             -- 'params' | 'response'
+	path TEXT,            -- field path: 'prompt', 'mask_url', 'loras[].path'
+	type TEXT,            -- TypeScript-like summary: 'File | string', 'File[]', 'number', ...
+	required INTEGER,     -- 1 = required, 0 = optional
+	is_file INTEGER,      -- 1 = file field (File | string in params, File in response)
+	default_value TEXT,   -- JSON-encoded default, or null
+	enum_values TEXT,     -- JSON array of allowed values, or null
+	description TEXT
+);
+CREATE TABLE examples (
+	model TEXT,           -- joins models.id
+	field TEXT,           -- input field name ('prompt', 'image_urls') or '*' for full input
+	prompt TEXT,          -- prompt/text string when this example is one, else null
+	value TEXT            -- raw string or JSON input value
+);
+CREATE VIRTUAL TABLE models_fts USING fts5(id, name, description, tags, examples); -- full-text search; wrap punctuation in double quotes: MATCH '"text-to-image"'`
+
+type SqlTableUsage = {
+	usesCatalog: boolean
+	usesLedger: boolean
+	referencedTables: string[]
+	firstKeyword: string
+}
+
+/**
+ * Tokenizes a SQL statement outside comments and single-quoted string literals
+ * to determine which table groups it references without false positives from
+ * string values like `WHERE prompt LIKE '%models%'`.
+ */
+export function inspectSqlTables(sql: string): SqlTableUsage {
+	const tokens: string[] = []
+	let i = 0
+	const len = sql.length
+
+	while (i < len) {
+		const ch = sql[i]!
+		// Whitespace
+		if (/\s/u.test(ch)) {
+			i += 1
+			continue
+		}
+		// Line comment -- ...
+		if (ch === '-' && sql[i + 1] === '-') {
+			i += 2
+			while (i < len && sql[i] !== '\n') i += 1
+			continue
+		}
+		// Block comment /* ... */
+		if (ch === '/' && sql[i + 1] === '*') {
+			i += 2
+			while (i + 1 < len && !(sql[i] === '*' && sql[i + 1] === '/')) i += 1
+			i = Math.min(i + 2, len)
+			continue
+		}
+		// Single-quoted string literal: ignore contents
+		if (ch === "'") {
+			i += 1
+			while (i < len) {
+				if (sql[i] === "'") {
+					if (sql[i + 1] === "'") i += 2
+					else {
+						i += 1
+						break
+					}
+				} else {
+					i += 1
+				}
+			}
+			continue
+		}
+		// Double-quoted or backtick identifier
+		if (ch === '"' || ch === '`') {
+			const quote = ch
+			i += 1
+			const start = i
+			while (i < len) {
+				if (sql[i] === quote) {
+					if (sql[i + 1] === quote) i += 2
+					else break
+				} else {
+					i += 1
+				}
+			}
+			tokens.push(sql.slice(start, i).toLowerCase())
+			i = Math.min(i + 1, len)
+			continue
+		}
+		// Bracketed identifier [name]
+		if (ch === '[') {
+			i += 1
+			const start = i
+			while (i < len && sql[i] !== ']') i += 1
+			tokens.push(sql.slice(start, i).toLowerCase())
+			i = Math.min(i + 1, len)
+			continue
+		}
+		// Bare identifier / keyword
+		if (/[A-Za-z_]/u.test(ch)) {
+			const start = i
+			while (i < len && /[A-Za-z0-9_]/u.test(sql[i]!)) i += 1
+			tokens.push(sql.slice(start, i).toLowerCase())
+			continue
+		}
+		i += 1
+	}
+
+	let usesCatalog = false
+	let usesLedger = false
+	const referenced: string[] = []
+	const seen = new Set<string>()
+
+	for (const token of tokens) {
+		if (INTROSPECTION_TABLES.has(token)) {
+			usesCatalog = true
+			usesLedger = true
+		}
+		if (CATALOG_TABLES.has(token)) {
+			usesCatalog = true
+			if (!seen.has(token)) {
+				seen.add(token)
+				referenced.push(token)
+			}
+		}
+		if (LEDGER_TABLES.has(token)) {
+			usesLedger = true
+			if (!seen.has(token)) {
+				seen.add(token)
+				referenced.push(token)
+			}
+		}
+	}
+
+	return {
+		usesCatalog,
+		usesLedger,
+		referencedTables: referenced,
+		firstKeyword: tokens[0] ?? '',
+	}
+}
+
+const READONLY_KEYWORDS: ReadonlySet<string> = new Set([
+	'select',
+	'with',
+	'explain',
+	'values',
+	'pragma',
+])
+
+export function isReadOnlyStatement(firstKeyword: string): boolean {
+	return READONLY_KEYWORDS.has(firstKeyword)
+}
+
+/**
+ * Produces an actionable hint (and optional `did_you_mean`) for common SQLite
+ * and FTS5 mistakes in `pica query`.
+ */
+export function queryErrorHint(
+	sql: string,
+	message: string,
+): { hint: string; did_you_mean?: string[] } {
+	const usage = inspectSqlTables(sql)
+	const hasMatch = /\bMATCH\b/iu.test(sql)
+
+	// FTS5 syntax error or MATCH misuse
+	if (
+		/fts5:|unterminated string|unable to use function MATCH/iu.test(message)
+	) {
+		return {
+			hint: "FTS5 syntax: use MATCH only on models_fts or jobs_fts, and wrap terms with hyphens, slashes or colons in double quotes inside the SQL string — e.g. WHERE models_fts MATCH '\"text-to-image\"' or MATCH 'transparent AND background'. Full schema: pica query --help",
+		}
+	}
+
+	// Unknown table
+	const noTable = /no such table:\s*([^\s,)]+)/iu.exec(message)
+	if (noTable) {
+		const missing = noTable[1]!.replace(/^["`[]|["`\]]$/gu, '')
+		const near = closestName(missing, ALL_QUERY_TABLES)
+		const list = ALL_QUERY_TABLES.join(', ')
+		return {
+			hint: near
+				? `Did you mean "${near}"? Available tables: ${list}. Schema: pica query --help`
+				: `Available tables: ${list}. Schema: pica query --help`,
+			...(near ? { did_you_mean: [near] } : {}),
+		}
+	}
+
+	// Unknown column (also catches FTS5 unquoted hyphen/colon turning into `no such column`)
+	const noCol = /no such column:\s*([^\s,)]+)/iu.exec(message)
+	if (noCol) {
+		const raw = noCol[1]!.replace(/^["`[]|["`\]]$/gu, '')
+		const bare = raw.includes('.') ? raw.split('.').pop()! : raw
+		const lowerBare = bare.toLowerCase()
+
+		// FTS5 interprets `foo-bar` as `foo NOT bar` or `foo:bar` as column `foo`!
+		if (hasMatch && !sql.toLowerCase().includes(`.${lowerBare}`)) {
+			const matchQuoted = /MATCH\s+'([^']*)'/iu.exec(sql)?.[1]
+			if (matchQuoted && /[-/:.]/u.test(matchQuoted)) {
+				return {
+					hint: `In FTS5 MATCH, punctuation like "-", "/" or ":" is parsed as an operator or column filter (causing "${message}"). Wrap the term in double quotes: MATCH '"${matchQuoted.replaceAll('"', '')}"'. Valid models_fts columns: id, name, description, tags, examples. Schema: pica query --help`,
+				}
+			}
+		}
+
+		const candidateTables =
+			usage.referencedTables.length > 0
+				? usage.referencedTables
+				: ALL_QUERY_TABLES
+		const candidateCols = [
+			...new Set(candidateTables.flatMap((t) => TABLE_COLUMNS[t] ?? [])),
+		]
+		const suggestions: string[] = []
+		const aliased = COLUMN_ALIASES[lowerBare]
+		if (aliased) {
+			for (const col of aliased) {
+				if (candidateCols.includes(col) && !suggestions.includes(col)) {
+					suggestions.push(col)
+				}
+			}
+		}
+		const near = closestName(bare, candidateCols)
+		if (near && !suggestions.includes(near)) suggestions.push(near)
+
+		const tableSummary =
+			usage.referencedTables.length === 1
+				? ` Columns of ${usage.referencedTables[0]}: ${(TABLE_COLUMNS[usage.referencedTables[0]!] ?? []).join(', ')}.`
+				: ' All tables and columns: pica query --help'
+		return {
+			hint:
+				suggestions.length > 0
+					? `Did you mean ${suggestions.map((s) => `"${s}"`).join(' or ')}?${tableSummary}`
+					: `Unknown column "${raw}".${tableSummary}`,
+			...(suggestions.length > 0 ? { did_you_mean: suggestions } : {}),
+		}
+	}
+
+	// Ambiguous column
+	const ambiguous = /ambiguous column name:\s*([^\s,)]+)/iu.exec(message)
+	if (ambiguous) {
+		const col = ambiguous[1]!
+		return {
+			hint: `Qualify "${col}" with its table alias (for example m.${col} or f.${col}). Schema: pica query --help`,
+		}
+	}
+
+	// Read-only write attempt
+	if (/readonly database/iu.test(message)) {
+		return {
+			hint: '`pica query` is read-only. Pass a SELECT or WITH query; tables and examples: pica query --help',
+		}
+	}
+
+	return { hint: 'The tables, columns and examples: pica query --help' }
+}

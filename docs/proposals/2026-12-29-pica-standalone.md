@@ -357,14 +357,14 @@ type Job<Response> = {
 
 ### SQL 视图
 
-- 目录：`models`（含跨 provider 统一的 `task`、`takes`、`makes` 三列，后两列是输入、输出的媒介；只用于查找，不参与调用）、`model_fields`（`dir`、`path`、`type`、`required`、`is_file`）、`examples`（厂商自带的示例提示词，抽查中 259 个有提示词的模型里 241 个有）、`rates`。
-- 账本：`jobs`（提示词单独成列）、`attempts`、`files`（含本地 `path`）、`spend`。
-- 模型说明、示例和历史提示词可全文检索（第 3 步）。
-- `pica query --help` 直接列出全部视图和列，附检索示例，agent 不必先查表结构。
+- 目录：`models`（含跨 provider 统一的 `task`、`takes`、`makes` 三列，后两列是输入、输出的媒介，只用于查找，不参与调用；同时直接带 `unit_price`、`unit`、`quotable`、`popularity_rank`、`released_at`、`updated_at`、`tags`、`family`、`kind`、`license` 便于单表筛选，不再另拆 `rates` 表）、`model_fields`（`dir`、`path`、`type`、`required`、`is_file`、`default_value`、`enum_values`、`description`）、`examples`（厂商自带的示例提示词与输入）、`models_fts`（对 `id`、名称、说明、标签、示例全文检索）。
+- 账本：`jobs`（提示词单独成列）、`attempts`、`files`（含本地 `path`）、`job_files`、`spend`、`jobs_fts`（对历史提示词全文检索）。
+- 目录表与账本表按 SQL 实际引用的表惰性加载，互不拖慢；查目录时返回附 `snapshot_at` 说明快照生成时间。
+- `pica query --help` 直接列出全部视图、列说明和检索示例，agent 不必先查表结构；常见报错（未知列、未知表、FTS5 语法）附直接可改写的提示。
 
-目录是一份随版本发布的快照，由 CI 定期生成：fal 的列表接口有频率限制，不适合每台机器自己全量拉。`peek` 和 `generate` 始终用实时 schema。
+目录是一份随版本发布的 provider 中性快照（`packages/cli/catalog/snapshot.json.gz`，由 `bun run catalog` 生成，构建时编译为 `dist/catalog.db.gz` 随 CLI 分发）：fal 的列表接口有频率限制，不适合每台机器自己全量拉。`peek` 和 `generate` 始终用实时 schema。
 
-查询读的是账本的内存副本，怎么写都改不到账本。视图是明确挑选的列，不含 `wire`、`ticket`、`draft` 和 `source_url`，因为里面可能有仍然有效的签名地址。
+查询读的是账本的内存副本与只读目录副本，怎么写都改不到账本。视图是明确挑选的列，不含 `wire`、`ticket`、`draft` 和 `source_url`，因为里面可能有仍然有效的签名地址。
 
 ## 9. 云端叠加与应用
 

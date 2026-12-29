@@ -6,6 +6,7 @@
 	"sideEffects": false,
 	"exports": {
 		"./canonical": "./src/canonical.ts",
+		"./catalog": "./src/catalog.ts",
 		"./digest": "./src/digest.ts",
 		"./file": "./src/file.ts",
 		"./identity": "./src/identity.ts",
