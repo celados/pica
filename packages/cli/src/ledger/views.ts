@@ -4,8 +4,9 @@ import { Database } from 'bun:sqlite'
 import type { LocalFiles } from '../files/local.ts'
 import type { Ledger } from './ledger.ts'
 
-/** What `pica query` reads, and what its help prints. */
-export const VIEWS = `CREATE TABLE jobs (
+/** What `pica query` reads from this machine's ledger, and what its help prints. */
+export const VIEWS = `-- Past work on this machine (loaded only when named; copied to memory)
+CREATE TABLE jobs (
 	id TEXT, model TEXT, take INTEGER,
 	prompt TEXT, -- input.prompt, when there is one
 	input TEXT, -- JSON; a file is {"$file": sha256}
@@ -34,7 +35,8 @@ CREATE TABLE job_files (
 );
 CREATE VIEW spend AS SELECT date(a.claimed_at, 'localtime') AS day, j.model,
 	a.provider, count(*) AS attempts, sum(coalesce(a.cost_usd, a.quoted_usd)) AS usd
-	FROM attempts a JOIN jobs j ON j.id = a.job GROUP BY 1, 2, 3;`
+	FROM attempts a JOIN jobs j ON j.id = a.job GROUP BY 1, 2, 3;
+CREATE VIRTUAL TABLE jobs_fts USING fts5(id UNINDEXED, model, prompt, tokenize='porter unicode61'); -- full-text search over past prompts`
 
 type Value = string | number | null
 
@@ -46,11 +48,15 @@ const parsed = (json: Value | undefined): unknown =>
 	typeof json === 'string' ? JSON.parse(json) : null
 
 /**
- * The ledger as tables to ask anything of, copied to memory: whatever a query
- * does, the ledger is not touched.
+ * Populates the ledger tables, `spend` view and `jobs_fts` index into an
+ * in-memory SQLite database. Whatever a query does, the ledger on disk is never
+ * touched.
  */
-export function openViews(ledger: Ledger, files: LocalFiles): Database {
-	const db = new Database(':memory:', { strict: true })
+export function populateViews(
+	db: Database,
+	ledger: Ledger,
+	files: LocalFiles,
+): void {
 	db.run(VIEWS)
 	const insert = (table: string, rows: Value[][]) => {
 		if (!rows[0]) return
@@ -76,6 +82,7 @@ export function openViews(ledger: Ledger, files: LocalFiles): Database {
 		for (const { pointer, file } of filesAt(doc))
 			uses.push([job, role, pointer, file.$file])
 	}
+	const ftsRows: Value[][] = []
 	db.transaction(() => {
 		insert(
 			'jobs',
@@ -84,11 +91,13 @@ export function openViews(ledger: Ledger, files: LocalFiles): Database {
 				const input = parsed(job.input) as { prompt?: unknown }
 				use(job.id!, 'input', input)
 				use(job.id!, 'output', parsed(attempt?.result))
+				const prompt = typeof input.prompt === 'string' ? input.prompt : null
+				ftsRows.push([job.id!, job.model!, prompt ?? ''])
 				return [
 					job.id!,
 					job.model!,
 					job.take!,
-					typeof input.prompt === 'string' ? input.prompt : null,
+					prompt,
 					job.input!,
 					attempt?.state ?? null,
 					attempt?.id ?? null,
@@ -98,6 +107,7 @@ export function openViews(ledger: Ledger, files: LocalFiles): Database {
 				]
 			}),
 		)
+		insert('jobs_fts', ftsRows)
 		insert(
 			'attempts',
 			attempts.map((each) => {
@@ -137,5 +147,14 @@ export function openViews(ledger: Ledger, files: LocalFiles): Database {
 		)
 		insert('job_files', uses)
 	})()
+}
+
+/**
+ * The ledger as tables to ask anything of, copied to memory: whatever a query
+ * does, the ledger is not touched.
+ */
+export function openViews(ledger: Ledger, files: LocalFiles): Database {
+	const db = new Database(':memory:', { strict: true })
+	populateViews(db, ledger, files)
 	return db
 }

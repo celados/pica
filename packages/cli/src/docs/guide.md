@@ -6,6 +6,29 @@ description: Generate with a script that can be run again, find past work with S
 
 # guide.md
 
+## Find a model
+
+A catalog snapshot ships with the CLI (`models`, `model_fields`, `examples`,
+`models_fts`). Query it offline with `pica query`, then inspect the live
+parameters with `pica peek <id>` before running a script.
+
+```sh
+# Popular image-to-video models pica can quote before sending
+pica query "SELECT id, name, unit_price, unit FROM models WHERE task = 'image-to-video' AND quotable = 1 ORDER BY popularity_rank LIMIT 10"
+
+# Full-text search over names, descriptions, tags and vendor examples
+pica query "SELECT m.id, m.name, m.task, m.unit_price, m.unit FROM models_fts f JOIN models m ON m.id = f.id WHERE models_fts MATCH 'upscale' ORDER BY f.rank LIMIT 10"
+
+# Check which fields a model accepts (e.g. a mask)
+pica query "SELECT m.id, f.path, f.type FROM models m JOIN model_fields f ON f.model = m.id WHERE m.makes LIKE '%image%' AND f.dir = 'params' AND f.path LIKE '%mask%' ORDER BY m.popularity_rank LIMIT 10"
+```
+
+- Every catalog result reports `snapshot_at`. `pica peek` and `generate` always
+  use live schemas and prices.
+- `takes` / `makes` list media in and out for finding only; vendor parameters
+  are never renamed.
+- Full schema and copyable examples: `pica query --help`.
+
 ## A script
 
 ```js
