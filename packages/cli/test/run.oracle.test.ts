@@ -176,7 +176,6 @@ class World {
 		return {
 			id: `fake:${account}`,
 			prefix: 'fake',
-			describe: () => Promise.resolve(null),
 			prepare: async (request) => {
 				await this.park(proc, this.rnd(50))
 				if (this.fault(20)) throw new Error('no price today')

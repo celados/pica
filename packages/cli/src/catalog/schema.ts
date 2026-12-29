@@ -1,9 +1,14 @@
 import { closestName } from '@celados/pica-core/schema'
+import { isValidEndpoint } from '@celados/pica-fal/client'
+import { isValidHiggsfieldModel } from '@celados/pica-higgsfield/schema'
 
 /**
- * SQLite schema for the shipped model catalog, SQL table inspection for lazy
- * loading, and actionable error hints for `pica query`.
+ * SQLite schema for the local model catalog cache, SQL inspection for lazy
+ * loading and missing-ID detection, and actionable error hints for `pica query`.
  */
+
+/** Bumping this rebuilds local SQLite tables from cached `package.json.zst` without a download. */
+export const CATALOG_TABLE_VERSION = 2
 
 const CATALOG_TABLES: ReadonlySet<string> = new Set([
 	'models',
@@ -11,6 +16,7 @@ const CATALOG_TABLES: ReadonlySet<string> = new Set([
 	'examples',
 	'models_fts',
 	'catalog_meta',
+	'model_schemas',
 ])
 
 const LEDGER_TABLES: ReadonlySet<string> = new Set([
@@ -78,6 +84,7 @@ const TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
 	examples: ['model', 'field', 'prompt', 'value'],
 	models_fts: ['id', 'name', 'description', 'tags', 'examples', 'rank'],
 	catalog_meta: ['key', 'value'],
+	model_schemas: ['model', 'input_schema', 'output_schema'],
 	jobs: [
 		'id',
 		'model',
@@ -153,7 +160,7 @@ const COLUMN_ALIASES: Readonly<Record<string, readonly string[]>> = {
 	endpoint_id: ['id'],
 }
 
-/** Internal DDL used to build the shipped SQLite catalog database. */
+/** Internal DDL used to build the local SQLite catalog cache database. */
 export const CATALOG_DDL = `
 CREATE TABLE catalog_meta (
 	key TEXT PRIMARY KEY,
@@ -179,6 +186,11 @@ CREATE TABLE models (
 	family TEXT,
 	kind TEXT,
 	license TEXT
+);
+CREATE TABLE model_schemas (
+	model TEXT PRIMARY KEY,
+	input_schema TEXT NOT NULL,
+	output_schema TEXT
 );
 CREATE TABLE model_fields (
 	model TEXT NOT NULL,
@@ -222,9 +234,11 @@ CREATE INDEX idx_examples_model ON examples(model);
 `
 
 /** Human-readable schema printed by `pica query --help`. */
-export const CATALOG_VIEWS = `-- Model catalog (fal + hf snapshot shipped with the CLI; loaded only when named)
+export const CATALOG_VIEWS = `-- Model catalog (cached under $XDG_CACHE_HOME/pica; downloaded on first use, checked hourly in the background; loaded only when named)
+-- Function: spec(id) -> TypeScript Params & Response declaration (same as \`pica peek\`; NULL when unknown).
+--           Usable in SELECT, WHERE, ORDER BY, joins. Output caps at 10 distinct declarations per query (shows ids + \`pica peek\` hint for the rest).
 CREATE TABLE models (
-	id TEXT,              -- 'fal:<endpoint>' or 'hf:<model>' (pass directly to pica peek / generate)
+	id TEXT,              -- 'fal:<endpoint>' or 'hf:<model>' (pass directly to spec(id) / pica peek / generate)
 	provider TEXT,        -- 'fal' | 'hf'
 	name TEXT,            -- display name
 	description TEXT,
@@ -234,7 +248,7 @@ CREATE TABLE models (
 	makes TEXT,           -- comma-separated output media (for finding only): text,image,video,audio,3d,file
 	unit_price REAL,      -- USD per unit (fal; null when unpublished or credit-priced)
 	unit TEXT,            -- billing unit for unit_price: image(s) | megapixel(s) | second(s) | video(s) | request(s) | ...
-	default_credits REAL, -- credits for one default non-unlim request (hf, via estimate_*_cost; null when USD-priced or unquotable)
+	default_credits REAL, -- credits for one default non-unlim request (hf; null when USD-priced or unquotable)
 	quotable INTEGER,     -- 1: pica can quote before sending without budget.allowUnpriced; 0: needs allowUnpriced
 	popularity_rank INTEGER, -- 1 = most popular in provider listing; null when vendor says nothing
 	released_at TEXT,     -- ISO 8601 release date (null when unpublished)
@@ -263,60 +277,106 @@ CREATE TABLE examples (
 );
 CREATE VIRTUAL TABLE models_fts USING fts5(id, name, description, tags, examples); -- full-text search; wrap punctuation in double quotes: MATCH '"text-to-image"'`
 
+const MAX_EXTRACTED_MODEL_IDS = 5
+
 type SqlTableUsage = {
 	usesCatalog: boolean
 	usesLedger: boolean
+	usesSpec: boolean
 	referencedTables: string[]
+	namedModelIds: string[]
 	firstKeyword: string
+	hasMultipleStatements: boolean
+}
+
+function isNamedModelId(literal: string): boolean {
+	if (literal.startsWith('fal:')) {
+		return isValidEndpoint(literal.slice('fal:'.length))
+	}
+	if (literal.startsWith('hf:')) {
+		return isValidHiggsfieldModel(literal.slice('hf:'.length))
+	}
+	return false
 }
 
 /**
  * Tokenizes a SQL statement outside comments and single-quoted string literals
- * to determine which table groups it references without false positives from
- * string values like `WHERE prompt LIKE '%models%'`.
+ * to determine:
+ * - which table groups it references (catalog vs ledger)
+ * - whether it invokes `spec(...)`
+ * - any explicit model-id string literals (`'fal:...'`, `'hf:...'`) outside LIKE/GLOB
+ * - whether multiple statements separated by `;` are present
  */
 export function inspectSqlTables(sql: string): SqlTableUsage {
 	const tokens: string[] = []
+	const namedModelIds: string[] = []
+	const seenModelIds = new Set<string>()
+	let usesSpec = false
+	let seenSemicolon = false
+	let hasMultipleStatements = false
+	let lastWord = ''
+
 	let i = 0
 	const len = sql.length
 
 	while (i < len) {
 		const ch = sql[i]!
-		// Whitespace
 		if (/\s/u.test(ch)) {
 			i += 1
 			continue
 		}
-		// Line comment -- ...
 		if (ch === '-' && sql[i + 1] === '-') {
 			i += 2
 			while (i < len && sql[i] !== '\n') i += 1
 			continue
 		}
-		// Block comment /* ... */
 		if (ch === '/' && sql[i + 1] === '*') {
 			i += 2
 			while (i + 1 < len && !(sql[i] === '*' && sql[i + 1] === '/')) i += 1
 			i = Math.min(i + 2, len)
 			continue
 		}
-		// Single-quoted string literal: ignore contents
+		if (ch === ';') {
+			if (seenSemicolon) hasMultipleStatements = true
+			seenSemicolon = true
+			lastWord = ''
+			i += 1
+			continue
+		}
+		if (seenSemicolon) hasMultipleStatements = true
+
 		if (ch === "'") {
 			i += 1
+			let literal = ''
 			while (i < len) {
 				if (sql[i] === "'") {
-					if (sql[i + 1] === "'") i += 2
-					else {
+					if (sql[i + 1] === "'") {
+						literal += "'"
+						i += 2
+					} else {
 						i += 1
 						break
 					}
 				} else {
+					literal += sql[i]!
 					i += 1
 				}
 			}
+			if (
+				lastWord !== 'like' &&
+				lastWord !== 'ilike' &&
+				lastWord !== 'glob' &&
+				lastWord !== 'match' &&
+				namedModelIds.length < MAX_EXTRACTED_MODEL_IDS &&
+				isNamedModelId(literal) &&
+				!seenModelIds.has(literal)
+			) {
+				seenModelIds.add(literal)
+				namedModelIds.push(literal)
+			}
+			lastWord = ''
 			continue
 		}
-		// Double-quoted or backtick identifier
 		if (ch === '"' || ch === '`') {
 			const quote = ch
 			i += 1
@@ -329,30 +389,40 @@ export function inspectSqlTables(sql: string): SqlTableUsage {
 					i += 1
 				}
 			}
-			tokens.push(sql.slice(start, i).toLowerCase())
+			const word = sql.slice(start, i).toLowerCase()
+			tokens.push(word)
+			lastWord = word
 			i = Math.min(i + 1, len)
 			continue
 		}
-		// Bracketed identifier [name]
 		if (ch === '[') {
 			i += 1
 			const start = i
 			while (i < len && sql[i] !== ']') i += 1
-			tokens.push(sql.slice(start, i).toLowerCase())
+			const word = sql.slice(start, i).toLowerCase()
+			tokens.push(word)
+			lastWord = word
 			i = Math.min(i + 1, len)
 			continue
 		}
-		// Bare identifier / keyword
 		if (/[A-Za-z_]/u.test(ch)) {
 			const start = i
 			while (i < len && /[A-Za-z0-9_]/u.test(sql[i]!)) i += 1
-			tokens.push(sql.slice(start, i).toLowerCase())
+			const word = sql.slice(start, i).toLowerCase()
+			tokens.push(word)
+			lastWord = word
+			if (word === 'spec') {
+				let j = i
+				while (j < len && /\s/u.test(sql[j]!)) j += 1
+				if (sql[j] === '(') usesSpec = true
+			}
 			continue
 		}
+		lastWord = ''
 		i += 1
 	}
 
-	let usesCatalog = false
+	let usesCatalog = usesSpec
 	let usesLedger = false
 	const referenced: string[] = []
 	const seen = new Set<string>()
@@ -381,8 +451,11 @@ export function inspectSqlTables(sql: string): SqlTableUsage {
 	return {
 		usesCatalog,
 		usesLedger,
+		usesSpec,
 		referencedTables: referenced,
+		namedModelIds,
 		firstKeyword: tokens[0] ?? '',
+		hasMultipleStatements,
 	}
 }
 
@@ -409,7 +482,6 @@ export function queryErrorHint(
 	const usage = inspectSqlTables(sql)
 	const hasMatch = /\bMATCH\b/iu.test(sql)
 
-	// FTS5 syntax error or MATCH misuse
 	if (
 		/fts5:|unterminated string|unable to use function MATCH/iu.test(message)
 	) {
@@ -418,7 +490,6 @@ export function queryErrorHint(
 		}
 	}
 
-	// Unknown table
 	const noTable = /no such table:\s*([^\s,)]+)/iu.exec(message)
 	if (noTable) {
 		const missing = noTable[1]!.replace(/^["`[]|["`\]]$/gu, '')
@@ -432,14 +503,12 @@ export function queryErrorHint(
 		}
 	}
 
-	// Unknown column (also catches FTS5 unquoted hyphen/colon turning into `no such column`)
 	const noCol = /no such column:\s*([^\s,)]+)/iu.exec(message)
 	if (noCol) {
 		const raw = noCol[1]!.replace(/^["`[]|["`\]]$/gu, '')
 		const bare = raw.includes('.') ? raw.split('.').pop()! : raw
 		const lowerBare = bare.toLowerCase()
 
-		// FTS5 interprets `foo-bar` as `foo NOT bar` or `foo:bar` as column `foo`!
 		if (hasMatch && !sql.toLowerCase().includes(`.${lowerBare}`)) {
 			const matchQuoted = /MATCH\s+'([^']*)'/iu.exec(sql)?.[1]
 			if (matchQuoted && /[-/:.]/u.test(matchQuoted)) {
@@ -481,7 +550,6 @@ export function queryErrorHint(
 		}
 	}
 
-	// Ambiguous column
 	const ambiguous = /ambiguous column name:\s*([^\s,)]+)/iu.exec(message)
 	if (ambiguous) {
 		const col = ambiguous[1]!
@@ -490,7 +558,6 @@ export function queryErrorHint(
 		}
 	}
 
-	// Read-only write attempt
 	if (/readonly database/iu.test(message)) {
 		return {
 			hint: '`pica query` is read-only. Pass a SELECT or WITH query; tables and examples: pica query --help',

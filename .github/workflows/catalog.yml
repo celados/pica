@@ -1,0 +1,63 @@
+name: Catalog
+
+# Builds the fal slice of Pica's public model catalog incrementally and
+# publishes to Cloudflare R2 (`celados-static` under `pica/catalog/v1/`).
+# Higgsfield (`--only hf`) runs separately on a host that keeps an mcpx login.
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build and diff without uploading to R2'
+        type: boolean
+        default: false
+
+# Never cancel a publish mid-flight; serialize writers against R2.
+concurrency:
+  group: catalog-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  publish:
+    runs-on: celados-linux-light
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-bun
+        with:
+          bun-version: '1.4.5'
+      - run: bun install --frozen-lockfile
+
+      - name: Build and publish fal catalog
+        id: publish
+        # A step that runs out of time fails; a job that does is cancelled.
+        timeout-minutes: 15
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          FAL_KEY: ${{ secrets.FAL_KEY }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            bun run packages/catalog/src/main.ts --only fal --dry-run
+          else
+            bun run packages/catalog/src/main.ts --only fal
+          fi
+
+      # From the third failed run in a row, then daily; resolved by the next good
+      # run. A step that never started counts as failed.
+      - name: Notify crier
+        if: always() && (github.event_name != 'workflow_dispatch' || inputs.dry_run != true)
+        env:
+          CRIER_HOOKS_TOKEN: ${{ secrets.CRIER_HOOKS_TOKEN }}
+          CRIER_HOOKS_URL: ${{ secrets.CRIER_HOOKS_URL }}
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+        run: bun packages/catalog/src/alert.ts

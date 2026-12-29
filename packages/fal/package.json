@@ -6,8 +6,9 @@
 	"sideEffects": false,
 	"exports": {
 		".": "./src/provider.ts",
-		"./catalog": "./src/catalog.ts",
 		"./client": "./src/client.ts",
+		"./delivery": "./src/delivery.ts",
+		"./openapi": "./src/openapi.ts",
 		"./pricing": "./src/pricing.ts",
 		"./provider": "./src/provider.ts"
 	},

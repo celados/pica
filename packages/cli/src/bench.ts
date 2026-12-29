@@ -10,21 +10,30 @@ import { createFalProvider } from '@celados/pica-fal/provider'
 import { mcpxCall } from '@celados/pica-higgsfield/mcpx'
 import { createHiggsfieldProvider } from '@celados/pica-higgsfield/provider'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
+import type { CatalogModelRecord } from './catalog/db.ts'
 import type { PicaConfig } from './config/define.ts'
 import type { Outcome, Stop } from './run/executor.ts'
 
+import {
+	catalogDbPath,
+	checkCatalogForMissing,
+	ensureCatalogDb,
+	formatCatalogAge,
+	maybeSpawnBackgroundRefresh,
+} from './catalog/cache.ts'
+import { lookupCatalogModel } from './catalog/db.ts'
 import { loadConfig } from './config/load.ts'
 import { LocalFiles } from './files/local.ts'
 import { R2Storage } from './files/r2.ts'
 import { Ledger } from './ledger/ledger.ts'
-import { dataDir } from './paths.ts'
+import { cacheDir, dataDir } from './paths.ts'
 import { Run } from './run/executor.ts'
 import { machine } from './run/machine.ts'
 import { readSecret } from './secrets.ts'
-import { similarModels } from './similar.ts'
+import { similarModelsInCatalog } from './similar.ts'
 
 /** How long one command waits for results, below the two minutes agents allow. */
 const WAIT_MS = 85_000
@@ -146,6 +155,27 @@ export async function openBench(cwd: string): Promise<Bench> {
 	const files = openFiles()
 	const storage = storageOf(config)
 	const providers = providersOf(config)
+	const schemaCache = new Map<string, CatalogModelRecord>()
+	const catalogSchema = (id: string) => {
+		const hit = schemaCache.get(id)
+		if (hit) {
+			return {
+				inputSchema: hit.model.inputSchema,
+				outputSchema: hit.model.outputSchema,
+				category: hit.category,
+			}
+		}
+		const dbPath = catalogDbPath(cacheDir())
+		if (!existsSync(dbPath)) return null
+		const rec = lookupCatalogModel(dbPath, id)
+		if (!rec) return null
+		schemaCache.set(id, rec)
+		return {
+			inputSchema: rec.model.inputSchema,
+			outputSchema: rec.model.outputSchema,
+			category: rec.category,
+		}
+	}
 	return {
 		ledger,
 		files,
@@ -166,9 +196,12 @@ export async function openBench(cwd: string): Promise<Bench> {
 				},
 				allowUnpriced: new Set(config.budget.allowUnpriced),
 				deadline: Date.now() + waitMs(),
+				catalogSchema,
 			}),
-		validate: async (request, signal) => {
-			await validate(providers, request, signal)
+		validate: async (request) => {
+			const record = await describeModel(providers, request.model)
+			schemaCache.set(request.model, record)
+			validateInput(record.model, request.input)
 			await requireKey(config, request.model.split(':')[0]!)
 		},
 	}
@@ -191,27 +224,44 @@ export async function askInOrder<T>(
 	})
 }
 
+/**
+ * Resolves a model's schema and metadata from the local catalog. A model absent
+ * from the catalog cannot be generated (without a schema nothing guards a paid
+ * request): checks `latest.json` at most once a minute before failing with
+ * `MODEL_NOT_FOUND`, local suggestions, and the catalog's age.
+ */
 export async function describeModel(
 	providers: readonly Provider[],
 	id: string,
-	signal: AbortSignal,
-): Promise<Model> {
+): Promise<CatalogModelRecord> {
 	const accounts = providers.filter((each) => id.startsWith(`${each.prefix}:`))
 	if (accounts.length === 0)
 		throw domainError('PROVIDER_MISSING', `No provider serves ${id}.`, {
 			hint: `A model id starts with its provider: ${[...new Set(providers.map((each) => `${each.prefix}:…`))].join(', ')}. Add others in pica.config.ts (config.d.ts).`,
 		})
-	const name = id.slice(id.indexOf(':') + 1)
-	const { model, provider } = await askInOrder(accounts, async (each) => ({
-		provider: each,
-		model: await each.describe(name, signal),
-	}))
-	if (model) return model
-	const near = await similarModels(id, provider, { signal })
+
+	const ensured = await ensureCatalogDb()
+	let record = lookupCatalogModel(ensured.dbPath, id)
+	if (!record) {
+		const refreshed = await checkCatalogForMissing({
+			cacheDir: ensured.cacheDir,
+		})
+		if (refreshed.updated) {
+			record = lookupCatalogModel(ensured.dbPath, id)
+		}
+	}
+	if (record) {
+		maybeSpawnBackgroundRefresh({ cacheDir: ensured.cacheDir })
+		return record
+	}
+
+	const near = similarModelsInCatalog(ensured.dbPath, id)
+	const age = formatCatalogAge(ensured.generatedAt)
+	const ageNote = `Catalog snapshot: ${ensured.generatedAt ?? 'unknown'} (${age}).`
 	throw domainError('MODEL_NOT_FOUND', `There is no model ${id}.`, {
 		hint: near.length
-			? `Did you mean ${near.join(', ')}?`
-			: 'Find models with `pica query --help`.',
+			? `Did you mean ${near.join(', ')}? ${ageNote}`
+			: `Find models with \`pica query --help\`. ${ageNote}`,
 		...(near.length ? { did_you_mean: near } : {}),
 	})
 }
@@ -239,15 +289,6 @@ export function validateInput(
 			.join('; ')}.`,
 		{ hint: `Its parameters: pica peek ${model.id}` },
 	)
-}
-
-async function validate(
-	providers: readonly Provider[],
-	request: JobRequest,
-	signal: AbortSignal,
-): Promise<void> {
-	const model = await describeModel(providers, request.model, signal)
-	validateInput(model, request.input)
 }
 
 /** What to do about a stop, as commands that can be run as they are. */

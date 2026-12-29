@@ -11,12 +11,20 @@ const base = defineBase({ jsonSchema: toStandardJsonSchema })
 
 export default base.command(
 	{
-		description: `Read-only SQL (SQLite) over the shipped model catalog and past work on this machine. Catalog tables and ledger tables are each loaded only when named in the query; catalog results include \`snapshot_at\`.
+		description: `Read-only SQL (SQLite) over the model catalog and past work on this machine. Catalog tables (and \`spec(id)\`) download on first use and refresh in the background when over an hour old; ledger-only queries never open the catalog or touch the network. Catalog results include \`snapshot_at\`.
 
 ${CATALOG_VIEWS}
 
 ${VIEWS}`,
 		examples: [
+			`# Find models and show their TypeScript declarations in one command
+pica query --sql - <<'SQL'
+SELECT id, spec(id) AS decl
+FROM models
+WHERE task = 'image-to-video' AND quotable = 1
+ORDER BY popularity_rank
+LIMIT 3
+SQL`,
 			`# Compare quotable image-to-video models across fal (USD) and hf (default credits)
 pica query --sql - <<'SQL'
 SELECT id, provider, name, unit_price, unit, default_credits
@@ -63,8 +71,8 @@ pica query "SELECT day, model, sum(usd) AS usd FROM spend GROUP BY day, model OR
 		stdin: 'sql',
 		positional: ['sql'],
 	},
-	(ctx) =>
-		executeQuery(ctx.input.sql, {
+	async (ctx) =>
+		await executeQuery(ctx.input.sql, {
 			openLedgerAndFiles: () => ({
 				ledger: openLedger(),
 				files: openFiles(),

@@ -6,14 +6,11 @@ import type {
 } from '@celados/pica-core/provider'
 
 import { sha256Hex } from '@celados/pica-core/digest'
-import { renderSpec } from '@celados/pica-core/spec'
 import { describe, expect, test } from 'bun:test'
 
 import { queueBaseOf, type FetchLike } from '../src/client.ts'
 import { extractFalDelivery } from '../src/delivery.ts'
-import { parseOpenApiSpec } from '../src/openapi.ts'
 import { createFalProvider } from '../src/provider.ts'
-import fixtures from './fixtures/openapi-samples.json' with { type: 'json' }
 
 const SECRET_KEY = 'fal-super-secret-key-99999'
 const SHA_A = 'a'.repeat(64)
@@ -53,103 +50,49 @@ function requestUrl(input: string | URL | Request): string {
 			: input.url
 }
 
-describe('describe and OpenAPI file marking', () => {
-	const docs = fixtures as Record<string, Record<string, unknown>>
-
-	test('marks native input/output file fields, exceptions, nullable responses, and unknown outputs', () => {
-		const seedance = parseOpenApiSpec(
-			'bytedance/seedance-2.5/image-to-video',
-			docs['bytedance/seedance-2.5/image-to-video']!,
-		)!
-		expect(seedance.id).toBe('fal:bytedance/seedance-2.5/image-to-video')
-		const seedanceRendered = renderSpec(seedance)
-		expect(seedanceRendered).toContain('image_url: File | string')
-		expect(seedanceRendered).toContain('end_image_url?: File | string')
-		expect(seedanceRendered).toContain('video: File')
-		expect(seedanceRendered).toContain('draft_id?: string | null')
-		expect(seedanceRendered).toContain('last_frame?: File | null')
-		// Required fields appear before optional fields in both Params and Response.
-		expect(seedanceRendered.indexOf('image_url: File | string')).toBeLessThan(
-			seedanceRendered.indexOf('prompt?: string'),
-		)
-
-		const fashn = parseOpenApiSpec(
-			'fal-ai/fashn/tryon/v1.6',
-			docs['fal-ai/fashn/tryon/v1.6']!,
-		)!
-		const fashnRendered = renderSpec(fashn)
-		expect(fashnRendered).toContain('model_image: File | string')
-		expect(fashnRendered).toContain('garment_image: File | string')
-
-		const lipsync = parseOpenApiSpec(
-			'fal-ai/sync-lipsync/v3',
-			docs['fal-ai/sync-lipsync/v3']!,
-		)!
-		const lipsyncRendered = renderSpec(lipsync)
-		expect(lipsyncRendered).toContain('bounding_boxes_url?: File | string')
-		expect(lipsyncRendered).toContain('face_image?: File | string')
-
-		const ffmpeg = parseOpenApiSpec(
-			'fal-ai/ffmpeg-api/compose',
-			docs['fal-ai/ffmpeg-api/compose']!,
-		)!
-		const ffmpegRendered = renderSpec(ffmpeg)
-		expect(ffmpegRendered).toContain('url: File | string')
-		expect(ffmpegRendered).toContain('video_url: File')
-		expect(ffmpegRendered).toContain('thumbnail_url: File')
-
-		const router = parseOpenApiSpec(
-			'openrouter/router/openai/v1/chat/completions',
-			docs['openrouter/router/openai/v1/chat/completions']!,
-		)!
-		expect(renderSpec(router)).toContain(
-			'type Response = unknown // Response schema not published by provider',
-		)
-	})
-
-	test('returns null on 404 or invalid endpoint and caches valid descriptions', async () => {
-		let fetches = 0
-		const mockFetch: FetchLike = async (input) => {
-			fetches += 1
-			const url = new URL(requestUrl(input))
-			const endpoint = url.searchParams.get('endpoint_id') ?? ''
-			const doc = docs[endpoint]
-			if (!doc) return new Response('not found', { status: 404 })
-			return Response.json(doc)
-		}
-
+describe('prepare', () => {
+	test('uses inputSchema defaults from the catalog request without fetching OpenAPI', async () => {
+		const urls: string[] = []
 		const provider = createFalProvider({
 			account: 'main',
-			fetch: mockFetch,
+			apiKey: SECRET_KEY,
+			fetch: async (input) => {
+				urls.push(requestUrl(input))
+				return Response.json({
+					prices: [
+						{
+							endpoint_id: 'fal-ai/flux/dev',
+							unit_price: 0.025,
+							unit: 'image',
+							currency: 'USD',
+						},
+					],
+				})
+			},
+			now: () => new Date('2026-12-29T00:00:00Z'),
 		})
-		expect(provider.id).toBe('fal:main')
-		expect(provider.prefix).toBe('fal')
-
-		const first = await provider.describe(
-			'fal-ai/recraft/vectorize',
+		const prepared = await provider.prepare(
+			{
+				model: 'fal-ai/flux/dev',
+				take: 0,
+				input: { prompt: 'a tree' },
+				files: {},
+				inputSchema: {
+					type: 'object',
+					properties: {
+						prompt: { type: 'string' },
+						num_images: { type: 'integer', default: 2 },
+					},
+				},
+			},
 			AbortSignal.timeout(5000),
 		)
-		const second = await provider.describe(
-			'fal-ai/recraft/vectorize',
-			AbortSignal.timeout(5000),
-		)
-		expect(first?.id).toBe('fal:fal-ai/recraft/vectorize')
-		expect(second).toEqual(first)
-		expect(fetches).toBe(1)
-
-		expect(
-			await provider.describe(
-				'owner/does-not-exist',
-				AbortSignal.timeout(5000),
-			),
-		).toBeNull()
-		expect(
-			await provider.describe('../evil', AbortSignal.timeout(5000)),
-		).toBeNull()
+		expect(urls).toHaveLength(1)
+		expect(urls[0]).toContain('/models/pricing')
+		expect(prepared.price?.quote.bound).toBe('estimate')
+		expect(prepared.price?.quote.nanoUsd).toBe(50_000_000)
 	})
-})
 
-describe('prepare', () => {
 	test('prices offline via endpoint supplement without calling fetch', async () => {
 		let calls = 0
 		const provider = createFalProvider({

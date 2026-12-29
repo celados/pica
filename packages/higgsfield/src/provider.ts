@@ -8,7 +8,6 @@ import type {
 	Submitted,
 	Wire,
 } from '@celados/pica-core/provider'
-import type { Model } from '@celados/pica-core/types'
 
 import { isFileRef } from '@celados/pica-core/file'
 import { extensionOf, normalizeMediaType } from '@celados/pica-core/media-type'
@@ -22,16 +21,12 @@ import { parseJobStatus } from './delivery.ts'
 import {
 	isHiggsfieldOutputType,
 	isValidHiggsfieldModel,
-	parseHiggsfieldModel,
-	type DescribedHiggsfieldModel,
 	type HiggsfieldOutputType,
 } from './schema.ts'
 
 // Higgsfield `Provider` adapter (`hf:<account>`, prefix `hf`).
 // Web APIs only: the transport `call(tool, input, signal)` is injected.
 
-const SPEC_CACHE_TTL_MS = 5 * 60_000
-const SPEC_CACHE_MAX_ENTRIES = 100
 const SUBMIT_TIMEOUT_MS = 45_000
 const SIGNED_URL_TTL_SECONDS = 24 * 60 * 60
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
@@ -84,8 +79,6 @@ const BUSY_ERROR_RE =
 
 const REJECTED_ERROR_RE =
 	/invalid\s+(?:request|param|input|argument|value|model|aspect|duration|media)|unknown\s+model|not\s+in\s+allowed\s+options|missing\s+required|unsupported|validation\s+(?:error|failed)|no\s+job\s+submitted|cannot\s+be\s+combined|mutually\s+exclusive|must\s+be\b|bad\s+request|content\s+policy|safety\s+system|\bnsfw\b|prohibited/iu
-
-const MODEL_NOT_FOUND_RE = /model\s+not\s+found|unknown\s+model|not\s+found/iu
 
 const messageOf = (error: unknown) =>
 	error instanceof Error ? error.message : String(error)
@@ -550,6 +543,16 @@ function parseSubmitOutcome(outcome: CallOutcome): Submitted {
 	}
 }
 
+function outputTypeOf(request: ProviderRequest): HiggsfieldOutputType | null {
+	if (isHiggsfieldOutputType(request.category)) return request.category
+	const props = isRecord(request.outputSchema?.properties)
+		? request.outputSchema.properties
+		: null
+	const typeNode = props && isRecord(props.type) ? props.type : null
+	if (typeNode && isHiggsfieldOutputType(typeNode.const)) return typeNode.const
+	return null
+}
+
 /**
  * Creates a `Provider` adapter for Higgsfield (`hf:<account>`, prefix `hf`).
  * All MCP calls go through the injected `call(tool, input, signal)` transport.
@@ -565,51 +568,6 @@ export function createHiggsfieldProvider(
 	}
 	const fetchImpl = options.fetch ?? fetch
 	const now = options.now ?? (() => new Date())
-	const modelCache = new Map<
-		string,
-		{ described: DescribedHiggsfieldModel; expiresAt: number }
-	>()
-
-	const describeDetailed = async (
-		model: string,
-		signal: AbortSignal,
-	): Promise<DescribedHiggsfieldModel | null> => {
-		if (!isValidHiggsfieldModel(model)) return null
-		const ts = now().getTime()
-		const cached = modelCache.get(model)
-		if (cached && cached.expiresAt > ts) return cached.described
-
-		const outcome = await call(
-			'models_explore',
-			{ action: 'get', model_id: model },
-			signal,
-		)
-		if (outcome.kind === 'tool_error') {
-			if (MODEL_NOT_FOUND_RE.test(outcome.message)) return null
-			throw new Error(`Higgsfield models_explore failed: ${outcome.message}`)
-		}
-		if (outcome.kind !== 'ok') {
-			throw new Error(`Higgsfield models_explore failed: ${outcome.message}`)
-		}
-
-		const described = parseHiggsfieldModel(model, outcome.value)
-		if (!described) return null
-
-		if (modelCache.size >= SPEC_CACHE_MAX_ENTRIES) {
-			const oldest = modelCache.keys().next().value
-			if (oldest !== undefined) modelCache.delete(oldest)
-		}
-		modelCache.set(model, { described, expiresAt: ts + SPEC_CACHE_TTL_MS })
-		return described
-	}
-
-	const describe = async (
-		model: string,
-		signal: AbortSignal,
-	): Promise<Model | null> => {
-		const described = await describeDetailed(model, signal)
-		return described ? described.model : null
-	}
 
 	const prepare = async (
 		request: ProviderRequest,
@@ -619,14 +577,16 @@ export function createHiggsfieldProvider(
 		if (!isValidHiggsfieldModel(model)) {
 			throw new Error(`Invalid Higgsfield model: ${model}`)
 		}
-		const described = await describeDetailed(model, signal)
-		if (!described) {
-			throw new Error(`Unknown Higgsfield model: ${model}`)
+		const outputType = outputTypeOf(request)
+		if (!outputType) {
+			throw new Error(
+				`Missing Higgsfield output type in catalog request for ${model}`,
+			)
 		}
 
 		const preparedRequest: PreparedHiggsfieldRequest = {
 			model,
-			outputType: described.outputType,
+			outputType,
 			input: request.input,
 		}
 
@@ -636,20 +596,14 @@ export function createHiggsfieldProvider(
 		const estimateParams: Record<string, unknown> = {
 			...stripped,
 			model,
-			...(described.outputType !== '3d' ? { use_unlim: false } : {}),
+			...(outputType !== '3d' ? { use_unlim: false } : {}),
 		}
 		const estimateInput: Record<string, unknown> = {
 			params: estimateParams,
-			...(described.outputType === 'audio'
-				? { context: 'pica cost estimate' }
-				: {}),
+			...(outputType === 'audio' ? { context: 'pica cost estimate' } : {}),
 		}
 
-		const outcome = await call(
-			ESTIMATE_TOOL[described.outputType],
-			estimateInput,
-			signal,
-		)
+		const outcome = await call(ESTIMATE_TOOL[outputType], estimateInput, signal)
 		if (outcome.kind === 'tool_error') {
 			// Model does not support cost estimation or requires uploaded media first.
 			return { request: preparedRequest, price: null }
@@ -762,7 +716,6 @@ export function createHiggsfieldProvider(
 	return {
 		id: `hf:${account}`,
 		prefix: 'hf',
-		describe,
 		prepare,
 		measure,
 		submit,
@@ -771,24 +724,4 @@ export function createHiggsfieldProvider(
 		// back `run_id`, and both show rewritten params. Any match is a guess.
 		recover: { kind: 'none' },
 	}
-}
-
-/** Model ids like `query`, best first; empty when they cannot be asked. */
-export async function suggestHiggsfieldModels(
-	call: HiggsfieldCall,
-	query: string,
-	signal: AbortSignal,
-): Promise<string[]> {
-	const outcome = await call(
-		'models_explore',
-		{ action: 'search', query, limit: 5 },
-		signal,
-	)
-	if (outcome.kind !== 'ok' || !isRecord(outcome.value)) return []
-	const { items } = outcome.value
-	if (!Array.isArray(items)) return []
-	return items
-		.map((item) => (isRecord(item) ? item.id : null))
-		.filter((id): id is string => typeof id === 'string' && id !== 'auto')
-		.map((id) => `hf:${id}`)
 }

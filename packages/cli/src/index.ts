@@ -9,10 +9,9 @@ export default defineArgc({
 	version: packageJson.version,
 	description: 'Generate images, video and audio from code an agent writes',
 	summary: `0. New project: \`pica config.init\` then \`pica config.check\` (optional with \`FAL_KEY\` in env).
-1. Find a model: \`pica query "SELECT id, name, unit_price, unit FROM models WHERE task = 'text-to-image' ORDER BY popularity_rank LIMIT 10"\` (schema: \`pica query --help\`).
-2. See its live parameters: \`pica peek <id>\` (\`fal:<endpoint>\`, \`hf:<model>\`).
-3. Write a script and see what it would reuse and cost: \`pica plan <file.js>\`.
-4. Run it: \`pica repl <file.js>\`.
+1. Find a model & its types in one step: \`pica query "SELECT id, spec(id) FROM models WHERE task = 'text-to-image' ORDER BY popularity_rank LIMIT 3"\` (or \`pica peek <id>\`; schema: \`pica query --help\`).
+2. Write a script and see what it would reuse and cost: \`pica plan <file.js>\`.
+3. Run it: \`pica repl <file.js>\`.
 
 \`\`\`js
 const hero = await generate('fal:fal-ai/flux/schnell', { prompt: 'a red bicycle' })

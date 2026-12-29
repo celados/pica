@@ -79,6 +79,12 @@ type RunOptions = {
 	allowUnpriced: ReadonlySet<string>
 	/** When this run stops waiting, in `machine.now()` time. */
 	deadline: number
+	/** Catalog schema/category lookup attached onto each `ProviderRequest`. */
+	catalogSchema?: (id: string) => {
+		inputSchema?: Record<string, unknown>
+		outputSchema?: Record<string, unknown>
+		category?: string | null
+	} | null
 }
 
 /** A send that says nothing for this long will not: longer than any submit timeout. */
@@ -674,11 +680,15 @@ export class Run {
 	}
 
 	#requestOf(provider: Provider, request: JobRequest): ProviderRequest {
+		const meta = this.#o.catalogSchema?.(request.model) ?? null
 		return {
 			model: request.model.slice(provider.prefix.length + 1),
 			take: request.take,
 			input: request.input,
 			files: this.#factsOf(request.input),
+			...(meta?.inputSchema ? { inputSchema: meta.inputSchema } : {}),
+			...(meta?.outputSchema ? { outputSchema: meta.outputSchema } : {}),
+			...(meta?.category !== undefined ? { category: meta.category } : {}),
 		}
 	}
 

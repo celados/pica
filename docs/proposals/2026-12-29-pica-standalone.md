@@ -231,7 +231,8 @@ export default definePica({
   - 各家同名字段含义不同（尺寸可能是枚举、宽高或比例），硬合并会丢能力或悄悄改变效果。
   - 去掉的只有传输外壳（排队状态、日志）。结果里的字段一个不删：`metadata`、`timings` 对有些模型就是产出。
   - 想用一套参数切换模型，用 `pica:` 精选模型，或在脚本里写个小函数。
-- **`describe` 返回原生 schema，只多一个标记**：文件字段标成 `format: file`，其余一字不改。标记规则见 §8。
+- **provider 不再提供 `describe`**：模型列表、原生 schema（含 `format: file` 标记）与目录价格全部来自 CI 预构建并发布到 R2 的目录包（§8）。`prepare` 所需的默认值与输出类型随 `ProviderRequest` 从本机目录传入；每次付费提交前的**实时报价**（fal `/v1/models/pricing`、Higgsfield `estimate_*_cost`）、上传、提交、轮询、对账、换账号与实耗结算不变。
+- **不在目录中的模型不能生成**：没有 schema 无法在本地拦截错误参数（Higgsfield 会悄悄改写不认识的参数并照样收费）。遇到未收录的模型 id，CLI 会最多每分钟检查一次 `latest.json`，仍找不到即报 `MODEL_NOT_FOUND`、本机相似模型与目录更新时间。
 - **storage 只按哈希存取**，不认识任务和文件名。`pull()` 是导出，不是存储。
 - **本地一份始终存在**（`~/.local/share/pica/files`），所以 `file.path` 总是真的。R2 是可选的第二份：多一个持久副本，并能直接签地址给厂商读，省去上传。
 - **`put` 必须校验完整、原子可见、同哈希并发安全**，否则写到一半的文件会被 `has` 当成成品。
@@ -361,14 +362,19 @@ type Job<Response> = {
 
 单个请求的报价也分三档：`exact`、`upper`（可证明的上限）、`estimate`。来源是 fal 的实时单价；按 token、百万像素等计费、单价本身算不出总价的，由 `packages/fal` 的计价补充按 endpoint 给公式，没有公式就是报不出价（§6）。没有写明张数的图片模型属于 `estimate`，现有代码误标为 `exact`，第 1 步修正。
 
-### SQL 视图
+### SQL 视图与 `spec(id)`
 
-- 目录：`models`（含跨 provider 统一的 `task`、`takes`、`makes` 三列，后两列是输入、输出的媒介，只用于查找，不参与调用；同时直接带 `unit_price`、`unit`、`default_credits`、`quotable`、`popularity_rank`、`released_at`、`updated_at`、`tags`、`family`、`kind`、`license` 便于单表筛选，不再另拆 `rates` 表；`unit_price` 为美元单价，`default_credits` 为积分计费厂商的默认请求估算积分）、`model_fields`（`dir`、`path`、`type`、`required`、`is_file`、`default_value`、`enum_values`、`description`）、`examples`（厂商自带的示例提示词与输入）、`models_fts`（对 `id`、名称、说明、标签、示例全文检索）。
+- 目录：`models`（含跨 provider 统一的 `task`、`takes`、`makes` 三列，后两列是输入、输出的媒介，只用于查找，不参与调用；同时直接带 `unit_price`、`unit`、`default_credits`、`quotable`、`popularity_rank`、`released_at`、`updated_at`、`tags`、`family`、`kind`、`license` 便于单表筛选，不再另拆 `rates` 表；`unit_price` 为美元单价，`default_credits` 为积分计费厂商的默认请求估算积分）、`model_fields`（`dir`、`path`、`type`、`required`、`is_file`、`default_value`、`enum_values`、`description`）、`examples`（厂商自带的示例提示词与输入）、`models_fts`（对 `id`、名称、说明、标签、示例全文检索）、`model_schemas`（每个模型的原生 `inputSchema` / `outputSchema` JSON，供 `spec(id)` 与 `peek`/`generate` 使用）。
+- **`spec(id)` 同步 SQL 函数**：在 `SELECT`、`WHERE`、`ORDER BY`、`JOIN` 中均可调用，直接读取本机目录并用与 `pica peek` 相同的 `renderSpecs` 渲染 TypeScript 签名（带目录价格，单次查询内按 id 缓存，未知 id 返回 `NULL`）。限制只在输出阶段生效：单次查询结果超过 10 个不同签名时，只完整输出前 10 个，其余显示 id 并提示 `pica peek`，不报错。
 - 账本：`jobs`（提示词单独成列）、`attempts`、`files`（含本地 `path`）、`job_files`、`spend`、`jobs_fts`（对历史提示词全文检索）。
-- 目录表与账本表按 SQL 实际引用的表惰性加载，互不拖慢；查目录时返回附 `snapshot_at` 说明快照生成时间。
-- `pica query --help` 直接列出全部视图、列说明和检索示例，agent 不必先查表结构；常见报错（未知列、未知表、FTS5 语法）附直接可改写的提示。
+- 目录表（含 `spec(id)`）与账本表按 SQL 实际引用惰性加载：只查账本时不打开目录也不联网；查目录时返回附 `snapshot_at`。
+- `pica query --help` 直接列出全部视图、列说明、`spec(id)` 与检索示例；常见报错（未知列、未知表、FTS5 语法）附直接可改写的提示。
 
-目录是一份随版本发布的 provider 中性快照（`packages/cli/catalog/snapshot.json.gz`，合入 `fal` 与 `hf` 两家，由 `bun run catalog` 生成，支持 `--only fal|hf` 单厂商刷新并按厂商独立校验阈值，构建时编译为 `dist/catalog.db.gz` 随 CLI 分发）：fal 的列表接口有频率限制、Higgsfield 逐模型查签名与估算积分较慢，不适合每台机器自己全量拉。`peek` 和 `generate` 始终用实时 schema。
+目录不再随 CLI 打包，而是由独立私有包 `packages/catalog`（不进 CLI bundle）在 CI 预构建并发布到 Cloudflare R2（`https://static.celados.com/pica/catalog/v1/`）：
+
+- **契约与版本**：单份高压缩 zstd JSON（`<sha256>.json.zst`，不可变，含全量 `inputSchema`/`outputSchema`），末尾用条件 PUT（`If-Match`）更新 `latest.json`（`no-cache`，`{ format: 1, sha256, size, generatedAt, url, models }`）。格式号在路径中：向 v1 增加可选字段保持兼容，旧 CLI 忽略未知字段；破坏性变更发往 `v2/`，旧 `v1/` 保留不动，旧 CLI 仍可在逐渐变旧的数据上继续工作，并在 `snapshot_at` 看到时效。边界解析器与类型在 `packages/core/src/catalog.ts`，损坏或格式不符的包会被拒绝并保留本机旧版。
+- **本机缓存**：放在可随时删除的 `$XDG_CACHE_HOME/pica`。首次使用目录时同步下载并向 stderr 打印一行提示（离线则明确报错说明原因）；之后直接读本机 SQLite 缓存。文件名带 CLI 自己的表版本号，新 CLI 升级表结构时直接从本地已有的 `package.json.zst` 重建表，无需重新下载。距上次检查超过 1 小时后，由同一二进制的后台分离进程静默检查 `latest.json`，哈希变化时下载校验、在旧库旁建好新库后原子重命名替换（单机单实例、遇杀可接管、失败退避、可用 `PICA_NO_REFRESH=1`/`PICA_OFFLINE=1` 关闭，读进程永不被阻塞也不见半份文件）。
+- **`peek` 与 `generate`**：均直接读本机目录，不需要 key、账号或向厂商查 schema；遇到本机不存在的 id 时最多每分钟同步检查一次 `latest.json`。付费提交前仍实时向厂商询价。
 
 查询读的是账本的内存副本与只读目录副本，怎么写都改不到账本。视图是明确挑选的列，不含 `wire`、`ticket`、`draft` 和 `source_url`，因为里面可能有仍然有效的签名地址。
 

@@ -1,5 +1,4 @@
 import type { MediaMeta, Outcome, Quote, RateCard } from './pricing.ts'
-import type { Model } from './types.ts'
 
 /**
  * Who runs a request and who is paid for it: `fal(your key)` calls fal
@@ -16,13 +15,6 @@ export type Provider = {
 	id: string
 	/** What a model id starts with: `fal` in `fal:bytedance/seedance-2.5`. */
 	prefix: string
-	/**
-	 * The model's own schemas, as the vendor publishes them, with one addition:
-	 * a field that holds a file is marked `format: file`. The mark is for people
-	 * and `peek`; at run time a value says itself that it is a file. Null when
-	 * there is no such model.
-	 */
-	describe(model: string, signal: AbortSignal): Promise<Model | null>
 	/** The request and its price, from facts alone: uploads nothing, costs nothing. */
 	prepare(request: ProviderRequest, signal: AbortSignal): Promise<Prepared>
 	/**
@@ -58,6 +50,12 @@ export type ProviderRequest = {
 	input: Record<string, unknown>
 	/** What is known of every file the input names, by hash. */
 	files: Record<string, FileFacts>
+	/** Native input JSON Schema from the catalog (e.g. for default values in quotes). */
+	inputSchema?: Record<string, unknown>
+	/** Native output JSON Schema from the catalog. */
+	outputSchema?: Record<string, unknown>
+	/** Vendor category / output type from the catalog (e.g. Higgsfield `'image' | 'video' | 'audio' | '3d'`). */
+	category?: string | null
 }
 
 export type FileFacts = MediaMeta & {

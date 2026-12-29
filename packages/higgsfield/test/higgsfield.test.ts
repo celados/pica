@@ -1,7 +1,5 @@
 import type { InputFile, Ticket, Wire } from '@celados/pica-core/provider'
 
-import { validateSchema } from '@celados/pica-core/schema'
-import { renderSpec } from '@celados/pica-core/spec'
 import { describe, expect, test } from 'bun:test'
 
 import type { CallOutcome, HiggsfieldCall } from '../src/transport.ts'
@@ -16,7 +14,6 @@ const MEDIA_UUID_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const MEDIA_UUID_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const USD_PER_CREDIT = 0.02
 
-const MODELS = fixtures.models as Record<string, Record<string, unknown>>
 const ESTIMATES = fixtures.estimates as Record<string, Record<string, unknown>>
 const STATUSES = fixtures.jobStatuses as Record<string, Record<string, unknown>>
 
@@ -61,17 +58,6 @@ function fixtureCall(
 		recorded.push({ tool, input })
 		const custom = await overrides(tool, input, signal)
 		if (custom) return custom
-		if (tool === 'models_explore' && input.action === 'get') {
-			const id = String(input.model_id ?? '')
-			const found = MODELS[id]
-			if (!found) {
-				return {
-					kind: 'tool_error',
-					message: `[account acct-a] Model not found: ${id}`,
-				}
-			}
-			return { kind: 'ok', value: found }
-		}
 		if (tool.startsWith('estimate_') && tool.endsWith('_cost')) {
 			const params = input.params as Record<string, unknown>
 			const id = String(params?.model ?? '')
@@ -101,183 +87,8 @@ function fixtureCall(
 	return { call, recorded }
 }
 
-describe('describe and schema rules', () => {
-	test('builds native schemas with enums, defaults, ranges, medias roles, durations, aspect ratios, file markers and output schemas', async () => {
-		const { call, recorded } = fixtureCall()
-		const provider = createHiggsfieldProvider({
-			account: 'acct-a',
-			call,
-			usdPerCredit: USD_PER_CREDIT,
-		})
-		expect(provider.id).toBe('hf:acct-a')
-		expect(provider.prefix).toBe('hf')
-
-		const img = (await provider.describe(
-			'nano_banana_3',
-			AbortSignal.timeout(5000),
-		))!
-		expect(img.id).toBe('hf:nano_banana_3')
-		expect(img.task).toBe('text-to-image')
-		const imgTs = renderSpec(img)
-		expect(imgTs).toContain('resolution?: "1k" | "2k" | "4k" | "8k"')
-		expect(imgTs).toContain('default: "1k"')
-		expect(imgTs).toContain('aspect_ratio?: "auto" | "1:1"')
-		expect(imgTs).toContain('value: File | string')
-		expect(imgTs).toContain(
-			'role: "image_references" | "video_references" | "mask"',
-		)
-		expect(imgTs).toContain('rawUrl: File')
-		expect(imgTs).toContain('minUrl?: string | null')
-		// Refused account/session fields must not clutter rendered Params.
-		expect(imgTs).not.toContain('folder_id')
-		expect(imgTs).not.toContain('use_unlim')
-		expect(imgTs).not.toContain('preset_session_id')
-		expect(imgTs).not.toContain('run_id')
-
-		// Cached on second describe call.
-		const img2 = await provider.describe(
-			'nano_banana_3',
-			AbortSignal.timeout(5000),
-		)
-		expect(img2).toEqual(img)
-		expect(recorded).toHaveLength(1)
-
-		// Video with discrete durations vs duration_range vs parameter duration.
-		const discreteVid = (await provider.describe(
-			'cinematic_studio_video',
-			AbortSignal.timeout(5000),
-		))!
-		expect(renderSpec(discreteVid)).toContain('duration?: 5 | 10')
-
-		const rangeVid = (await provider.describe(
-			'cinematic_studio_3_0',
-			AbortSignal.timeout(5000),
-		))!
-		expect(renderSpec(rangeVid)).toContain(
-			'duration?: number // Duration in seconds., range: 4~15',
-		)
-
-		const seedance = (await provider.describe(
-			'seedance_2_6',
-			AbortSignal.timeout(5000),
-		))!
-		expect(renderSpec(seedance)).toContain('range: 4~30')
-
-		// Audio: prompt required, waveformUrl & durationSec in Response.
-		const audio = (await provider.describe(
-			'seed_audio',
-			AbortSignal.timeout(5000),
-		))!
-		const audioTs = renderSpec(audio)
-		expect(audioTs).toContain('prompt: string')
-		expect(audioTs).toContain('waveformUrl?: string | null')
-		expect(audioTs).toContain('durationSec?: number | null')
-
-		// 3D: required medias + media URL field marked `format: file`.
-		const mesh = (await provider.describe(
-			'meshy_v7_image_to_3d',
-			AbortSignal.timeout(5000),
-		))!
-		expect(mesh.task).toBe('image-to-3d')
-		const meshTs = renderSpec(mesh)
-		expect(meshTs).toContain('medias: {')
-		expect(meshTs).toContain('texture_image_url?: File | string')
-	})
-
-	test('returns null for unknown models, invalid ids, and auto', async () => {
-		const { call, recorded } = fixtureCall()
-		const provider = createHiggsfieldProvider({
-			account: 'acct-a',
-			call,
-			usdPerCredit: USD_PER_CREDIT,
-		})
-
-		expect(
-			await provider.describe('auto', AbortSignal.timeout(5000)),
-		).toBeNull()
-		expect(
-			await provider.describe('AUTO', AbortSignal.timeout(5000)),
-		).toBeNull()
-		expect(
-			await provider.describe('../evil', AbortSignal.timeout(5000)),
-		).toBeNull()
-		expect(recorded).toHaveLength(0)
-
-		expect(
-			await provider.describe('does_not_exist', AbortSignal.timeout(5000)),
-		).toBeNull()
-		expect(recorded).toHaveLength(1)
-	})
-
-	test('refuses count/batch_size above 1 with take guidance, and refuses account/session fields through schema', async () => {
-		const { call } = fixtureCall()
-		const provider = createHiggsfieldProvider({
-			account: 'acct-a',
-			call,
-			usdPerCredit: USD_PER_CREDIT,
-		})
-
-		const img = (await provider.describe(
-			'nano_banana_3',
-			AbortSignal.timeout(5000),
-		))!
-
-		// count: 1 and batch_size: 1 are allowed on a model with batch_size.
-		expect(
-			validateSchema(
-				img.inputSchema,
-				{
-					prompt: 'a cat',
-					resolution: '2k',
-					count: 1,
-					batch_size: 1,
-					medias: [{ value: { $file: SHA_A }, role: 'image_references' }],
-				},
-				{ rejectUnknown: true },
-			),
-		).toEqual([])
-
-		// count > 1 and batch_size > 1 are refused with a clear `take` message.
-		const multiIssues = validateSchema(
-			img.inputSchema,
-			{ prompt: 'a cat', count: 3, batch_size: 2 },
-			{ rejectUnknown: true },
-		)
-		expect(multiIssues).toHaveLength(2)
-		expect(multiIssues[0]!.path).toBe('count')
-		expect(multiIssues[0]!.message).toContain('take')
-		expect(multiIssues[1]!.path).toBe('batch_size')
-		expect(multiIssues[1]!.message).toContain('take')
-
-		// Every account, billing, routing and session field is refused with a clear message.
-		const refusedFields = [
-			'folder_id',
-			'workspace_id',
-			'run_id',
-			'use_unlim',
-			'use_free_gens',
-			'use_credits',
-			'continue_usage_limit',
-			'preset_session_id',
-			'drama_ads_id',
-			'use_free_upscale',
-			'model',
-		] as const
-		for (const field of refusedFields) {
-			const issues = validateSchema(
-				img.inputSchema,
-				{ prompt: 'a cat', [field]: field.startsWith('use_') ? false : 'x' },
-				{ rejectUnknown: true },
-			)
-			expect(issues, field).toHaveLength(1)
-			expect(issues[0]!.path, field).toBe(field)
-			expect(issues[0]!.message, field).not.toBe('is not a known field')
-		}
-	})
-})
-
 describe('prepare and measure', () => {
-	test('quotes image, video, audio and 3d via estimate_*_cost into core credit rate card', async () => {
+	test('quotes image, video, audio and 3d via estimate_*_cost into core credit rate card without models_explore', async () => {
 		const { call, recorded } = fixtureCall()
 		const provider = createHiggsfieldProvider({
 			account: 'acct-a',
@@ -292,6 +103,7 @@ describe('prepare and measure', () => {
 				take: 0,
 				input: { prompt: 'red apple', resolution: '2k' },
 				files: {},
+				category: 'image',
 			},
 			AbortSignal.timeout(5000),
 		)
@@ -331,6 +143,7 @@ describe('prepare and measure', () => {
 				take: 0,
 				input: { prompt: 'hello world' },
 				files: {},
+				category: 'audio',
 			},
 			AbortSignal.timeout(5000),
 		)
@@ -354,6 +167,7 @@ describe('prepare and measure', () => {
 					medias: [{ value: { $file: SHA_A }, role: 'start_image' }],
 				},
 				files: {},
+				category: 'video',
 			},
 			AbortSignal.timeout(5000),
 		)
@@ -375,6 +189,7 @@ describe('prepare and measure', () => {
 					medias: [{ value: { $file: SHA_A }, role: 'image_references' }],
 				},
 				files: {},
+				category: '3d',
 			},
 			AbortSignal.timeout(5000),
 		)
@@ -413,7 +228,13 @@ describe('prepare and measure', () => {
 		})
 
 		const topaz = await provider.prepare(
-			{ model: 'topaz_image', take: 0, input: {}, files: {} },
+			{
+				model: 'topaz_image',
+				take: 0,
+				input: {},
+				files: {},
+				category: 'image',
+			},
 			AbortSignal.timeout(5000),
 		)
 		expect(topaz.price).toBeNull()
@@ -428,6 +249,7 @@ describe('prepare and measure', () => {
 					medias: [{ value: { $file: SHA_A }, role: 'audio' }],
 				},
 				files: {},
+				category: 'audio',
 			},
 			AbortSignal.timeout(5000),
 		)

@@ -1,9 +1,16 @@
-// fal as the CLI sees it: public schemas, prices, uploads, a queue that charges
-// once per request it receives, its request list, and the files it serves.
+// fal + published static catalog as the CLI sees them: R2 catalog package,
+// live prices, uploads, a queue that charges once per request it receives,
+// its request list, and the files it serves.
+import type { CatalogModel, CatalogSnapshot } from '@celados/pica-core/catalog'
+
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { FakeS3 } from './fake-s3.ts'
+
+import { falModelToCatalog } from '../../catalog/src/fal.ts'
+import { higgsfieldModelToCatalog } from '../../catalog/src/higgsfield.ts'
 
 const PIXEL = readFileSync(join(import.meta.dir, 'pixel.png'))
 
@@ -130,6 +137,83 @@ const PRICES: Record<string, { unit_price: number; unit: string } | null> = {
 	'acme/noprice': null,
 }
 
+function buildFakeCatalogPackage(): {
+	sha256: string
+	zstdBytes: Uint8Array
+	manifestJson: string
+} {
+	const models: CatalogModel[] = []
+	let rank = 1
+	for (const [endpoint, doc] of Object.entries(SPECS)) {
+		const custom = Object.hasOwn(PRICES, endpoint)
+			? PRICES[endpoint]
+			: { unit_price: 0.01, unit: 'images' }
+		const built = falModelToCatalog({
+			entry: {
+				endpointId: endpoint,
+				displayName: endpoint,
+				category: endpoint.includes('video')
+					? 'image-to-video'
+					: 'text-to-image',
+				description: `Fake fal model ${endpoint}`,
+				tags: ['fake'],
+				releasedAt: '2026-12-01T00:00:00.000Z',
+				updatedAt: '2026-12-20T00:00:00.000Z',
+				family: 'acme',
+				kind: 'inference',
+				license: 'commercial',
+				popularityRank: rank++,
+			},
+			openapi: doc as Record<string, unknown>,
+			price: custom
+				? {
+						unitPrice: custom.unit_price,
+						unit: custom.unit,
+						currency: 'USD',
+					}
+				: null,
+		})
+		if (built) models.push(built)
+	}
+	const hfDraw = higgsfieldModelToCatalog({
+		modelId: 'draw',
+		raw: {
+			id: 'draw',
+			name: 'Draw',
+			output_type: 'image',
+			parameters: [],
+			medias: [],
+			aspect_ratios: ['1:1'],
+		},
+		defaultCredits: 0.5,
+	})
+	if (hfDraw) models.push(hfDraw)
+
+	const snapshot: CatalogSnapshot = {
+		version: 1,
+		generatedAt: '2026-12-30T00:00:00.000Z',
+		models,
+	}
+	const zstdBytes = new Uint8Array(
+		Bun.zstdCompressSync(new TextEncoder().encode(JSON.stringify(snapshot))),
+	)
+	const sha256 = createHash('sha256').update(zstdBytes).digest('hex')
+	const manifestJson = JSON.stringify({
+		format: 1,
+		sha256,
+		size: zstdBytes.byteLength,
+		generatedAt: snapshot.generatedAt,
+		url: `https://static.celados.com/pica/catalog/v1/${sha256}.json.zst`,
+		models: {
+			fal: models.filter((m) => m.provider === 'fal').length,
+			hf: models.filter((m) => m.provider === 'hf').length,
+		},
+	})
+	return { sha256, zstdBytes, manifestJson }
+}
+
+const FAKE_CATALOG = buildFakeCatalogPackage()
+
 type Sent = {
 	id: string
 	endpoint: string
@@ -184,6 +268,21 @@ export class FakeFal {
 		const path = rest.join('/')
 		const endpoint = url.searchParams.get('endpoint_id') ?? ''
 		switch (host) {
+			case 'static.celados.com':
+				if (path === 'pica/catalog/v1/latest.json') {
+					return new Response(FAKE_CATALOG.manifestJson, {
+						headers: {
+							'content-type': 'application/json',
+							'cache-control': 'no-cache',
+						},
+					})
+				}
+				if (path === `pica/catalog/v1/${FAKE_CATALOG.sha256}.json.zst`) {
+					return new Response(FAKE_CATALOG.zstdBytes.slice(), {
+						headers: { 'content-type': 'application/zstd' },
+					})
+				}
+				return new Response('not found', { status: 404 })
 			case 'fal.ai':
 				return SPECS[endpoint]
 					? Response.json(SPECS[endpoint])

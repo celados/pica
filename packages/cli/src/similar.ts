@@ -1,40 +1,74 @@
-import type { Provider } from '@celados/pica-core/provider'
-
 import { closestName } from '@celados/pica-core/schema'
-import { searchModels, type FetchLike } from '@celados/pica-fal/client'
-import { SUPPLEMENTED_ENDPOINTS } from '@celados/pica-fal/pricing'
-import { mcpxCall } from '@celados/pica-higgsfield/mcpx'
-import { suggestHiggsfieldModels } from '@celados/pica-higgsfield/provider'
+import { Database } from 'bun:sqlite'
 
-type Options = { apiKey?: string; fetch?: FetchLike; signal: AbortSignal }
+/**
+ * Finds model ids in the local catalog that look like `id`, best first.
+ * Zero network calls, zero vendor searches.
+ */
+export function similarModelsInCatalog(dbPath: string, id: string): string[] {
+	const colon = id.indexOf(':')
+	const prefix = colon > 0 ? id.slice(0, colon) : ''
+	const bare = colon > 0 ? id.slice(colon + 1) : id
+	const out: string[] = []
+	const add = (candidate: string) => {
+		if (!out.includes(candidate) && out.length < 5) out.push(candidate)
+	}
 
-async function similarFalModels(
-	endpoint: string,
-	options: Options,
-): Promise<string[]> {
-	const query = endpoint.split('/').slice(-2).join(' ')
-	const found = await searchModels(
-		options.apiKey || undefined,
-		{ query, limit: 5 },
-		{ fetch: options.fetch, signal: options.signal },
-	).catch(() => [])
-	const ids = [...new Set(found.map((item) => item.id))]
-	if (ids.length > 0) return ids
-	const near = closestName(endpoint, SUPPLEMENTED_ENDPOINTS)
-	return near ? [`fal:${near}`] : []
-}
+	let db: Database | null = null
+	try {
+		db = new Database(dbPath, { readonly: true, strict: true })
 
-/** Full ids that exist and look like one that does not, best first. */
-export async function similarModels(
-	id: string,
-	provider: Pick<Provider, 'id' | 'prefix'>,
-	options: Options,
-): Promise<string[]> {
-	const name = id.slice(provider.prefix.length + 1)
-	if (provider.prefix === 'fal') return await similarFalModels(name, options)
-	return await suggestHiggsfieldModels(
-		mcpxCall({ account: provider.id.slice(provider.prefix.length + 1) }),
-		name.replaceAll('_', ' '),
-		options.signal,
-	)
+		// 1. Levenshtein match on models of the same provider (or all models).
+		const rows = (
+			prefix
+				? db.query('SELECT id FROM models WHERE provider = ?').all(prefix)
+				: db.query('SELECT id FROM models').all()
+		) as { id: string }[]
+
+		const candidates = rows.map((r) =>
+			prefix && r.id.startsWith(`${prefix}:`)
+				? r.id.slice(prefix.length + 1)
+				: r.id,
+		)
+		const near = closestName(bare, candidates)
+		if (near) add(prefix ? `${prefix}:${near}` : near)
+
+		// 2. Token FTS5 search on segments of the requested id (e.g. `flux`, `schnell`).
+		const tokens = bare
+			.split(/[/_\-.]+/u)
+			.map((t) => t.trim())
+			.filter((t) => t.length >= 2 && /^[A-Za-z0-9]+$/u.test(t))
+		if (tokens.length > 0 && out.length < 5) {
+			const matchQuery = tokens.slice(-3).join(' OR ')
+			const ftsRows = (
+				prefix
+					? db
+							.query(
+								`SELECT m.id FROM models_fts f
+								 JOIN models m ON m.id = f.id
+								 WHERE models_fts MATCH ? AND m.provider = ?
+								 ORDER BY f.rank LIMIT 5`,
+							)
+							.all(matchQuery, prefix)
+					: db
+							.query(
+								`SELECT m.id FROM models_fts f
+								 JOIN models m ON m.id = f.id
+								 WHERE models_fts MATCH ?
+								 ORDER BY f.rank LIMIT 5`,
+							)
+							.all(matchQuery)
+			) as { id: string }[]
+			for (const row of ftsRows) add(row.id)
+		}
+	} catch {
+		return out
+	} finally {
+		try {
+			db?.close()
+		} catch {
+			// ignore
+		}
+	}
+	return out
 }
