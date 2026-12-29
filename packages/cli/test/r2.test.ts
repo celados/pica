@@ -118,8 +118,10 @@ export default definePica({
 		)
 		const first = await pica('repl', 'one.js')
 		expect(first.code).toBe(0)
+		expect(first.text).toContain('not copied to storage yet')
 		expect(fal.sent).toHaveLength(1)
 		expect(s3.objects.size).toBe(0)
+		expect((await pica('job.wait')).text).toContain('notCopied')
 
 		// R2 comes back up; `pica job.wait` catches up uncopied files without calling fal again.
 		s3.down = false
@@ -128,6 +130,18 @@ export default definePica({
 		expect(fal.sent).toHaveLength(1)
 		expect(s3.objects.size).toBe(1)
 	})
+
+	test('a storage that hangs keeps no finished result waiting', async () => {
+		s3.hung = true
+		writeFileSync(join(dir, 'script.js'), TWO_STEPS)
+		const started = Date.now()
+		const run = await pica('repl', 'script.js')
+		expect(run.code).toBe(0)
+		// Both steps together wait once, well under the 15 s of the run.
+		expect(Date.now() - started).toBeLessThan(10_000)
+		expect(run.text).toContain('not copied to storage yet')
+		expect(fal.sent).toHaveLength(2)
+	}, 20_000)
 
 	test('restores locally missing bytes from R2 before BYTES_LOST, and never calls R2 down BYTES_LOST', async () => {
 		writeFileSync(
@@ -164,7 +178,7 @@ export default definePica({
 		expect(lost.code).toBe(1)
 		expect(lost.text).toContain('BYTES_LOST')
 		expect(fal.sent).toHaveLength(1)
-	})
+	}, 20_000)
 
 	test('falls back to vendor upload when R2 is down during step 2 input signing', async () => {
 		writeFileSync(

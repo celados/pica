@@ -5,6 +5,7 @@
 import type { JobRequest } from '@celados/pica-core/identity'
 
 import { ReplError, type Call, type ReplHost } from '@celados/argc-repl'
+import { filesOf } from '@celados/pica-core/file'
 import { identityOf } from '@celados/pica-core/identity'
 
 import type { Bench } from '../bench.ts'
@@ -100,6 +101,13 @@ async function generate(call: Call<Turn>, args: readonly unknown[]) {
 	if (outcome.kind === 'done' && before?.id !== outcome.attemptId) {
 		const usd = usdOf(outcome.costNanoUsd)
 		call.notice(`${id} is new${usd === null ? '' : `, $${usd}`}.`)
+	}
+	if (outcome.kind === 'done') {
+		const { count, reason } = turn.run.uncopied(filesOf(outcome.result))
+		if (count > 0)
+			call.notice(
+				`${id}: ${count} file(s) not copied to storage yet${reason ? ` (${mask(reason)})` : ''}. They are safe here; \`pica job.wait\` copies them.`,
+			)
 	}
 	return settle(call, outcome)
 }

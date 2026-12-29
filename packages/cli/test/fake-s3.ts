@@ -166,6 +166,8 @@ export class FakeS3 {
 	readonly deletes: string[] = []
 	/** When true, every request fails with HTTP 503. */
 	down = false
+	/** While set, a request is never answered. */
+	hung = false
 	readonly #bucket: string
 	readonly #accessKeyId: string
 	readonly #secretAccessKey: string
@@ -244,6 +246,7 @@ export class FakeS3 {
 	}): Promise<Response> {
 		const { method, url, headers, body, signal } = args
 		signal?.throwIfAborted()
+		if (this.hung) return await new Promise<Response>(() => {})
 		if (this.down) {
 			return s3Error(503, 'ServiceUnavailable', 'FakeS3 is down.')
 		}

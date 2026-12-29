@@ -8,6 +8,7 @@ import type { Outcome } from '../run/executor.ts'
 
 import { adviceOf, openBench, usdOf, viewOf } from '../bench.ts'
 import { exportJob } from '../export.ts'
+import { mask } from '../secrets.ts'
 
 const base = defineBase({ jsonSchema: toStandardJsonSchema })
 
@@ -62,15 +63,24 @@ function refuseUnsettled(bench: Bench, outcomes: Outcome[], next: string) {
 	})
 }
 
-async function follow(bench: Bench, ids: readonly string[], catchUp = false) {
+async function follow(bench: Bench, ids: readonly string[]) {
 	known(bench, ids)
 	const run = bench.run()
 	try {
-		const [outcomes] = await Promise.all([
-			Promise.all(ids.map(async (id) => await run.follow(id))),
-			catchUp ? run.catchUp() : Promise.resolve(),
-		])
-		return outcomes
+		return await Promise.all(ids.map(async (id) => await run.follow(id)))
+	} finally {
+		run.close()
+	}
+}
+
+/** Finishes and copies everything this machine has, and says what is left to copy. */
+async function harvest(bench: Bench) {
+	const run = bench.run()
+	try {
+		const outcomes = await run.harvest()
+		const { storage, ledger } = bench
+		const left = storage ? ledger.uncopiedFiles(storage.id) : []
+		return { outcomes, uncopied: run.uncopied(left) }
 	} finally {
 		run.close()
 	}
@@ -107,14 +117,27 @@ export default group(
 			},
 			async ({ input }) => {
 				const bench = await openBench(process.cwd())
-				const ids = input.jobs.length ? input.jobs : bench.ledger.inFlight()
-				const outcomes = await follow(bench, ids, input.jobs.length === 0)
+				const { outcomes, uncopied } = input.jobs.length
+					? { outcomes: await follow(bench, input.jobs), uncopied: null }
+					: await harvest(bench)
 				refuseUnsettled(
 					bench,
 					outcomes,
 					['pica job.wait', ...input.jobs].join(' '),
 				)
-				return { jobs: outcomes.map((each) => rowOf(bench, each)) }
+				return {
+					jobs: outcomes.map((each) => rowOf(bench, each)),
+					...(uncopied && uncopied.count > 0
+						? {
+								notCopied: {
+									files: uncopied.count,
+									reason: mask(
+										uncopied.reason ?? 'out of time; run it again to go on',
+									),
+								},
+							}
+						: {}),
+				}
 			},
 		),
 		pull: base.command(

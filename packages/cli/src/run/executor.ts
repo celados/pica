@@ -88,6 +88,9 @@ const CLAIM_LEASE_MS = 10 * 60_000
 const POLL_MS = 2_000
 const POLL_MAX_MS = 10_000
 const LOOKUP_MS = 15_000
+/** How long a result waits for its second copy; the copying itself goes on. */
+const MIRROR_WAIT_MS = 5_000
+const MIRRORS_AT_ONCE = 3
 const BUSY_MAX_MS = 30_000
 
 const backoffOf = (tries: number) => Math.min(1000 * 2 ** tries, BUSY_MAX_MS)
@@ -126,8 +129,10 @@ export class Run {
 	readonly #cooling = new Map<string, number>()
 	/** In-flight mirror uploads in this run, deduplicated by hash. */
 	readonly #mirroring = new Map<string, Promise<void>>()
-	/** Hashes that failed to mirror in this run; retried on a later run. */
-	readonly #mirrorFailed = new Set<string>()
+	/** Hashes that failed to mirror in this run, and why; retried on a later run. */
+	readonly #mirrorFailed = new Map<string, string>()
+	/** Set once a copy was slow: later results wait for none. */
+	#mirrorSlow = false
 
 	constructor(options: RunOptions) {
 		this.#o = options
@@ -171,6 +176,8 @@ export class Run {
 			Promise.all(this.#o.ledger.inFlight().map((jobId) => this.follow(jobId))),
 			this.catchUp(),
 		])
+		// What only just arrived, too.
+		await this.catchUp()
 		return outcomes
 	}
 
@@ -179,6 +186,18 @@ export class Run {
 		const { storage } = this.#o
 		if (!storage) return
 		await this.#mirror(this.#o.ledger.uncopiedFiles(storage.id))
+	}
+
+	/** Which of these have no second copy yet, and what the storage said. */
+	uncopied(hashes: readonly string[]): {
+		count: number
+		reason: string | null
+	} {
+		const { storage, ledger } = this.#o
+		if (!storage) return { count: 0, reason: null }
+		const left = hashes.filter((sha256) => !ledger.hasCopy(sha256, storage.id))
+		const reasons = left.map((sha256) => this.#mirrorFailed.get(sha256))
+		return { count: left.length, reason: reasons.find(Boolean) ?? null }
 	}
 
 	async #advance(
@@ -223,7 +242,7 @@ export class Run {
 			case 'done': {
 				const missing = await this.#missingBytes(attempt)
 				if (missing) return missing
-				await this.#mirror(filesOf(attempt.result))
+				await this.#mirrorAwhile(filesOf(attempt.result))
 				return {
 					kind: 'done',
 					jobId: attempt.jobId,
@@ -751,7 +770,30 @@ export class Run {
 	/** Copies locally safe files to remote storage without ever failing a result. */
 	async #mirror(hashes: readonly string[]): Promise<void> {
 		if (!this.#o.storage || hashes.length === 0) return
-		await Promise.all(hashes.map((sha256) => this.#mirrorOne(sha256)))
+		const queue = [...hashes]
+		await Promise.all(
+			Array.from({ length: MIRRORS_AT_ONCE }, async () => {
+				for (let next = queue.shift(); next; next = queue.shift())
+					await this.#mirrorOne(next)
+			}),
+		)
+	}
+
+	/** A storage that hangs must not keep a finished result from its caller. */
+	async #mirrorAwhile(hashes: readonly string[]): Promise<void> {
+		const { storage, ledger, machine } = this.#o
+		if (!storage || hashes.every((each) => ledger.hasCopy(each, storage.id)))
+			return
+		const copying = this.#mirror(hashes)
+		if (this.#mirrorSlow) return
+		const waited = new AbortController()
+		const late = machine
+			.sleep(MIRROR_WAIT_MS, waited.signal)
+			.then(() =>
+				waited.signal.aborted ? undefined : (this.#mirrorSlow = true),
+			)
+		await Promise.race([copying, late])
+		waited.abort()
 	}
 
 	async #mirrorOne(sha256: string): Promise<void> {
@@ -768,15 +810,19 @@ export class Run {
 				if (!facts) return
 				const body = await this.#o.files.get(sha256, this.#abort.signal)
 				if (!body) return
+				const { deadline, machine } = this.#o
 				await storage.put(
 					sha256,
 					body,
 					{ contentType: facts.contentType, size: facts.size },
-					this.#abort.signal,
+					AbortSignal.any([
+						this.#abort.signal,
+						AbortSignal.timeout(Math.max(0, deadline - machine.now())),
+					]),
 				)
 				this.#o.ledger.addCopy(sha256, storage.id, this.#o.machine.now())
-			} catch {
-				this.#mirrorFailed.add(sha256)
+			} catch (error) {
+				this.#mirrorFailed.set(sha256, messageOf(error))
 			} finally {
 				this.#mirroring.delete(sha256)
 			}
@@ -801,12 +847,15 @@ export class Run {
 		const entries = await Promise.all(
 			Object.entries(this.#factsOf(input)).map(async ([sha256, facts]) => {
 				let canSign = false
-				if (storage && storageUrl) {
+				// Asked only about a known copy: a storage that is down costs no time here.
+				if (
+					storageUrl &&
+					storage &&
+					this.#o.ledger.hasCopy(sha256, storage.id)
+				) {
 					try {
 						canSign = await storage.has(sha256)
-						if (canSign)
-							this.#o.ledger.addCopy(sha256, storage.id, this.#o.machine.now())
-						else this.#o.ledger.deleteCopy(sha256, storage.id)
+						if (!canSign) this.#o.ledger.deleteCopy(sha256, storage.id)
 					} catch {
 						canSign = false
 					}

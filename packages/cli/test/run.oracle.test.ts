@@ -90,6 +90,8 @@ class World {
 	readonly #bytes = new Map<string, Uint8Array>()
 	/** Optional remote mirror storage (R2) that can fail at any moment. */
 	readonly #remote = new Map<string, Uint8Array>()
+	/** What it ever held, also after it is lost there. */
+	readonly #copied = new Set<string>()
 	/** What each file held, also after its bytes are lost. */
 	readonly #names = new Map<string, string>()
 	/** Files the provider has deleted. */
@@ -342,6 +344,7 @@ class World {
 					throw new Error(`These bytes are not ${sha256}.`)
 				if (!remote.has(sha256)) {
 					remote.set(sha256, whole)
+					this.#copied.add(sha256)
 					this.saw('copied to storage')
 				}
 			},
@@ -424,7 +427,18 @@ class World {
 		})
 		this.#procs.push(proc)
 		if (harvest) void proc.run.harvest()
-		return Promise.all(jobs.map((job) => proc.run.generate(job)))
+		return Promise.all(
+			jobs.map(async (job) => {
+				const outcome = await proc.run.generate(job)
+				if (outcome.kind === 'done' && this.#withStorage) {
+					const files = filesOf(outcome.result)
+					const missing = files.filter((each) => !this.#copied.has(each))
+					if (proc.run.uncopied(files).count < missing.length)
+						this.wrong.push('a file was called copied that never was')
+				}
+				return outcome
+			}),
+		)
 	}
 
 	/** Lets one thing in the world happen. False when nothing is left to. */
