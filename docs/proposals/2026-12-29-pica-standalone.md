@@ -5,7 +5,7 @@ description: >
   Pica 从 Delta 拆成独立项目：一个不需要账号的 CLI，agent 用 SQL 查、用 REPL 脚本生成；
   provider 和 storage 是两道可替换的接口，去重账本在本机。云端仍在 Delta，以 provider 身份接入。
 status: draft # draft | accepted | superseded
-version: 0.4
+version: 0.5
 generated: { by: claude-code/claude-opus-5-6, at: '2026-12-29T00:00:00+08:00' }
 stale_after: 2027-03-31
 tags: [pica, aigc, cli, repl, byok, idempotency]
@@ -13,7 +13,7 @@ tags: [pica, aigc, cli, repl, byok, idempotency]
 
 # Pica 独立立项
 
-> v0.4：模型改用 provider 的原生参数，媒体统一为 `File`（东东 2026-12-29 定）。账本与防重付设计沿用 v0.3，已经 GPT Astra 两轮评审，见[评审记录](2026-12-29-pica-standalone.review.md)；v0.4 的改动未再送审。
+> v0.4：模型改用 provider 的原生参数，媒体统一为 `File`（东东 2026-12-29 定）。账本与防重付设计沿用 v0.3，已经 GPT Astra 两轮评审，见[评审记录](2026-12-29-pica-standalone.review.md)；之后的改动未再送审。v0.5：结果以 job 为单位取回，`generate` 返回 job。
 
 ## 1. 结论
 
@@ -55,13 +55,13 @@ flowchart LR
 
 三个事实，各有自己的生命周期：
 
-- **任务（task）**：有人要过这个结果。由身份唯一确定。
+- **任务（job）**：有人要过这个结果。由身份唯一确定。
 - **尝试（attempt）**：向某个 provider 付费提交一次，结果和花费都记在它身上。
 - **文件（file）**：某个内容哈希的字节存在这个 storage 里，带探测到的事实。
 
 ```sql
-CREATE TABLE tasks (
-  id          TEXT PRIMARY KEY,          -- tsk_…
+CREATE TABLE jobs (
+  id          TEXT PRIMARY KEY,          -- job_…
   storage     TEXT NOT NULL,             -- Storage.id
   identity    TEXT NOT NULL,             -- §4
   model       TEXT NOT NULL,             -- fal:<endpoint>、pica:<id>
@@ -72,7 +72,7 @@ CREATE TABLE tasks (
 );
 CREATE TABLE attempts (
   id            TEXT PRIMARY KEY,        -- att_…，也是交给云端的幂等键
-  task_id       TEXT NOT NULL REFERENCES tasks(id),
+  job_id        TEXT NOT NULL REFERENCES jobs(id),
   provider      TEXT NOT NULL,           -- Provider.id，指到具体账号
   state         TEXT NOT NULL,           -- sending | unknown | accepted | delivering | done | failed
   request       TEXT NOT NULL,           -- provider 准备好的请求，发送前落账
@@ -92,7 +92,7 @@ CREATE TABLE attempts (
   UNIQUE (provider, request_id)          -- 一个外部请求只能被认领一次
 );
 -- 一个任务最多一次未作废的尝试，不论成败
-CREATE UNIQUE INDEX one_attempt ON attempts (task_id) WHERE dismissed_at IS NULL;
+CREATE UNIQUE INDEX one_attempt ON attempts (job_id) WHERE dismissed_at IS NULL;
 CREATE TABLE files (
   storage TEXT NOT NULL, sha256 TEXT NOT NULL,
   content_type TEXT NOT NULL, bytes INTEGER NOT NULL,
@@ -221,7 +221,8 @@ pica query --sql -      只读 SQL：找模型、字段、示例提示词、任�
 pica peek <provider:model>  原生参数和返回值的 TypeScript
 pica plan --code -      试运行：复用哪些、新建哪些、大约多少钱
 pica repl --code -      执行
-pica job.wait <task>…   不靠脚本，把已提交的任务等完并存好
+pica job.wait <job>…    不靠脚本，把已提交的任务等完并存好
+pica job.pull <job>…    等完，再把整个任务的文件导出到项目
 pica job.retry <attempt>  作废这次尝试，允许再付一次
 pica config.{init,check}
 pica auth.{login,logout}   只在用云端时需要
@@ -233,10 +234,29 @@ pica auth.{login,logout}   只在用云端时需要
 const hero = await generate('fal:bytedance/seedream-5.5', { prompt: '…' })
 const clip = await generate('fal:bytedance/seedance-2.5/image-to-video', {
 	prompt: '…',
-	image_url: hero.images[0], // 也可以是 file('./1.png')，自动 push
+	image_url: hero.result.images[0], // 也可以是 file('./1.png')，自动 push
 })
-await clip.video.pull() // <outDir>/<task>/video.mp4
+await clip.pull() // <outDir>/job_…/video.mp4
 ```
+
+### 任务
+
+**`generate` 返回 job**，不直接返回结果。取回、花费、追溯都以任务为单位，原生返回值里也没有地方放它们：
+
+```ts
+type Job<Response> = {
+	id: string
+	result: Response // peek 看到的 Response，原样
+	assets: File[] // 结果里的全部文件，按出现顺序
+	costUsd: number | null
+	pull(dir?: string): Promise<File[]>
+}
+```
+
+- **`job.pull()` 是主要的导出方式**：全部文件写进 `<outDir>/<job>/`，按结果里的位置命名（`layers-2-image.png`），并附一份 `result.json`，其中的文件换成相对路径。图层的顺序、位置、文字识别因此和图片放在一起。给了目录就写到那里。
+- **只要一个文件，或要指定文件名**：`clip.result.video.pull('./out/hero.mp4')`。
+- **取以前的任务**：命令行用 `pica job.pull job_…`；脚本里用 `job('job_…')`，得到同样的 job，可以接着当输入。没做完就接着等，但绝不触发新的生成。
+- 重复 pull 无害：内容相同就跳过。
 
 ### 文件
 
@@ -245,7 +265,7 @@ await clip.video.pull() // <outDir>/<task>/video.mp4
 - **push**：把 `File` 传给 `generate` 就会自动上传，换成 provider 读得到的地址。
 - **pull 有两层**，不需要另一个缓存抽象：
   1. 生成完**自动**取回，存进 storage。远程地址会失效，去重也靠这份字节。`file.path` 就是它的本地路径，带正确扩展名，不导出也能直接打开。
-  2. `pull()` 是**手动**导出到项目里：默认 `<outDir>/<task>/<字段路径>.<ext>`，例如 `layers-2-image.png`；给了路径就用给的。内容相同则跳过。
+  2. `pull()` 是**手动**导出到项目里，见上。
 - **storage 不放在 `~/.cache`**：那里的约定是随时可删，而这些字节是付过费的，删了可能要重买。
 - **storage 也不放在项目目录**：换个项目就不能复用，`git clean` 会删掉付过费的结果，所有废稿还会随 `public/` 一起发布。项目里只放挑中的。
 
@@ -264,7 +284,7 @@ await clip.video.pull() // <outDir>/<task>/video.mp4
 
 - **无会话**：重跑就能恢复变量，不需要 session id。脚本文件是可提交的产物。
 - **只有三种副作用**：生成、push、pull，都按内容去重。没有 `fetch`、`import`。
-- **等不完就重跑**：单轮默认等 100 秒（低于 agent 常见的 120 秒命令时限），未完成则以 `PENDING` 结束，附任务 id 和建议的再次检查时间。任务在厂商侧继续。
+- **等不完就重跑**：单轮默认等 100 秒（低于 agent 常见的 120 秒命令时限），未完成则以 `PENDING` 结束，附 job id 和建议的再次检查时间。任务在厂商侧继续。
 - **脚本只能捕获已经定案的失败**（`rejected`、`failed`），因为重跑时它们不变，换备用模型的分支也就稳定。`PENDING`、`unknown`、账号错误、预算用尽都由宿主直接终止本轮，脚本接不住。否则一个 `try/catch` 就会让备用模型被白付一次。
 - **终止时不丢回执**：先关闭发送资格，还在准备的调用不会再发出；已发出的提交用自己的限时信号，不随本轮取消，宿主等它存好回执再退出。argc 现在的 `stop()` 会取消全部并只等 250 毫秒，不能直接拿来用。
 - **没有时钟和随机数**：它们会让提示词每次不同，配合“超时就重跑”等于反复付费。在运行环境里移除，lint 只负责把报错说清楚。
@@ -283,7 +303,7 @@ await clip.video.pull() // <outDir>/<task>/video.mp4
 ### SQL 视图
 
 - 目录：`models`、`model_fields`（`dir`、`path`、`type`、`required`、`is_file`）、`examples`（厂商自带的示例提示词，抽查中 259 个有提示词的模型里 241 个有）、`rates`。
-- 账本：`tasks`（提示词单独成列）、`attempts`、`files`（含本地 `path`）、`spend`。
+- 账本：`jobs`（提示词单独成列）、`attempts`、`files`（含本地 `path`）、`spend`。
 - 模型说明、示例和历史提示词可全文检索。
 
 目录是一份随版本发布的快照，由 CI 定期生成：fal 的列表接口有频率限制，不适合每台机器自己全量拉。`peek` 和 `generate` 始终用实时 schema。
