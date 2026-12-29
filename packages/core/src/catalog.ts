@@ -59,6 +59,8 @@ export type CatalogModel = {
 	makes: readonly CatalogMedia[]
 	unitPrice: number | null
 	unit: string | null
+	/** Credits for one default non-unlim request (credit-priced vendors), or null. */
+	defaultCredits: number | null
 	/** Whether pica can quote a request before sending without `budget.allowUnpriced`. */
 	quotable: boolean
 	/** 1-based popularity rank in the provider's listing, or null if unknown. */
@@ -92,6 +94,7 @@ type SchemaNode = {
 	anyOf?: readonly SchemaNode[]
 	oneOf?: readonly SchemaNode[]
 	allOf?: readonly SchemaNode[]
+	not?: SchemaNode
 	properties?: Record<string, SchemaNode>
 	additionalProperties?: boolean | SchemaNode
 	required?: readonly string[]
@@ -307,6 +310,9 @@ function objectFieldsOf(schema: SchemaNode): {
 	return { properties, required }
 }
 
+const isNeverSchema = (node: SchemaNode): boolean =>
+	node.not !== undefined && Object.keys(node.not).length === 0
+
 function orderedPropertyEntries(
 	properties: Record<string, SchemaNode>,
 	required: ReadonlySet<string>,
@@ -323,6 +329,7 @@ function orderedPropertyEntries(
 	const opt: [string, SchemaNode][] = []
 	for (const key of baseKeys) {
 		const prop = properties[key]!
+		if (isNeverSchema(prop)) continue
 		if (required.has(key)) req.push([key, prop])
 		else opt.push([key, prop])
 	}
@@ -645,6 +652,7 @@ export function sortSnapshot(snapshot: CatalogSnapshot): CatalogSnapshot {
 	const models = [...snapshot.models]
 		.map((model) => ({
 			...model,
+			defaultCredits: model.defaultCredits ?? null,
 			takes: sortMedia(model.takes),
 			makes: sortMedia(model.makes),
 			tags: [

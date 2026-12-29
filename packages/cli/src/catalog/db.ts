@@ -56,7 +56,13 @@ export function readSnapshotFile(path: string): CatalogSnapshot {
 	) {
 		throw new Error(`Invalid catalog snapshot format at ${path}`)
 	}
-	return parsed
+	return {
+		...parsed,
+		models: parsed.models.map((model) => ({
+			...model,
+			defaultCredits: model.defaultCredits ?? null,
+		})),
+	}
 }
 
 /** Atomically writes a gzipped JSON `CatalogSnapshot` to disk. */
@@ -89,9 +95,9 @@ export function serializeCatalogDb(snapshot: CatalogSnapshot): Uint8Array {
 		const insertModel = db.query(
 			`INSERT INTO models (
 				id, provider, name, description, task, category,
-				takes, makes, unit_price, unit, quotable, popularity_rank,
+				takes, makes, unit_price, unit, default_credits, quotable, popularity_rank,
 				released_at, updated_at, tags, family, kind, license
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		)
 		const insertField = db.query(
 			`INSERT INTO model_fields (
@@ -124,6 +130,7 @@ export function serializeCatalogDb(snapshot: CatalogSnapshot): Uint8Array {
 					model.makes.join(','),
 					model.unitPrice,
 					model.unit,
+					model.defaultCredits ?? null,
 					model.quotable ? 1 : 0,
 					model.popularityRank,
 					model.releasedAt,

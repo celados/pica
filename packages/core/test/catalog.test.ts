@@ -126,6 +126,21 @@ describe('extractFields', () => {
 			isFile: false,
 		})
 	})
+
+	test('skips { not: {} } refused properties', () => {
+		const fields = extractFields(
+			{
+				type: 'object',
+				properties: {
+					prompt: { type: 'string' },
+					use_unlim: { not: {}, errorMessage: 'account option' },
+					folder_id: { not: {} },
+				},
+			},
+			'params',
+		)
+		expect(fields.map((f) => f.path)).toEqual(['prompt'])
+	})
 })
 
 describe('extractExamples', () => {
@@ -276,6 +291,7 @@ describe('sortSnapshot', () => {
 					makes: ['image'],
 					unitPrice: 0.02,
 					unit: 'image',
+					defaultCredits: null,
 					quotable: true,
 					popularityRank: 2,
 					releasedAt: null,
@@ -298,6 +314,7 @@ describe('sortSnapshot', () => {
 					makes: ['image'],
 					unitPrice: 0.01,
 					unit: 'image',
+					defaultCredits: null,
 					quotable: true,
 					popularityRank: 1,
 					releasedAt: null,
