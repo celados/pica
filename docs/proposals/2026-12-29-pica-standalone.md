@@ -239,6 +239,30 @@ const clip = await generate('fal:bytedance/seedance-2.5/image-to-video', {
 await clip.pull() // <outDir>/job_…/video.mp4
 ```
 
+### 签名
+
+`pica peek fal:<endpoint>…` 把厂商公布的 JSON Schema 转成 TypeScript，一次可看多个。没有手写的类型，新模型上线就能看：
+
+```ts
+// fal:google/nano-banana-3/layer-decomposition · image-to-image · <单价>
+type Params = {
+	image_url: File | string // Input image URL to decompose into 3 to 6 full-canvas …
+	num_layers?: number // default: 4, range: 3~6
+	…
+}
+type Response = {
+	layers: File[] // Full-canvas registered PNG layers in z-order …
+	description: string | null
+	usage: { cost: number; … }
+}
+```
+
+- **必填在前**，其余按厂商给的顺序；说明、默认值、取值范围写在行尾；头部带单价。
+- **整份输出，不做 tap 那种按深度展开。** 用现有渲染器跑 360 个模型全部成功，中位数 1.6 KB，九成在 3.4 KB 内，只有 8 个超过 8 KB。
+- **返回值里可空的字段保留 `| null`。** 现有渲染器会丢掉它，参数里无妨，返回值里会让脚本漏判，第 1 步修正。
+- **提交前按同一份 schema 在本地校验参数**：字段写错报 `INVALID_PARAMS`，指出位置、最接近的正确名字和对应的 `peek` 命令，不花钱。
+- **`sync_mode: true` 会让 fal 直接返回 data URI**，同样收成 `File`。
+
 ### 任务
 
 **`generate` 返回 job**，不直接返回结果。取回、花费、追溯都以任务为单位，原生返回值里也没有地方放它们：
@@ -324,7 +348,7 @@ type Job<Response> = {
 0. **骨架（已完成）**：仓库、`core`、`fal`、`pica peek`、随代码迁来的计价与 schema 测试。
 1. **地基**，不花钱：
    - 账本与执行器，配假 provider。
-   - `File` 与 `{"$file"}`，SVG 放开；fal 实现 `describe`、`prepare` 和文件标记；修正报价标记；不认识的 fal 状态算读取异常而不是等待。
+   - `File` 与 `{"$file"}`，SVG 放开；`peek` 渲染原生 schema，本地校验参数；fal 实现 `describe`、`prepare` 和文件标记；修正报价标记；不认识的 fal 状态算读取异常而不是等待。
    - 移出精选目录和映射（`catalog.ts` 的模型表、`routes.ts`），Delta 自带的那份继续用；其中的计价公式改写成按 endpoint 的计价补充。`pica peek` 改为 `fal:…`。
    - argc-repl 补两个通用能力：宿主终止本轮、移除时钟与随机数。引擎内部已有不可捕获的 `stop()`（`CALL_LIMIT` 在用），要开放给宿主，并把“停收新调用”与“取消在途调用”分开。
    - 验收：oracle 测试在任意交错的崩溃、丢应答、并发、作废和重跑下，下面的不变量全部成立。
