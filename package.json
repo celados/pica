@@ -1,0 +1,24 @@
+{
+	"name": "pica",
+	"private": true,
+	"workspaces": [
+		"packages/*"
+	],
+	"type": "module",
+	"scripts": {
+		"start": "bun run build && packages/cli/dist/pica",
+		"build": "bun run --cwd packages/cli build",
+		"check": "vp check && harness typecheck && fallow dead-code && bun run build && bun test",
+		"test": "bun run build && bun test",
+		"typecheck": "harness typecheck",
+		"fmt": "vp fmt",
+		"prepare": "vp config"
+	},
+	"devDependencies": {
+		"@celados/harness": "^0.4.0",
+		"@types/bun": "^1.5.0",
+		"fallow": "^4.1.0",
+		"tsrs": "^7.1.0",
+		"vite-plus": "^1.12.0"
+	}
+}

@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: celados-linux
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # Bun from the celados-linux runner's tool cache (.github/actions/setup-bun).
+      - uses: ./.github/actions/setup-bun
+        with:
+          bun-version: '1.4.5'
+      # @celados packages here are public: bunfig.toml resolves them without a token.
+      - run: bun install --frozen-lockfile
+      - run: bun run check

@@ -1,0 +1,29 @@
+{
+	"name": "@celados/pica-core",
+	"version": "0.1.0",
+	"description": "Pica's model catalog, schemas, USD pricing and the provider and storage contracts.",
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		"./canonical": "./src/canonical.ts",
+		"./catalog": "./src/catalog.ts",
+		"./digest": "./src/digest.ts",
+		"./media-type": "./src/media-type.ts",
+		"./pointer": "./src/pointer.ts",
+		"./pricing": "./src/pricing.ts",
+		"./probe": "./src/probe.ts",
+		"./provider": "./src/provider.ts",
+		"./public-url": "./src/public-url.ts",
+		"./result": "./src/result.ts",
+		"./spec": "./src/spec.ts",
+		"./storage": "./src/storage.ts",
+		"./types": "./src/types.ts"
+	},
+	"publishConfig": {
+		"access": "public",
+		"registry": "https://npm.celados.com"
+	},
+	"dependencies": {
+		"mediabunny": "^1.66.8"
+	}
+}

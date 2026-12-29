@@ -1,0 +1,14 @@
+{
+	"extends": "@celados/harness/tsconfig/bun.json",
+	"compilerOptions": {
+		"noUncheckedIndexedAccess": true,
+		"noFallthroughCasesInSwitch": true
+	},
+	"include": [
+		"packages/*/src/**/*",
+		"packages/*/test/**/*",
+		"packages/cli/vite.config.ts",
+		"harness.config.ts",
+		"vite.config.ts"
+	]
+}
