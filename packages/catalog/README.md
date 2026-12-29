@@ -36,13 +36,14 @@ bucket. After publishing, old `.json.zst` files beyond the newest 30 are pruned
 - **Drops**: a model is marked gone only after the vendor's active list reached
   its final page. A cut-short or rate-limited list drops nothing and exits
   non-zero without publishing.
-- **fal prices**: `GET /v1/models/pricing` accepts 50 endpoints per request
-  (~30 requests for ~1,500 active models, ~8 s with `FAL_KEY` at concurrency 2
-  and 250 ms pacing). Because fal prices can change without bumping `updated_at`,
-  every authenticated CI run refreshes all active fal prices; if nothing changed
-  (metadata, schemas, or prices), no new package is uploaded. `generatedAt` and
-  `popularityRank` alone do not trigger a publish: ranks move every hour and
-  every publish is a full download for every CLI.
+- **fal prices**: they can change without `updated_at`, so they need a rhythm of
+  their own. `GET /v1/models/pricing` takes 50 endpoints a request but only about
+  ten requests a minute per key (measured 2026-12-30), and live quotes share that
+  limit. Each hourly run therefore reads the prices of new and changed models and
+  of a 24th of the others: every price is read once a day. An older price is
+  harmless, a paid request is always quoted live.
+- **No change, no publish**: `generatedAt` and `popularityRank` alone do not count.
+  Ranks move every hour, and every publish is a full download for every CLI.
 
 ## Publishing by hand
 

@@ -44,6 +44,8 @@ type CollectFalIncrementalOptions = {
 	paceMs?: number
 	/** Max retry wait in ms on 429/5xx. */
 	maxWaitMs?: number
+	/** Picks this hour's share of the prices. */
+	now?: () => Date
 	onProgress?: (event: {
 		phase: 'list' | 'openapi' | 'pricing'
 		done: number
@@ -245,8 +247,8 @@ async function runPaced<T>(
  * - Paginates the active list with pacing (keeping entries learned on cut-short).
  * - Fetches OpenAPI schemas ONLY for new models, models without `inputSchema`,
  *   or models whose `updatedAt` moved.
- * - Fetches all active prices in batches of 50 when `apiKey` is provided (~30
- *   calls total, ~8 s) since fal prices can move without bumping `updated_at`.
+ * - With an `apiKey`, reads the prices of what it just fetched and of a 24th of
+ *   the rest: prices move without `updated_at`, so each is read once a day.
  * - Never erases a known price or schema on failed reads, and never drops any
  *   existing model unless the list reached its last page.
  */
@@ -344,42 +346,54 @@ export async function collectFalCatalogIncremental(
 		)
 	}
 
-	// Phase 3: refresh all active prices in batches of 50 when FAL_KEY is set.
+	// Phase 3: prices, for what was just read and for this hour's share of the
+	// rest. fal answers about ten pricing requests a minute per key, and the same
+	// limit serves live quotes, so no run asks for all of them.
 	const prices = new Map<string, ExternalPrice>()
-	if (apiKey && list.entries.length > 0) {
-		const pricingChunks = chunksOf(
-			list.entries.map((entry) => entry.endpointId),
-			PRICING_CHUNK_SIZE,
+	if (apiKey) {
+		const hour = (options.now?.() ?? new Date()).getUTCHours()
+		const known = list.entries.filter((entry) =>
+			prevById.has(`fal:${entry.endpointId}`),
 		)
+		const due = new Set([
+			...openapiDocs.keys(),
+			...chunksOf(
+				known.map((entry) => entry.endpointId).sort(),
+				PRICING_CHUNK_SIZE,
+			)
+				.filter((_, index) => index % 24 === hour)
+				.flat(),
+		])
+		const fail = (endpoint: string, error: unknown) =>
+			failures.push({
+				endpoint,
+				stage: 'pricing',
+				reason: sanitizeError(error, apiKey),
+			})
 		let pricingDone = 0
 		await runPaced(
-			pricingChunks,
-			{ concurrency: Math.min(concurrency, 2), paceMs, signal: options.signal },
+			chunksOf([...due], PRICING_CHUNK_SIZE),
+			{ concurrency: 1, paceMs, signal: options.signal },
 			async (chunk) => {
 				try {
 					const batch = await fetchPricingBatch(chunk, apiKey, reqOpts)
-					for (const [endpoint, price] of batch) {
+					for (const [endpoint, price] of batch ?? [])
 						prices.set(endpoint, price)
+					// Only a refused batch is taken apart. One that ran into the limit
+					// would become fifty more requests.
+					for (const endpoint of batch ? [] : chunk) {
+						const single = await fetchPricing(endpoint, apiKey, reqOpts)
+						if (single) prices.set(endpoint, single)
 					}
-				} catch {
-					for (const endpoint of chunk) {
-						try {
-							const single = await fetchPricing(endpoint, apiKey, reqOpts)
-							if (single) prices.set(endpoint, single)
-						} catch (error) {
-							failures.push({
-								endpoint,
-								stage: 'pricing',
-								reason: sanitizeError(error, apiKey),
-							})
-						}
-					}
+				} catch (error) {
+					for (const endpoint of chunk)
+						if (!prices.has(endpoint)) fail(endpoint, error)
 				}
 				pricingDone += chunk.length
 				options.onProgress?.({
 					phase: 'pricing',
 					done: pricingDone,
-					total: list.entries.length,
+					total: due.size,
 				})
 			},
 		)

@@ -320,11 +320,12 @@ export async function fetchOpenApiBatch(
 	return out
 }
 
+/** Null when fal refuses the batch, which one bad id is enough for. */
 export async function fetchPricingBatch(
 	endpoints: readonly string[],
 	key: string,
 	options: RequestOptions = {},
-): Promise<Map<string, ExternalPrice>> {
+): Promise<Map<string, ExternalPrice> | null> {
 	const batch = endpoints.slice(0, PRICING_BATCH_MAX)
 	const out = new Map<string, ExternalPrice>()
 	if (batch.length === 0) return out
@@ -338,6 +339,10 @@ export async function fetchPricingBatch(
 		maxWaitMs: 16_000,
 		retryTransient: true,
 	})
+	if ([400, 404, 422].includes(response.status)) {
+		await response.text().catch(() => '')
+		return null
+	}
 	if (!response.ok) {
 		const text = await response.text().catch(() => '')
 		throw new Error(

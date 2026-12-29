@@ -443,6 +443,63 @@ describe('incremental builder, races, cut-short lists, and pruning', () => {
 		expect(read.models[0]!.updatedAt).toBe('2026-12-30T00:00:00Z')
 	})
 
+	test('every known price is read once a day, and a rate limit is not answered with more requests', async () => {
+		const ids = Array.from(
+			{ length: 1300 },
+			(_, i) => `acme/m${String(i).padStart(4, '0')}`,
+		)
+		const one = makeFalModel('acme/m', '2026-12-01T00:00:00Z', 0.05)
+		const previous = ids.map((id) => ({ ...one, id: `fal:${id}` }))
+		let limited = false
+		let asked: string[][] = []
+		const vendor: FetchLike = async (input) => {
+			const url = new URL(input instanceof Request ? input.url : input)
+			if (!url.pathname.endsWith('/pricing'))
+				return Response.json({
+					models: ids.map((id) => ({
+						endpoint_id: id,
+						metadata: { updated_at: '2026-12-01T00:00:00Z', status: 'active' },
+					})),
+					has_more: false,
+				})
+			const batch = url.searchParams.getAll('endpoint_id')
+			asked.push(batch)
+			return limited
+				? new Response('slow down', { status: 429 })
+				: Response.json({
+						prices: batch.map((id) => ({
+							endpoint_id: id,
+							unit_price: 0.07,
+							unit: 'image',
+							currency: 'USD',
+						})),
+					})
+		}
+		const run = (hour: number) =>
+			collectFalCatalogIncremental({
+				previous,
+				apiKey: 'fake-key',
+				fetch: vendor,
+				paceMs: 0,
+				maxWaitMs: 0,
+				now: () => new Date(Date.UTC(2026, 11, 30, hour)),
+			})
+
+		for (let hour = 0; hour < 24; hour += 1) {
+			const before = asked.length
+			await run(hour)
+			expect(asked.length - before).toBeLessThanOrEqual(2)
+		}
+		expect(asked.flat().sort()).toEqual(ids)
+
+		limited = true
+		asked = []
+		const refused = await run(5)
+		expect(asked).toHaveLength(1)
+		expect(refused.failures).toHaveLength(50)
+		expect(refused.models.every((model) => model.unitPrice === 0.05)).toBe(true)
+	})
+
 	test('cut-short list drops nothing and publishCatalog refuses to publish partial list', async () => {
 		const prev1 = makeFalModel('acme/one', '2026-12-01T00:00:00Z', 0.01)
 		const prev2 = makeFalModel('acme/two', '2026-12-01T00:00:00Z', 0.02)

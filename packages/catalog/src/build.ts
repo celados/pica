@@ -501,6 +501,7 @@ export async function publishCatalog(
 			concurrency: options.concurrency,
 			paceMs: options.paceMs,
 			maxWaitMs: options.maxWaitMs,
+			now,
 			onProgress: (ev) => {
 				if (ev.phase === 'list') {
 					log(`  [fal list] ${ev.done} active models`)
