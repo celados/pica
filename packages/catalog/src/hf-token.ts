@@ -8,6 +8,8 @@ import {
 	randomBytes,
 } from 'node:crypto'
 
+import { EXACT_READ_HEADERS, strongEtag } from './store.ts'
+
 // Encrypted OAuth token storage and lifecycle for CI's dedicated Higgsfield
 // catalog account. Tokens live in a private R2 bucket (never `celados-static`)
 // encrypted with AES-256-GCM. Refresh strictly follows:
@@ -307,6 +309,7 @@ export class R2TokenStore implements TokenStore {
 		})
 		const response = await this.#fetch(url, {
 			method: 'GET',
+			headers: EXACT_READ_HEADERS,
 			signal: combineSignal(signal, REQUEST_TIMEOUT_MS),
 			redirect: 'error',
 		})
@@ -323,10 +326,7 @@ export class R2TokenStore implements TokenStore {
 				),
 			)
 		}
-		const etag = response.headers.get('etag')?.trim() ?? ''
-		if (!etag) {
-			throw new Error(`Token R2 GET ${this.#key}: missing ETag header`)
-		}
+		const etag = strongEtag(response, `Token R2 GET ${this.#key}`)
 		return {
 			bytes: new Uint8Array(await response.arrayBuffer()),
 			etag,
