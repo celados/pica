@@ -84,6 +84,7 @@ type RunOptions = {
 		inputSchema?: Record<string, unknown>
 		outputSchema?: Record<string, unknown>
 		category?: string | null
+		listPrice?: ProviderRequest['listPrice']
 	} | null
 }
 
@@ -689,6 +690,7 @@ export class Run {
 			...(meta?.inputSchema ? { inputSchema: meta.inputSchema } : {}),
 			...(meta?.outputSchema ? { outputSchema: meta.outputSchema } : {}),
 			...(meta?.category !== undefined ? { category: meta.category } : {}),
+			...(meta?.listPrice ? { listPrice: meta.listPrice } : {}),
 		}
 	}
 

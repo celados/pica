@@ -87,6 +87,11 @@ function extractRequestBodyExamples(doc: Record<string, unknown>): unknown[] {
 	return examples
 }
 
+const retirementOf = (entry: FalCatalogEntry) => ({
+	retiresAt: entry.retiresAt,
+	replacement: entry.replacement && `fal:${entry.replacement}`,
+})
+
 /**
  * Converts one listed fal model + its OpenAPI document + optional unit price
  * into a provider-neutral `CatalogModel` including `inputSchema`/`outputSchema`.
@@ -154,6 +159,7 @@ export function falModelToCatalog(args: {
 		popularityRank: entry.popularityRank,
 		releasedAt: entry.releasedAt,
 		updatedAt: entry.updatedAt,
+		...retirementOf(entry),
 		tags: entry.tags,
 		family: entry.family,
 		kind: entry.kind,
@@ -199,6 +205,7 @@ function mergeListMetadata(
 		popularityRank: entry.popularityRank,
 		releasedAt: entry.releasedAt ?? prev.releasedAt,
 		updatedAt: entry.updatedAt ?? prev.updatedAt,
+		...retirementOf(entry),
 		tags: entry.tags,
 		family: entry.family,
 		kind: entry.kind,
@@ -271,6 +278,7 @@ export async function collectFalCatalogIncremental(
 	const list = await listActiveModelsPartial(apiKey, {
 		...reqOpts,
 		paceMs,
+		...(options.now ? { now: options.now } : {}),
 		...(options.maxWaitMs !== undefined
 			? { maxWaitMs: options.maxWaitMs }
 			: {}),

@@ -195,6 +195,38 @@ describe('prepare', () => {
 		)
 		expect(unpriceable.price).toBeNull()
 	})
+
+	test('a rate-limited price read falls back to the catalog price at once, as an estimate', async () => {
+		let status = 429
+		let calls = 0
+		const make = () =>
+			createFalProvider({
+				account: 'main',
+				apiKey: SECRET_KEY,
+				fetch: async () => {
+					calls += 1
+					return new Response('', { status, headers: { 'retry-after': '30' } })
+				},
+			})
+		const request = {
+			model: 'fal-ai/flux/dev',
+			take: 0,
+			input: { prompt: 'a tree', num_images: 2 },
+			files: {},
+			listPrice: { unitPrice: 0.025, unit: 'images' },
+		}
+		const limited = await make().prepare(request, AbortSignal.timeout(2000))
+		expect(calls).toBe(1)
+		expect(limited.price?.quote).toMatchObject({
+			nanoUsd: 50_000_000,
+			bound: 'estimate',
+		})
+
+		status = 401
+		await expect(
+			make().prepare(request, AbortSignal.timeout(2000)),
+		).rejects.toThrow('401')
+	})
 })
 
 describe('submit', () => {

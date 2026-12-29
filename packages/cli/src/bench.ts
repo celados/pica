@@ -149,6 +149,13 @@ export function openLedger(): Ledger {
 
 export const openFiles = () => new LocalFiles(join(dataDir(), 'files'))
 
+export const listPriceOf = (
+	record: CatalogModelRecord,
+): { unitPrice: number; unit: string } | null =>
+	record.unitPrice !== null && record.unit !== null
+		? { unitPrice: record.unitPrice, unit: record.unit }
+		: null
+
 export async function openBench(cwd: string): Promise<Bench> {
 	const { config, root } = await loadConfig(cwd)
 	const ledger = openLedger()
@@ -157,23 +164,20 @@ export async function openBench(cwd: string): Promise<Bench> {
 	const providers = providersOf(config)
 	const schemaCache = new Map<string, CatalogModelRecord>()
 	const catalogSchema = (id: string) => {
-		const hit = schemaCache.get(id)
-		if (hit) {
-			return {
-				inputSchema: hit.model.inputSchema,
-				outputSchema: hit.model.outputSchema,
-				category: hit.category,
-			}
+		let record = schemaCache.get(id) ?? null
+		if (!record) {
+			const dbPath = catalogDbPath(cacheDir())
+			if (!existsSync(dbPath)) return null
+			record = lookupCatalogModel(dbPath, id)
+			if (!record) return null
+			schemaCache.set(id, record)
 		}
-		const dbPath = catalogDbPath(cacheDir())
-		if (!existsSync(dbPath)) return null
-		const rec = lookupCatalogModel(dbPath, id)
-		if (!rec) return null
-		schemaCache.set(id, rec)
+		const listPrice = listPriceOf(record)
 		return {
-			inputSchema: rec.model.inputSchema,
-			outputSchema: rec.model.outputSchema,
-			category: rec.category,
+			inputSchema: record.model.inputSchema,
+			outputSchema: record.model.outputSchema,
+			category: record.category,
+			...(listPrice ? { listPrice } : {}),
 		}
 	}
 	return {

@@ -210,8 +210,8 @@ export function buildCatalogDbFile(
 			`INSERT INTO models (
 				id, provider, name, description, task, category,
 				takes, makes, unit_price, unit, default_credits, quotable, popularity_rank,
-				released_at, updated_at, tags, family, kind, license
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				released_at, updated_at, retires_at, replacement, tags, family, kind, license
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		)
 		const insertSchema = db.query(
 			'INSERT INTO model_schemas (model, input_schema, output_schema) VALUES (?, ?, ?)',
@@ -254,6 +254,8 @@ export function buildCatalogDbFile(
 					model.popularityRank,
 					model.releasedAt,
 					model.updatedAt,
+					model.retiresAt ?? null,
+					model.replacement ?? null,
 					tagsText,
 					model.family,
 					model.kind,

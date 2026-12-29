@@ -50,7 +50,12 @@ function settle(call: Call<Turn>, outcome: Outcome) {
 			return { $job: view.id, ...view }
 		}
 		case 'failed':
-			throw jobFailedError(outcome.jobId, outcome.attemptId, outcome.message)
+			throw jobFailedError({
+				model: bench.ledger.request(outcome.jobId)?.model ?? null,
+				jobId: outcome.jobId,
+				attemptId: outcome.attemptId,
+				message: outcome.message,
+			})
 		case 'stopped': {
 			const { stop } = outcome
 			run.seal(stop)

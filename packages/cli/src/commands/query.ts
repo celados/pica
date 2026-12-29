@@ -35,6 +35,8 @@ WHERE takes LIKE '%image%' AND makes LIKE '%video%' AND quotable = 1
 ORDER BY provider, unit_price, default_credits
 LIMIT 20
 SQL`,
+			`# Models that edit an image by instruction (task image-to-image alone also holds filters and upscalers)
+pica query "SELECT id, name, unit_price, unit FROM models WHERE takes LIKE '%image%' AND takes LIKE '%text%' AND makes LIKE '%image%' AND quotable = 1 ORDER BY popularity_rank LIMIT 10"`,
 			`# Image models that take a mask (fal file field or hf medias role)
 pica query --sql - <<'SQL'
 SELECT m.id, m.name, f.path, f.enum_values

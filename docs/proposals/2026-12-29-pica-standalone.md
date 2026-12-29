@@ -398,8 +398,11 @@ type Job<Response> = {
    - 验收：oracle 测试在任意交错的崩溃、丢应答、并发、作废和重跑下，下面的不变量全部成立。
 2. **一次真实生成（已完成）**：`fal:` 模型、`repl`、`pull`、`job.*`、顺带收尾、预算、只含账本的 `query`。
    - 验收：图生视频两步脚本，中途杀掉进程再跑，fal 侧只有两个请求；两个进程同时跑同一脚本，同样只有两个请求。
-3. **找得到，换得了**：目录快照与完整 `query`、`plan`、`config.*`、R2。
+3. **找得到，换得了（已完成）**：目录快照与完整 `query`、`plan`、`config.*`、R2。
    - 验收：两个模型家族的 agent 零知识完成同一任务书；R2 与 fs 跑同一套存储契约测试。
+   - 验收结果（2026-12-30）：GPT 与 Gemini 系各一个 agent 只凭 CLI 自带说明做完，分别花 $0.009 和 $0.043；重跑不再付费，文件不变。
+   - fal 的查价接口每个 key 约每分钟十次。实时价读不到时立刻用目录里的单价，报价标为 `estimate`；key 被拒仍然报错。
+   - fal 会把已停用的模型继续列为可用（如 `fal-ai/sana`），靠 `packages/catalog` 里一张带日期的排除表剔除；已公布下线日期的看 `retires_at` 和 `replacement`，过期即从目录消失。
 4. **Higgsfield（已完成）**：写作 `hf:<model>`，`higgsfield({ account, usdPerCredit })`，两个账号都用上（§6 的换账号规则）。
    - **经 `mcpx` 调用**，它已经持有两个账号的授权，每次调用都指定账号；Pica 不自己做 OAuth。调用层可替换，以后能换成直连。
    - `generate_{image,video,audio,3d}` 只是提交通道，真正的模型在 `params.model`；按模型的输出类型选工具，签名取自 `models_explore`。`*_batch` 不用：每个任务要有自己的身份和花费。

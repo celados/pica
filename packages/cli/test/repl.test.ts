@@ -150,6 +150,16 @@ job.id`
 		}
 		expect(fal.sent.map((each) => each.input.prompt)).toEqual(['fine'])
 	})
+
+	test('a model its vendor turned off is named, and a retry is not advised', async () => {
+		const run = await script(
+			`await generate('fal:acme/draw', { prompt: 'too late' })`,
+		)
+		expect(run.code).toBe(1)
+		expect(run.text).toContain('fal:acme/draw: ')
+		expect(run.text).toContain('turned this model off')
+		expect(run.text).not.toContain('job.retry')
+	})
 })
 
 describe('mistakes that would cost money', () => {
