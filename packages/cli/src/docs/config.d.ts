@@ -27,7 +27,12 @@ export declare function fal(account: {
 type Provider = { kind: 'fal'; account: string; apiKey: string }
 
 export declare function definePica(config: {
-	/** At most one account per kind: the model id's prefix picks it. */
+	/**
+	 * The model id's prefix picks the vendor. Several accounts of one vendor are
+	 * asked in this order: the next one gets a request only when the one before
+	 * certainly did not take it (no balance, a refused key, busy). What any of
+	 * them made is reused by all.
+	 */
 	providers: Provider[]
 	/** Where `job.pull()` writes, from this file's folder. Default `./pica-files`. */
 	outDir?: string

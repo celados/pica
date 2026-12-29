@@ -19,7 +19,7 @@ describe('config', () => {
 		expect(said).not.toContain('real-key-by-mistake')
 	})
 
-	test('has a budget unless told otherwise, and one account per provider', () => {
+	test('has a budget unless told otherwise, and tells accounts apart by name', () => {
 		const account = fal({ apiKey: 'env:FAL_KEY' })
 		expect(definePica({ providers: [account] }).budget).toMatchObject({
 			perRunUsd: 5,
@@ -27,7 +27,11 @@ describe('config', () => {
 		})
 		expect(
 			thrown(() => parseConfig({ providers: [account, account] })),
-		).toContain('one account per provider')
+		).toContain('different names')
+		const second = fal({ account: 'second', apiKey: 'env:FAL_KEY_2' })
+		expect(definePica({ providers: [account, second] }).providers).toHaveLength(
+			2,
+		)
 	})
 })
 

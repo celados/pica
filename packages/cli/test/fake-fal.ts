@@ -66,6 +66,8 @@ export class FakeFal {
 	working = false
 	/** While set, a request arrives but its answer does not. */
 	mute = false
+	/** Keys of accounts without money. */
+	readonly broke = new Set<string>()
 	readonly #server = Bun.serve({
 		port: 0,
 		idleTimeout: 0,
@@ -143,6 +145,9 @@ export class FakeFal {
 	async #queue(request: Request, path: string): Promise<Response> {
 		if (request.method === 'POST') {
 			const input = (await request.json()) as Record<string, unknown>
+			const key = request.headers.get('authorization')?.slice('Key '.length)
+			if (key !== undefined && this.broke.has(key))
+				return Response.json({ detail: 'Exhausted balance' }, { status: 403 })
 			if (input.prompt === 'refuse me')
 				return Response.json({ detail: 'not this prompt' }, { status: 422 })
 			const id = `req_${this.sent.length + 1}`

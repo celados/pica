@@ -27,8 +27,10 @@ const Config = v.strictObject({
 		v.array(ProviderConfig),
 		v.minLength(1),
 		v.check(
-			(all) => new Set(all.map((each) => each.kind)).size === all.length,
-			'one account per provider: the model prefix decides which is used',
+			(all) =>
+				new Set(all.map((each) => `${each.kind}:${each.account}`)).size ===
+				all.length,
+			'two accounts of one provider need different names (account)',
 		),
 	),
 	outDir: v.optional(v.pipe(v.string(), v.nonEmpty()), './pica-files'),

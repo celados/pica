@@ -53,6 +53,7 @@ const IDS = await Promise.all(
 
 type Sent = {
 	id: string
+	account: string
 	attemptId: string
 	body: string
 	fails: boolean
@@ -129,8 +130,11 @@ class World {
 		this.#parked = this.#parked.filter((each) => each.proc !== proc)
 	}
 
-	#arrive(proc: Proc, attemptId: string, body: string): Sent {
+	#arrive(proc: Proc, account: string, attemptId: string, body: string): Sent {
 		const attempt = this.ledger.attempt(attemptId)
+		if (attempt?.provider !== `fake:${account}`)
+			this.wrong.push('a request was sent with an account not recorded')
+		if (account === 'second') this.saw('sent with the second account')
 		if (!attempt || attempt.state === 'claimed')
 			this.wrong.push('a request was sent before it was recorded')
 		if (attempt?.dismissed)
@@ -138,6 +142,7 @@ class World {
 		if (proc.closed) this.wrong.push('a run that ended sent a request')
 		const sent = {
 			id: `req_${this.sent.length}`,
+			account,
 			attemptId,
 			body,
 			fails: this.rnd(5) === 0,
@@ -159,9 +164,9 @@ class World {
 		}
 	}
 
-	provider(proc: Proc): Provider {
+	provider(proc: Proc, account: string): Provider {
 		return {
-			id: 'fake:main',
+			id: `fake:${account}`,
 			prefix: 'fake',
 			describe: () => Promise.resolve(null),
 			prepare: async (request) => {
@@ -201,7 +206,7 @@ class World {
 					this.saw('lost on the way')
 					return { kind: 'unknown', reason: 'reset' }
 				}
-				const sent = this.#arrive(proc, turn.attemptId, body)
+				const sent = this.#arrive(proc, account, turn.attemptId, body)
 				const lost = this.fault(4)
 				await this.park(proc, slow)
 				if (this.ledger.attempt(turn.attemptId)?.state !== 'sending')
@@ -220,6 +225,8 @@ class World {
 				await this.park(proc, this.rnd(500))
 				if (this.fault(6)) return { kind: 'no_answer', reason: 'HTTP 502' }
 				const sent = this.sent.find((each) => each.id === ticket.id)
+				if (sent && sent.account !== account)
+					this.wrong.push('a request was read back with another account')
 				if (!sent || this.now < sent.readyAt) return { kind: 'waiting' }
 				if (sent.fails) return { kind: 'failed', message: 'refused' }
 				return { kind: 'done', ...this.#deliver(sent, false) }
@@ -233,6 +240,7 @@ class World {
 					return this.sent
 						.filter(
 							(each) =>
+								each.account === account &&
 								each.body === body &&
 								this.now >= each.listedAt &&
 								!(each.fails && this.now >= each.readyAt),
@@ -276,7 +284,7 @@ class World {
 		proc.run = new Run({
 			ledger: this.ledger,
 			files: this.#files(),
-			providers: [this.provider(proc)],
+			providers: ['main', 'second'].map((name) => this.provider(proc, name)),
 			machine: {
 				now: () => this.now,
 				sleep: (wait) => this.park(proc, wait),
@@ -487,6 +495,7 @@ describe('a job is paid for once', () => {
 			'upload failed',
 			'busy',
 			'account',
+			'sent with the second account',
 			'rejected',
 			'lost on the way',
 			'answer lost',
