@@ -35,6 +35,8 @@ jobs:
 
       - name: Build and publish fal catalog
         id: publish
+        # A step that runs out of time fails; a job that does is cancelled.
+        timeout-minutes: 15
         env:
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
@@ -49,78 +51,13 @@ jobs:
             bun run packages/catalog/src/main.ts --only fal
           fi
 
-      # Alert on the 3rd consecutive failure and every 24 hourly runs while the
-      # outage lasts; resolve on the first succeeding run after an alert.
+      # From the third failed run in a row, then daily; resolved by the next good
+      # run. A step that never started counts as failed.
       - name: Notify crier
         if: always() && (github.event_name != 'workflow_dispatch' || inputs.dry_run != true)
-        shell: bash
         env:
           CRIER_HOOKS_TOKEN: ${{ secrets.CRIER_HOOKS_TOKEN }}
           CRIER_HOOKS_URL: ${{ secrets.CRIER_HOOKS_URL }}
           GH_TOKEN: ${{ github.token }}
           PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          if [ -z "$CRIER_HOOKS_TOKEN" ] || [ -z "$CRIER_HOOKS_URL" ]; then
-            echo "CRIER_HOOKS_TOKEN or CRIER_HOOKS_URL is not set; skipping crier notification."
-            exit 0
-          fi
-
-          # Count consecutive failures in completed runs immediately before this run.
-          prior_failures=$(
-            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/catalog.yml/runs?per_page=100&status=completed" \
-              --jq --arg cur "$GITHUB_RUN_ID" '
-                [.workflow_runs[]
-                  | select((.id | tostring) != $cur)
-                  | select(.conclusion == "failure" or .conclusion == "success")]
-                | reduce .[] as $r ({ stop: false, n: 0 };
-                    if .stop then .
-                    elif $r.conclusion == "failure" then .n += 1
-                    else .stop = true end)
-                | .n
-              ' 2>/dev/null || echo 0
-          )
-
-          payload_file="${RUNNER_TEMP}/crier-catalog.json"
-
-          if [ "$PUBLISH_OUTCOME" = "failure" ]; then
-            streak=$((prior_failures + 1))
-            if [ "$streak" -eq 3 ] || { [ "$streak" -gt 3 ] && [ $(( (streak - 3) % 24 )) -eq 0 ]; }; then
-              jq -n \
-                --arg run "$RUN_URL" \
-                --arg run_id "$GITHUB_RUN_ID" \
-                --arg id "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
-                --argjson streak "$streak" '{
-                  kind: "pica.catalog_stale",
-                  title: "Pica model catalog failed \($streak) runs in a row",
-                  id: $id,
-                  key: "pica-catalog",
-                  facts: { run_id: $run_id },
-                  next: "gh run view \($run_id) --log-failed",
-                  links: [{ label: "Run", url: $run }]
-                }' > "$payload_file"
-              printf 'Authorization: Bearer %s\n' "$CRIER_HOOKS_TOKEN" | \
-                curl -sS --fail-with-body --max-time 20 \
-                  -H @- -H 'Content-Type: application/json' \
-                  --data @"$payload_file" "$CRIER_HOOKS_URL" || echo '::warning::crier alert not delivered'
-            else
-              echo "Catalog failed (streak=${streak}); alert threshold not due on this run."
-            fi
-          elif [ "$PUBLISH_OUTCOME" = "success" ] && [ "$prior_failures" -ge 3 ]; then
-            jq -n \
-              --arg run "$RUN_URL" \
-              --arg run_id "$GITHUB_RUN_ID" \
-              --arg id "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-resolved" '{
-                kind: "pica.catalog_stale",
-                title: "Pica model catalog refresh recovered",
-                id: $id,
-                key: "pica-catalog",
-                facts: { run_id: $run_id },
-                resolved: true,
-                links: [{ label: "Run", url: $run }]
-              }' > "$payload_file"
-            printf 'Authorization: Bearer %s\n' "$CRIER_HOOKS_TOKEN" | \
-              curl -sS --fail-with-body --max-time 20 \
-                -H @- -H 'Content-Type: application/json' \
-                --data @"$payload_file" "$CRIER_HOOKS_URL" || echo '::warning::crier recovery not delivered'
-          fi
+        run: bun packages/catalog/src/alert.ts

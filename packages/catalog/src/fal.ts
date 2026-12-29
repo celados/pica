@@ -388,6 +388,7 @@ export async function collectFalCatalogIncremental(
 	// Assemble resulting fal models:
 	// - Never erase a known price or schema on failed reads.
 	// - Drop unseen models ONLY when `list.complete` is true.
+	const unread = new Set(needsSchema.map((entry) => entry.endpointId))
 	const models: CatalogModel[] = []
 	const seenIds = new Set<string>()
 	for (const entry of list.entries) {
@@ -421,7 +422,14 @@ export async function collectFalCatalogIncremental(
 
 		// Preserve previous schema & price when unchanged or when schema re-fetch failed.
 		if (prev) {
-			models.push(mergeListMetadata(prev, entry, effectivePrice))
+			const merged = mergeListMetadata(prev, entry, effectivePrice)
+			// The new date is taken only with the new schema: else the next run
+			// would see nothing to read and keep the old schema for good.
+			models.push(
+				unread.has(entry.endpointId)
+					? { ...merged, updatedAt: prev.updatedAt }
+					: merged,
+			)
 		}
 	}
 

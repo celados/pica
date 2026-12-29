@@ -14,6 +14,7 @@ import { join } from 'node:path'
 
 import falFixtures from '../../fal/test/fixtures/openapi-samples.json' with { type: 'json' }
 import hfFixtures from '../../higgsfield/test/fixtures/higgsfield-samples.json' with { type: 'json' }
+import { alertFor, failuresInARow } from '../src/alert.ts'
 import {
 	checkOverwriteSafety,
 	diffCatalogModels,
@@ -390,6 +391,56 @@ describe('incremental builder, races, cut-short lists, and pruning', () => {
 		expect(res.models.find((m) => m.id === 'fal:acme/changed')?.unitPrice).toBe(
 			0.03,
 		)
+	})
+
+	test('a schema that could not be read again keeps its old date, so the next run reads it', async () => {
+		const prev = makeFalModel('acme/changed', '2026-12-01T00:00:00Z', 0.03)
+		let broken = true
+		const vendor: FetchLike = async (input) => {
+			const url = new URL(input instanceof Request ? input.url : input)
+			const asked =
+				url.searchParams.has('expand') || url.pathname.includes('openapi')
+			if (asked)
+				return broken
+					? new Response('no', { status: 500 })
+					: Response.json({
+							models: [
+								{
+									endpoint_id: 'acme/changed',
+									openapi: docs['fal-ai/recraft/vectorize'],
+								},
+							],
+						})
+			return Response.json({
+				models: [
+					{
+						endpoint_id: 'acme/changed',
+						metadata: {
+							display_name: 'acme/changed',
+							category: 'image-to-image',
+							updated_at: '2026-12-30T00:00:00Z',
+							status: 'active',
+						},
+					},
+				],
+				has_more: false,
+			})
+		}
+		const collect = (previous: CatalogSnapshot['models']) =>
+			collectFalCatalogIncremental({
+				previous,
+				fetch: vendor,
+				paceMs: 0,
+				maxWaitMs: 5,
+			})
+
+		const failed = await collect([prev])
+		expect(failed.models[0]!.inputSchema).toEqual(prev.inputSchema)
+		expect(failed.models[0]!.updatedAt).toBe('2026-12-01T00:00:00Z')
+		broken = false
+		const read = await collect(failed.models)
+		expect(read.fetchedSchemas).toBe(1)
+		expect(read.models[0]!.updatedAt).toBe('2026-12-30T00:00:00Z')
 	})
 
 	test('cut-short list drops nothing and publishCatalog refuses to publish partial list', async () => {
@@ -813,6 +864,13 @@ describe('incremental builder, races, cut-short lists, and pruning', () => {
 			{ version: 1, generatedAt: '2026-12-30T00:00:00Z', models: [m1] },
 		)
 		expect(diffSame.hasChanges).toBe(false)
+		const at = (rank: number, unitPrice: number) => ({
+			version: 1 as const,
+			generatedAt: '2026-12-30T00:00:00Z',
+			models: [{ ...m1, popularityRank: rank, unitPrice }],
+		})
+		expect(diffCatalogModels(at(1, 0.01), at(9, 0.01)).hasChanges).toBe(false)
+		expect(diffCatalogModels(at(1, 0.01), at(9, 0.02)).changed).toEqual([m1.id])
 
 		expect(
 			checkOverwriteSafety({
@@ -824,5 +882,38 @@ describe('incremental builder, races, cut-short lists, and pruning', () => {
 				previous: null,
 			}).ok,
 		).toBe(false)
+	})
+})
+
+describe('alerts of the hourly run', () => {
+	test('counts failures up to the last good run and skips cancelled ones', () => {
+		expect(
+			failuresInARow([
+				'failure',
+				'cancelled',
+				'timed_out',
+				'success',
+				'failure',
+			]),
+		).toBe(2)
+		expect(failuresInARow([])).toBe(0)
+	})
+
+	test('speaks at the third failure, then once in 24 runs, and once when it is over', () => {
+		const failing = (failedBefore: number, runNumber: number) =>
+			alertFor({ ok: false, failedBefore, runNumber })
+		expect([0, 1, 2, 3].map((n) => failing(n, 25))).toEqual([
+			null,
+			null,
+			'failing',
+			null,
+		])
+		// GitHub lists 100 runs a page: a count that stands still must not end it.
+		const week = Array.from({ length: 168 }, (_, i) => failing(99, 1000 + i))
+		expect(week.filter(Boolean)).toHaveLength(7)
+		expect(alertFor({ ok: true, failedBefore: 2, runNumber: 1 })).toBeNull()
+		expect(alertFor({ ok: true, failedBefore: 3, runNumber: 1 })).toBe(
+			'recovered',
+		)
 	})
 })

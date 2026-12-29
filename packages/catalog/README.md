@@ -40,8 +40,9 @@ bucket. After publishing, old `.json.zst` files beyond the newest 30 are pruned
   (~30 requests for ~1,500 active models, ~8 s with `FAL_KEY` at concurrency 2
   and 250 ms pacing). Because fal prices can change without bumping `updated_at`,
   every authenticated CI run refreshes all active fal prices; if nothing changed
-  (metadata, schemas, or prices), no new package is uploaded (`generatedAt`
-  alone does not trigger a publish).
+  (metadata, schemas, or prices), no new package is uploaded. `generatedAt` and
+  `popularityRank` alone do not trigger a publish: ranks move every hour and
+  every publish is a full download for every CLI.
 
 ## Publishing by hand
 
@@ -60,8 +61,10 @@ Add `--out <dir>` to write `<sha256>.json.zst` and `latest.json` locally, and
 
 ### Publish to R2
 
-Set `R2_ENDPOINT`, `R2_BUCKET` (`celados-static`), `R2_ACCESS_KEY_ID`,
-`R2_SECRET_ACCESS_KEY`, plus `FAL_KEY` (for `fal`) or `HF_ACCOUNT` (for `hf`):
+It reads `R2_ENDPOINT`, `R2_BUCKET` (`celados-static`), `R2_ACCESS_KEY_ID`,
+`R2_SECRET_ACCESS_KEY`, plus `FAL_KEY` (for `fal`) or `HF_ACCOUNT` (for `hf`).
+Never type a key on the command line: keep a mapping file of vault references
+(`cloudflare / celados / static-r2`) and put `latch run <file> --` in front:
 
 ```sh
 # Refresh fal on R2 (preserves hf rows)
@@ -79,7 +82,7 @@ Pass `--force` only if a >20% vendor model/price drop is genuinely expected.
 ## pica.catalog_stale
 
 Triggered by `.github/workflows/catalog.yml` when the hourly fal catalog refresh
-fails 3 consecutive times (and re-emitted every 24 h while the outage lasts;
+fails 3 consecutive times (and re-emitted every 24 runs while the outage lasts;
 resolved automatically on the first succeeding run).
 
 ### Triage

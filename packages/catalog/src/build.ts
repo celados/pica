@@ -235,6 +235,14 @@ function mergeCatalogSnapshots(args: {
 }
 
 /**
+ * A rank alone is no change: fal's order moves every hour, and each publish
+ * makes every CLI download the package again. New ranks ride along with the
+ * next real change.
+ */
+const contentOf = (model: CatalogModel): string =>
+	canonical({ ...model, popularityRank: null })
+
+/**
  * Diffs two snapshots by model content only (`generatedAt` is ignored so a run
  * with no actual catalog changes publishes nothing).
  */
@@ -244,11 +252,11 @@ export function diffCatalogModels(
 ): CatalogDiff {
 	const prevMap = new Map<string, string>()
 	for (const model of previous?.models ?? []) {
-		prevMap.set(model.id, canonical(model))
+		prevMap.set(model.id, contentOf(model))
 	}
 	const nextMap = new Map<string, string>()
 	for (const model of next.models) {
-		nextMap.set(model.id, canonical(model))
+		nextMap.set(model.id, contentOf(model))
 	}
 
 	const added: string[] = []

@@ -262,7 +262,7 @@ describe('commands', () => {
 		rmSync(join(dir, 'home', 'files'), { recursive: true })
 		expect((await pica('job.retry', attempt)).text).toContain('it is done')
 		expect(fal.sent).toHaveLength(1)
-	})
+	}, 20_000) // Ten processes one after another: slow on a busy machine.
 
 	test('a second account takes over when the first has no money', async () => {
 		fal.broke.add(KEY)
