@@ -8,7 +8,7 @@
 - **`packages/core` and `packages/fal` run in Bun, Workers and Convex**: Web APIs
   only, no `bun:*` or `node:*`, no credits, organizations or accounts.
 - **A published default of a curated model never changes**: it would silently change
-  what past task identities mean.
+  what past task identities mean. New behavior is a new model id.
 - **Tests never call a paid endpoint.** A live check is run by hand, with a budget.
 - Secrets are references (`env:`, `file:`, `latch://`), never values, in config,
   output or logs.
