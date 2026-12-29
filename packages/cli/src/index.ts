@@ -3,14 +3,15 @@ import { createRepl } from '@celados/argc-repl'
 
 import packageJson from '../package.json' with { type: 'json' }
 
-// The whole CLI in one declaration; commands load lazily. `plan`, `config.*`
-// and the model catalog land with docs/proposals/2026-12-29-pica-standalone.md.
+// The whole CLI in one declaration; commands load lazily. `config.*` and the
+// model catalog land with docs/proposals/2026-12-29-pica-standalone.md.
 export default defineArgc({
 	name: 'pica',
 	version: packageJson.version,
 	description: 'Generate images, video and audio from code an agent writes',
 	summary: `1. See a model's parameters: \`pica peek fal:<endpoint>\`.
-2. Write a script and run it: \`pica repl <file.js>\`.
+2. Preview reuse, new jobs and cost without paying: \`pica plan <file.js>\`.
+3. Run it: \`pica repl <file.js>\`.
 
 \`\`\`js
 const hero = await generate('fal:fal-ai/flux/schnell', { prompt: 'a red bicycle' })
@@ -24,6 +25,7 @@ Read \`guide.md\` before your first script, \`pica.d.ts\` for \`generate\` / \`f
 	docs: ['./docs/*.md', './docs/*.d.ts'],
 	commands: {
 		peek: () => import('./commands/peek.ts'),
+		plan: () => import('./commands/plan.ts'),
 		repl: createRepl({
 			guestDescription:
 				'Run a script with generate(model, params), file(from) and job(id). From a file: `pica repl <file.js>`.',
