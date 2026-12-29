@@ -22,7 +22,7 @@ import { open, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 /** What the executor needs of the bytes on this machine. */
-export type FileStore = Pick<Storage, 'has' | 'get'> & {
+export type FileStore = Pick<Storage, 'has' | 'get' | 'put'> & {
 	/** Stores bytes whose hash is not known yet, and says what they are. */
 	ingest(
 		body: ReadableStream<Uint8Array>,
@@ -98,7 +98,11 @@ export class LocalFiles implements FileStore, Storage {
 		meta: { contentType: string; size: number },
 		signal: AbortSignal,
 	) {
-		if (this.pathOf(sha256) !== null) return
+		signal.throwIfAborted()
+		if (this.pathOf(sha256) !== null) {
+			await body.cancel().catch(() => {})
+			return
+		}
 		await this.#write(body, signal, async (temp, written) => {
 			if (written.sha256 !== sha256 || written.size !== meta.size)
 				throw new Error(`These bytes are not ${sha256}.`)
@@ -128,24 +132,36 @@ export class LocalFiles implements FileStore, Storage {
 			written: { sha256: string; size: number },
 		) => Promise<T>,
 	): Promise<T> {
+		signal.throwIfAborted()
 		const temp = join(this.#root, 'tmp', randomUUID())
+		const reader = body.getReader()
+		const onAbort = () => {
+			void reader.cancel(signal.reason).catch(() => {})
+		}
+		signal.addEventListener('abort', onAbort, { once: true })
 		try {
 			const hash = createHash('sha256')
 			let size = 0
 			const handle = await open(temp, 'wx')
 			try {
-				for await (const chunk of body) {
+				for (;;) {
 					signal.throwIfAborted()
-					hash.update(chunk)
-					size += chunk.byteLength
-					await handle.writeFile(chunk)
+					const next = await reader.read()
+					if (next.done) break
+					signal.throwIfAborted()
+					hash.update(next.value)
+					size += next.value.byteLength
+					await handle.writeFile(next.value)
 				}
+				signal.throwIfAborted()
 				await handle.sync()
 			} finally {
 				await handle.close()
 			}
 			return await use(temp, { sha256: hash.digest('hex'), size })
 		} finally {
+			signal.removeEventListener('abort', onAbort)
+			reader.releaseLock()
 			await rm(temp, { force: true })
 		}
 	}

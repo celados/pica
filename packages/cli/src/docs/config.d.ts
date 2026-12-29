@@ -1,13 +1,21 @@
 /**
- * @file `pica.config.ts`, found from the current folder upward. Optional: with
- * `FAL_KEY` in the environment the defaults below apply.
+ * @file `pica.config.ts`, found from the current folder upward. Run
+ * `pica config.init` to create one and `pica config.check` to verify it.
+ * Optional: with `FAL_KEY` in the environment the defaults below apply.
  *
  * ```ts
- * import { definePica, fal } from '@celados/pica/config'
+ * import { definePica, fal, r2 } from '@celados/pica/config'
  *
  * export default definePica({
  * 	providers: [fal({ apiKey: 'env:FAL_KEY' })],
  * 	outDir: './public/generated',
+ * 	storage: r2({
+ * 		accountId: '<cloudflare-account-id>',
+ * 		bucket: '<bucket>',
+ * 		accessKeyId: 'env:R2_ACCESS_KEY_ID',
+ * 		secretAccessKey: 'env:R2_SECRET_ACCESS_KEY',
+ * 		prefix: 'pica',
+ * 	}),
  * 	budget: { perRunUsd: 2, perDayUsd: 10 },
  * })
  * ```
@@ -48,7 +56,25 @@ export declare function higgsfield(account: {
 	usdPerCredit: number
 }): Provider
 
+/**
+ * Cloudflare R2 as an optional second copy alongside local files. Written after
+ * a result is safe locally (never fails a paid result if R2 is down; caught up
+ * later), restored before `BYTES_LOST`, and signed for vendors to read without
+ * an upload.
+ */
+export declare function r2(storage: {
+	accountId: string
+	bucket: string
+	/** A reference, never the key: `env:NAME`, `file:<path>` or `latch://…`. */
+	accessKeyId: string
+	/** A reference, never the key: `env:NAME`, `file:<path>` or `latch://…`. */
+	secretAccessKey: string
+	/** Optional key prefix inside the bucket. */
+	prefix?: string
+}): StorageConfig
+
 type Provider = { kind: 'fal' | 'hf'; account: string }
+type StorageConfig = { kind: 'r2'; accountId: string; bucket: string }
 
 export declare function definePica(config: {
 	/**
@@ -60,6 +86,8 @@ export declare function definePica(config: {
 	providers: Provider[]
 	/** Where `job.pull()` writes, from this file's folder. Default `./pica-files`. */
 	outDir?: string
+	/** Optional remote copy (`r2(...)`); the local copy always exists. */
+	storage?: StorageConfig
 	/** Checked against the quote before each request is sent. */
 	budget?: {
 		/** One command. Default 5. */

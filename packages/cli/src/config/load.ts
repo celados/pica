@@ -7,6 +7,7 @@ import {
 	fal,
 	higgsfield,
 	parseConfig,
+	r2,
 	type PicaConfig,
 } from './define.ts'
 
@@ -46,7 +47,7 @@ export async function loadConfig(cwd: string): Promise<LoadedConfig> {
 		setup(builder) {
 			builder.module(MODULE, () => ({
 				loader: 'object',
-				exports: { definePica, fal, higgsfield },
+				exports: { definePica, fal, higgsfield, r2 },
 			}))
 		},
 	})
