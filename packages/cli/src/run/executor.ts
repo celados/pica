@@ -1,0 +1,719 @@
+import type { JobIdentity, JobRequest } from '@celados/pica-core/identity'
+import type {
+	Delivered,
+	FileFacts,
+	InputFile,
+	PreparedRequest,
+	Provider,
+	Submitted,
+} from '@celados/pica-core/provider'
+
+import { filesOf, replaceValues } from '@celados/pica-core/file'
+import { identityOf } from '@celados/pica-core/identity'
+
+import type { FileStore } from '../files/local.ts'
+import type { Attempt, Budget, Draft, Ledger } from '../ledger/ledger.ts'
+
+import { GateClosed } from '../ledger/ledger.ts'
+import { deliveredNanoUsd } from './cost.ts'
+
+/** The world outside, so that a test can stop, reorder and crash it. */
+type Machine = {
+	now(): number
+	sleep(ms: number, signal: AbortSignal): Promise<void>
+	/** This process, and whether another one still runs. */
+	pid: number
+	isAlive(pid: number): boolean
+	/** Null when the server says the file is gone; throws when it cannot tell. */
+	download(
+		url: string,
+		signal: AbortSignal,
+	): Promise<{
+		body: ReadableStream<Uint8Array>
+		contentType?: string
+	} | null>
+}
+
+/** Why a run cannot go on now. A script must not be able to catch one. */
+type Stop = {
+	code:
+		| 'PENDING'
+		| 'UNKNOWN_SUBMIT'
+		| 'ACCOUNT_REFUSED'
+		| 'BUDGET_EXCEEDED'
+		| 'PRICE_UNKNOWN'
+		| 'PROVIDER_MISSING'
+		| 'PROVIDER_UNREACHABLE'
+		| 'BYTES_LOST'
+		| 'NOT_SENT'
+	message: string
+	jobId: string
+	attemptId: string | null
+}
+
+export type Outcome =
+	| {
+			kind: 'done'
+			jobId: string
+			attemptId: string
+			result: unknown
+			costNanoUsd: number | null
+	  }
+	/** Settled: the same request fails the same way until someone retries it. */
+	| { kind: 'failed'; jobId: string; attemptId: string; message: string }
+	| { kind: 'stopped'; stop: Stop }
+
+type RunOptions = {
+	ledger: Ledger
+	files: FileStore
+	providers: Provider[]
+	machine: Machine
+	runId: string
+	budget: Budget
+	/** Models the user agreed to run without knowing their price. */
+	allowUnpriced: ReadonlySet<string>
+	/** When this run stops waiting, in `machine.now()` time. */
+	deadline: number
+}
+
+/** A send that says nothing for this long will not: longer than any submit timeout. */
+const SEND_LEASE_MS = 90_000
+/** How long a claim may take to upload its files before another process takes over. */
+const CLAIM_LEASE_MS = 10 * 60_000
+const POLL_MS = 2_000
+const POLL_MAX_MS = 10_000
+const LOOKUP_MS = 15_000
+const BUSY_MAX_MS = 30_000
+
+const fail = (message: string): never => {
+	throw new Error(message)
+}
+
+const messageOf = (error: unknown) =>
+	error instanceof Error ? error.message : String(error)
+
+/**
+ * Makes jobs exist: returns what is done, follows what is running, and sends
+ * only what no attempt holds. One instance is one run of a command. It moves
+ * an attempt along from whatever state the ledger has it in, so a run that
+ * was killed anywhere is picked up by the next one.
+ */
+export class Run {
+	readonly #o: RunOptions
+	readonly #abort = new AbortController()
+	/** Why nothing new may be sent, while what was paid for goes on. */
+	#sealed: Pick<Stop, 'code' | 'message'> | null = null
+	#closed = false
+	readonly #generating = new Map<string, Promise<Outcome>>()
+	readonly #following = new Map<string, Promise<Outcome>>()
+	readonly #busy = new Map<string, number>()
+
+	constructor(options: RunOptions) {
+		this.#o = options
+	}
+
+	/** The run is over. What was sent still gets its receipt. */
+	close() {
+		this.#closed = true
+		this.#abort.abort()
+	}
+
+	async generate(request: JobRequest): Promise<Outcome> {
+		const job = await identityOf(request)
+		const running = this.#generating.get(job.id)
+		if (running) return await running
+		const work = (async () => {
+			await this.#following.get(job.id)
+			return await this.#advance(job, request)
+		})()
+		this.#generating.set(job.id, work)
+		return await work
+	}
+
+	/** Brings a job that was already sent to its end, and never starts one. */
+	async follow(jobId: string): Promise<Outcome> {
+		const running = this.#generating.get(jobId) ?? this.#following.get(jobId)
+		if (running) return await running
+		const work = this.#advance({ id: jobId }, null)
+		this.#following.set(jobId, work)
+		return await work
+	}
+
+	/** Follows everything this machine paid for and has not stored, whoever asked. */
+	async harvest(): Promise<Outcome[]> {
+		return await Promise.all(
+			this.#o.ledger.inFlight().map((jobId) => this.follow(jobId)),
+		)
+	}
+
+	async #advance(
+		job: Pick<JobIdentity, 'id'> | JobIdentity,
+		request: JobRequest | null,
+	): Promise<Outcome> {
+		const start = async (replaces: Attempt | null) =>
+			request && 'identity' in job
+				? await this.#start(job, request, replaces)
+				: this.#stop('NOT_SENT', job.id, replaces, 'Nothing was sent for it.')
+		for (;;) {
+			const attempt = this.#o.ledger.current(job.id)
+			const outcome = attempt
+				? await this.#step(attempt, start)
+				: await start(null)
+			if (outcome) return outcome
+		}
+	}
+
+	/** One move from the state the ledger has; null means look again. */
+	async #step(
+		attempt: Attempt,
+		start: (replaces: Attempt) => Promise<Outcome | null>,
+	): Promise<Outcome | null> {
+		const { ledger } = this.#o
+		switch (attempt.state) {
+			case 'claimed':
+				return this.#gone(attempt, attempt.claimedAt, CLAIM_LEASE_MS)
+					? await start(attempt)
+					: await this.#wait(attempt, POLL_MS)
+			case 'sending':
+				if (!this.#gone(attempt, attempt.sentAt, SEND_LEASE_MS))
+					return await this.#wait(attempt, POLL_MS)
+				ledger.unknown(attempt.id)
+				return null
+			case 'unknown':
+				return await this.#recover(attempt)
+			case 'accepted':
+				return await this.#poll(attempt)
+			case 'delivering':
+				return await this.#store(attempt)
+			case 'done':
+				return (
+					(await this.#missingBytes(attempt)) ?? {
+						kind: 'done',
+						jobId: attempt.jobId,
+						attemptId: attempt.id,
+						result: attempt.result,
+						costNanoUsd: attempt.costNanoUsd,
+					}
+				)
+			case 'failed':
+				switch (attempt.failure.kind) {
+					case 'busy': {
+						const tries = this.#busy.get(attempt.jobId) ?? 0
+						const paused =
+							tries > 0 &&
+							(await this.#wait(
+								attempt,
+								Math.min(1000 * 2 ** tries, BUSY_MAX_MS),
+							))
+						return paused || (await start(attempt))
+					}
+					case 'account':
+						return await start(attempt)
+					case 'rejected':
+					case 'failed':
+						return {
+							kind: 'failed',
+							jobId: attempt.jobId,
+							attemptId: attempt.id,
+							message: attempt.failure.message,
+						}
+					default: {
+						const _exhaustive: never = attempt.failure.kind
+						return _exhaustive
+					}
+				}
+			default: {
+				const _exhaustive: never = attempt
+				return _exhaustive
+			}
+		}
+	}
+
+	/** Its process ended, or it has been silent for too long to still be at work. */
+	#gone(attempt: Attempt, since: number, lease: number) {
+		const { machine } = this.#o
+		return !machine.isAlive(attempt.owner) || machine.now() - since >= lease
+	}
+
+	async #start(
+		job: JobIdentity,
+		request: JobRequest,
+		replaces: Attempt | null,
+	): Promise<Outcome | null> {
+		const { ledger, machine } = this.#o
+		const early = this.#held(job.id, replaces)
+		if (early) return early
+		const provider = this.#o.providers.find((each) =>
+			request.model.startsWith(`${each.prefix}:`),
+		)
+		if (!provider)
+			return this.#stop(
+				'PROVIDER_MISSING',
+				job.id,
+				replaces,
+				`No provider is configured for ${request.model}.`,
+			)
+		let prepared
+		try {
+			prepared = await provider.prepare(
+				{
+					model: request.model.slice(provider.prefix.length + 1),
+					take: request.take,
+					input: JSON.parse(job.input) as Record<string, unknown>,
+					files: this.#factsOf(job.input),
+				},
+				this.#abort.signal,
+			)
+		} catch (error) {
+			if (this.#over()) return this.#pending(job.id, replaces)
+			return this.#stop(
+				'PROVIDER_UNREACHABLE',
+				job.id,
+				replaces,
+				messageOf(error),
+			)
+		}
+		if (!prepared.price && !this.#o.allowUnpriced.has(request.model))
+			return this.#stop(
+				'PRICE_UNKNOWN',
+				job.id,
+				replaces,
+				`The price of ${request.model} cannot be told in advance.`,
+			)
+		const held = this.#held(job.id, replaces)
+		if (held) return held
+		const claim = ledger.claim({
+			job,
+			request,
+			provider: provider.id,
+			price: prepared.price,
+			budget: this.#o.budget,
+			runId: this.#o.runId,
+			owner: machine.pid,
+			replaces: replaces?.id ?? null,
+			now: machine.now(),
+		})
+		if (claim.kind === 'taken') return null
+		if (claim.kind === 'over_budget') {
+			const usd = (nano: number) => `$${(nano / 1e9).toFixed(2)}`
+			return this.#seal(
+				'BUDGET_EXCEEDED',
+				job.id,
+				replaces,
+				`${usd(claim.spentNanoUsd)} of the ${usd(claim.limitNanoUsd)} per ${claim.limit} is spent; this one is quoted at ${usd(prepared.price?.quote.nanoUsd ?? 0)}.`,
+			)
+		}
+		return await this.#submit(
+			claim.attempt,
+			provider,
+			prepared.request,
+			job.input,
+			false,
+		)
+	}
+
+	async #submit(
+		attempt: Attempt,
+		provider: Provider,
+		prepared: PreparedRequest,
+		input: string,
+		again: boolean,
+	): Promise<Outcome | null> {
+		const { ledger, machine } = this.#o
+		let sent = false
+		let answer: Submitted
+		try {
+			answer = await provider.submit(prepared, {
+				attemptId: attempt.id,
+				files: this.#inputFilesOf(input),
+				signal: this.#abort.signal,
+				send: (wire) => {
+					if (this.#closed || this.#sealed)
+						throw new GateClosed('This run sends no more.')
+					ledger.send(attempt.id, wire, machine.now(), again)
+					sent = true
+				},
+			})
+			if (!sent && (answer.kind === 'accepted' || answer.kind === 'done'))
+				throw new Error(`${provider.id} sent a request without the gate.`)
+		} catch (error) {
+			// Before the gate nothing was sent, so nothing was paid.
+			if (sent) ledger.unknown(attempt.id)
+			else if (!again)
+				ledger.failed(
+					attempt.id,
+					{ kind: 'busy', message: messageOf(error) },
+					machine.now(),
+				)
+			this.#countBusy(attempt.jobId)
+			return sent ? null : this.#held(attempt.jobId, attempt)
+		}
+		switch (answer.kind) {
+			case 'accepted':
+				if (!ledger.accepted(attempt.id, answer.ticket))
+					ledger.unknown(attempt.id)
+				return null
+			case 'done':
+				await this.#receive(attempt.id, answer)
+				return null
+			case 'unknown':
+				ledger.unknown(attempt.id)
+				return null
+			case 'busy':
+			case 'rejected':
+			case 'account': {
+				const { kind, message } = answer
+				// Turning this resend away says nothing of the first one.
+				if (again && kind !== 'rejected') ledger.unknown(attempt.id)
+				else ledger.failed(attempt.id, { kind, message }, machine.now())
+				if (kind === 'busy') this.#countBusy(attempt.jobId)
+				if (kind !== 'account') return null
+				return this.#seal('ACCOUNT_REFUSED', attempt.jobId, attempt, message)
+			}
+			default: {
+				const _exhaustive: never = answer
+				return _exhaustive
+			}
+		}
+	}
+
+	#countBusy(jobId: string) {
+		this.#busy.set(jobId, (this.#busy.get(jobId) ?? 0) + 1)
+	}
+
+	async #recover(
+		attempt: Attempt & { state: 'unknown' },
+	): Promise<Outcome | null> {
+		const { ledger, machine } = this.#o
+		const provider = this.#providerOf(attempt)
+		if (!provider) return this.#missing(attempt)
+		if (this.#over()) return this.#unsettled(attempt)
+		if (provider.recover.kind === 'resubmit') {
+			const request = ledger.request(attempt.jobId)
+			if (!request) throw new Error(`The ledger lost job ${attempt.jobId}.`)
+			const input = JSON.stringify(request.input)
+			try {
+				const { request: prepared } = await provider.prepare(
+					{
+						model: request.model.slice(provider.prefix.length + 1),
+						take: request.take,
+						input: request.input,
+						files: this.#factsOf(input),
+					},
+					this.#abort.signal,
+				)
+				const outcome = await this.#submit(
+					attempt,
+					provider,
+					prepared,
+					input,
+					true,
+				)
+				if (outcome) return outcome
+			} catch (error) {
+				ledger.trouble(attempt.id, messageOf(error), machine.now())
+			}
+			return ledger.attempt(attempt.id)?.state === 'unknown'
+				? await this.#wait(attempt, POLL_MS)
+				: null
+		}
+		try {
+			const found = await provider.recover.lookup(
+				attempt.wire,
+				new Date(attempt.sentAt),
+				this.#abort.signal,
+			)
+			// An equal one being sent right now may be the very request in the list:
+			// wait for its own receipt before taking any.
+			if (
+				!ledger.sameRequestInFlight(attempt.id, attempt.wire) &&
+				found.some((ticket) => ledger.accepted(attempt.id, ticket))
+			)
+				return null
+			ledger.trouble(attempt.id, null, machine.now())
+		} catch (error) {
+			if (!this.#closed)
+				ledger.trouble(attempt.id, messageOf(error), machine.now())
+		}
+		return (await this.#sleep(LOOKUP_MS)) ? null : this.#unsettled(attempt)
+	}
+
+	async #poll(
+		attempt: Attempt & { state: 'accepted' },
+	): Promise<Outcome | null> {
+		const { ledger, machine } = this.#o
+		const provider = this.#providerOf(attempt)
+		if (!provider) return this.#missing(attempt)
+		let interval = POLL_MS
+		for (;;) {
+			if (this.#over()) return this.#pending(attempt.jobId, attempt)
+			const answer = await provider.poll(
+				attempt.wire,
+				attempt.ticket,
+				this.#abort.signal,
+			)
+			switch (answer.kind) {
+				case 'done':
+					await this.#receive(attempt.id, answer)
+					return null
+				case 'failed':
+					ledger.failed(
+						attempt.id,
+						{ kind: 'failed', message: answer.message },
+						machine.now(),
+					)
+					return null
+				case 'waiting':
+					ledger.trouble(attempt.id, null, machine.now())
+					break
+				case 'no_answer':
+					// The read we cut short ourselves says nothing about the provider.
+					if (!this.#closed)
+						ledger.trouble(attempt.id, answer.reason, machine.now())
+					break
+				default: {
+					const _exhaustive: never = answer
+					return _exhaustive
+				}
+			}
+			if (!(await this.#sleep(interval)))
+				return this.#pending(attempt.jobId, attempt)
+			interval = Math.min(interval * 1.5, POLL_MAX_MS)
+		}
+	}
+
+	/** Bytes that came with the answer are stored first: they are nowhere else. */
+	async #receive(attemptId: string, delivered: Delivered) {
+		const files: Draft['files'] = []
+		for (const file of delivered.files) {
+			const about = {
+				...(file.contentType ? { contentType: file.contentType } : {}),
+				...(file.extra ? { extra: file.extra } : {}),
+			}
+			if ('url' in file) files.push({ ...about, url: file.url })
+			else {
+				const facts = await this.#o.files.ingest(
+					new Blob([file.bytes.slice()]).stream(),
+					about,
+					new AbortController().signal,
+				)
+				this.#o.ledger.addFile(facts, null, this.#o.machine.now())
+				files.push({ ...about, sha256: facts.sha256 })
+			}
+		}
+		this.#o.ledger.delivering(attemptId, {
+			data: delivered.data,
+			files,
+			...(delivered.providerUsage
+				? { providerUsage: delivered.providerUsage }
+				: {}),
+			...(delivered.costNanoUsd === undefined
+				? {}
+				: { costNanoUsd: delivered.costNanoUsd }),
+		})
+	}
+
+	async #store(
+		attempt: Attempt & { state: 'delivering' },
+	): Promise<Outcome | null> {
+		const { ledger, machine } = this.#o
+		const { draft } = attempt
+		if (this.#over()) return this.#pending(attempt.jobId, attempt)
+		let stored: FileFacts[]
+		try {
+			stored = await Promise.all(
+				draft.files.map(async (file) => {
+					if ('url' in file)
+						return (
+							(await this.#fetch(file.url, file.contentType)) ??
+							fail('The provider no longer has the file.')
+						)
+					return (
+						ledger.file(file.sha256) ??
+						fail(`The ledger lost file ${file.sha256}.`)
+					)
+				}),
+			)
+		} catch (error) {
+			if (!this.#closed)
+				ledger.trouble(attempt.id, messageOf(error), machine.now())
+			return await this.#wait(attempt, POLL_MS)
+		}
+		const result = replaceValues(draft.data, (value) => {
+			const index = value.$output
+			if (typeof index !== 'number') return undefined
+			const file = stored[index]
+			if (!file) throw new Error(`The result names no file ${index}.`)
+			const extra = draft.files[index]?.extra
+			return { $file: file.sha256, ...(extra ? { extra } : {}) }
+		})
+		ledger.done(
+			attempt.id,
+			result,
+			deliveredNanoUsd(attempt.price, draft, stored),
+			machine.now(),
+		)
+		return null
+	}
+
+	async #fetch(url: string, contentType?: string): Promise<FileFacts | null> {
+		const { signal } = this.#abort
+		const answer = await this.#o.machine.download(url, signal)
+		if (!answer) return null
+		const type = contentType ?? answer.contentType
+		const facts = await this.#o.files.ingest(
+			answer.body,
+			{ url, ...(type ? { contentType: type } : {}) },
+			signal,
+		)
+		this.#o.ledger.addFile(facts, url, this.#o.machine.now())
+		return facts
+	}
+
+	/**
+	 * Null when every file of a result is here, or could be fetched again
+	 * unchanged. Lost bytes can be paid for again, so a server that merely does
+	 * not answer must not look like one.
+	 */
+	async #missingBytes(
+		attempt: Attempt & { state: 'done' },
+	): Promise<Outcome | null> {
+		const { files, ledger } = this.#o
+		for (const sha256 of filesOf(attempt.result)) {
+			if (await files.has(sha256)) continue
+			const source = ledger.sourceOf(sha256)
+			try {
+				const facts =
+					source === null
+						? null
+						: await this.#fetch(source, ledger.file(sha256)?.contentType)
+				if (facts?.sha256 === sha256) continue
+			} catch (error) {
+				if (this.#over()) return this.#pending(attempt.jobId, attempt)
+				return this.#stop(
+					'PROVIDER_UNREACHABLE',
+					attempt.jobId,
+					attempt,
+					`Its files are not on this machine and cannot be fetched now: ${messageOf(error)}`,
+				)
+			}
+			return this.#stop(
+				'BYTES_LOST',
+				attempt.jobId,
+				attempt,
+				'Its files are gone from this machine and from the provider.',
+			)
+		}
+		return null
+	}
+
+	#factsOf(input: string): Record<string, FileFacts> {
+		return Object.fromEntries(
+			filesOf(JSON.parse(input)).map((sha256) => {
+				const facts = this.#o.ledger.file(sha256)
+				if (!facts) throw new Error(`Unknown file ${sha256}.`)
+				return [sha256, facts]
+			}),
+		)
+	}
+
+	#inputFilesOf(input: string): Record<string, InputFile> {
+		return Object.fromEntries(
+			Object.entries(this.#factsOf(input)).map(([sha256, facts]) => [
+				sha256,
+				{
+					...facts,
+					open: async () => {
+						const body = await this.#o.files.get(sha256, this.#abort.signal)
+						if (!body) throw new Error(`File ${sha256} is gone.`)
+						return body
+					},
+				},
+			]),
+		)
+	}
+
+	#providerOf(attempt: Attempt) {
+		return this.#o.providers.find((each) => each.id === attempt.provider)
+	}
+
+	#over() {
+		if (this.#o.machine.now() >= this.#o.deadline) this.close()
+		return this.#closed
+	}
+
+	/** False when the run ended instead. */
+	async #sleep(ms: number): Promise<boolean> {
+		if (this.#over()) return false
+		const left = this.#o.deadline - this.#o.machine.now()
+		await this.#o.machine.sleep(Math.min(ms, left), this.#abort.signal)
+		return !this.#over()
+	}
+
+	async #wait(attempt: Attempt, ms: number): Promise<Outcome | null> {
+		return (await this.#sleep(ms))
+			? null
+			: this.#pending(attempt.jobId, attempt)
+	}
+
+	#stop(
+		code: Stop['code'],
+		jobId: string,
+		attempt: Attempt | null,
+		message: string,
+	): Outcome {
+		return {
+			kind: 'stopped',
+			stop: { code, message, jobId, attemptId: attempt?.id ?? null },
+		}
+	}
+
+	/** Ends all new spending in this run; what was paid for goes on. */
+	#seal(
+		code: Stop['code'],
+		jobId: string,
+		attempt: Attempt | null,
+		message: string,
+	): Outcome {
+		this.#sealed ??= { code, message }
+		return this.#stop(code, jobId, attempt, message)
+	}
+
+	/** Why this run may not send, if it may not. */
+	#held(jobId: string, attempt: Attempt | null): Outcome | null {
+		if (this.#over()) return this.#pending(jobId, attempt)
+		if (!this.#sealed) return null
+		const { code, message } = this.#sealed
+		return this.#stop(code, jobId, attempt, message)
+	}
+
+	#pending(jobId: string, attempt: Attempt | null) {
+		const now = attempt && this.#o.ledger.attempt(attempt.id)
+		return this.#stop(
+			'PENDING',
+			jobId,
+			attempt,
+			now?.trouble
+				? `Not finished; the last read failed: ${now.trouble.message}`
+				: 'Not finished yet.',
+		)
+	}
+
+	#unsettled(attempt: Attempt) {
+		return this.#stop(
+			'UNKNOWN_SUBMIT',
+			attempt.jobId,
+			attempt,
+			'It was sent but no answer came back, so it may have been charged. It is not sent again by itself.',
+		)
+	}
+
+	#missing(attempt: Attempt) {
+		return this.#stop(
+			'PROVIDER_MISSING',
+			attempt.jobId,
+			attempt,
+			`It was sent with ${attempt.provider}, which is not configured here.`,
+		)
+	}
+}

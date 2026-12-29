@@ -8,6 +8,8 @@
 		"./canonical": "./src/canonical.ts",
 		"./catalog": "./src/catalog.ts",
 		"./digest": "./src/digest.ts",
+		"./file": "./src/file.ts",
+		"./identity": "./src/identity.ts",
 		"./media-type": "./src/media-type.ts",
 		"./pointer": "./src/pointer.ts",
 		"./pricing": "./src/pricing.ts",
