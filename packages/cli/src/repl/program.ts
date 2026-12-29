@@ -17,10 +17,14 @@ let given: string | null = null
  */
 export function argvOf(argv: string[]): string[] {
 	const [command, path, ...rest] = argv
-	if (command !== 'repl' || !path?.match(/^[^-{].*\.m?[jt]s$/u) || rest.length)
+	if (
+		(command !== 'repl' && command !== 'plan') ||
+		!path?.match(/^[^-{].*\.m?[jt]s$/u) ||
+		rest.length
+	)
 		return argv
 	given = resolve(path)
-	return ['repl', JSON.stringify({ code: { ref: `file:${given}` } })]
+	return [command, JSON.stringify({ code: { ref: `file:${given}` } })]
 }
 
 /** The command that runs this very script again. A piped one is saved first. */

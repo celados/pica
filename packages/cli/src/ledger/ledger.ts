@@ -195,7 +195,19 @@ const useWal = (db: Database) => {
 export class Ledger {
 	readonly #db: Database
 
-	constructor(path: string) {
+	constructor(path: string, options: { readOnly?: boolean } = {}) {
+		if (options.readOnly) {
+			this.#db = new Database(path, { readonly: true, strict: true })
+			this.#db.run('PRAGMA busy_timeout = 5000')
+			const version = this.#db
+				.query<{ user_version: number }, []>('PRAGMA user_version')
+				.get()?.user_version
+			if (version !== SCHEMA_VERSION)
+				throw new Error(
+					`The ledger at ${path} was written by another version of pica (${version}).`,
+				)
+			return
+		}
 		this.#db = new Database(path, { create: true, strict: true })
 		this.#db.run('PRAGMA busy_timeout = 5000')
 		useWal(this.#db)
