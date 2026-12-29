@@ -8,7 +8,7 @@ import { isValidHiggsfieldModel } from '@celados/pica-higgsfield/schema'
  */
 
 /** Bumping this rebuilds local SQLite tables from cached `package.json.zst` without a download. */
-export const CATALOG_TABLE_VERSION = 2
+export const CATALOG_TABLE_VERSION = 3
 
 const CATALOG_TABLES: ReadonlySet<string> = new Set([
 	'models',
@@ -65,6 +65,8 @@ const TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
 		'popularity_rank',
 		'released_at',
 		'updated_at',
+		'retires_at',
+		'replacement',
 		'tags',
 		'family',
 		'kind',
@@ -182,6 +184,8 @@ CREATE TABLE models (
 	popularity_rank INTEGER,
 	released_at TEXT,
 	updated_at TEXT,
+	retires_at TEXT,
+	replacement TEXT,
 	tags TEXT,
 	family TEXT,
 	kind TEXT,
@@ -253,6 +257,8 @@ CREATE TABLE models (
 	popularity_rank INTEGER, -- 1 = most popular in provider listing; null when vendor says nothing
 	released_at TEXT,     -- ISO 8601 release date (null when unpublished)
 	updated_at TEXT,      -- ISO 8601 last update date (null when unpublished)
+	retires_at TEXT,      -- ISO 8601 date the vendor turns it off (null: none announced)
+	replacement TEXT,     -- model id the vendor names in its place, or null
 	tags TEXT,            -- comma-separated lowercase tags
 	family TEXT,          -- model family or maker (e.g. 'nano-banana-3', 'Kling', 'Meshy')
 	kind TEXT,            -- 'inference' | 'training'

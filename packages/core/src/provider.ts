@@ -54,6 +54,8 @@ export type ProviderRequest = {
 	inputSchema?: Record<string, unknown>
 	/** Native output JSON Schema from the catalog. */
 	outputSchema?: Record<string, unknown>
+	/** The catalog's unit price, at most a day old, for when the live one cannot be read. */
+	listPrice?: { unitPrice: number; unit: string }
 	/** Vendor category / output type from the catalog (e.g. Higgsfield `'image' | 'video' | 'audio' | '3d'`). */
 	category?: string | null
 }

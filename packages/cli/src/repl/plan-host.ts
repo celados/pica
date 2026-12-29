@@ -16,8 +16,7 @@ import { domainError } from '@celados/argc'
 import { ReplError, type Call, type ReplHost } from '@celados/argc-repl'
 import { filesOf, isFileRef, replaceValues } from '@celados/pica-core/file'
 import { identityOf } from '@celados/pica-core/identity'
-import { externalRateCard } from '@celados/pica-core/pricing'
-import { fetchPricing } from '@celados/pica-fal/client'
+import { externalAdvice, externalRateCard } from '@celados/pica-core/pricing'
 import {
 	formatExternalPrice,
 	hasPricingSupplement,
@@ -35,6 +34,7 @@ import {
 	askInOrder,
 	describeModel,
 	falKeyOf,
+	listPriceOf,
 	nano,
 	providersOf,
 	startOfToday,
@@ -277,14 +277,13 @@ async function explainUnpriced(
 	env: PlanEnv,
 	provider: Provider,
 	endpoint: string,
-	signal: AbortSignal,
+	listPrice: ReturnType<typeof listPriceOf>,
 ): Promise<string> {
 	if (provider.prefix !== 'fal') return 'provider could not price this request'
 	if (hasPricingSupplement(endpoint))
 		return 'pricing supplement does not cover these parameters'
-	let apiKey: string
 	try {
-		apiKey = await falKeyOf(env.config)
+		await falKeyOf(env.config)
 	} catch (error) {
 		return mask(
 			error instanceof Error
@@ -292,22 +291,11 @@ async function explainUnpriced(
 				: 'API key unavailable for live pricing',
 		)
 	}
-	try {
-		const livePrice = await fetchPricing(endpoint, apiKey, { signal })
-		if (!livePrice) return 'provider published no price'
-		const card = externalRateCard({
-			endpoint,
-			price: livePrice,
-			now: new Date(),
-		})
-		const label = formatExternalPrice(livePrice)
-		if (!card) return `billed by ${livePrice.unit} (${label})`
-		return `billed by ${livePrice.unit} (${label}), quantity not fixed in params`
-	} catch (error) {
-		return mask(
-			error instanceof Error ? error.message : 'live pricing unavailable',
-		)
-	}
+	if (!listPrice) return 'provider published no price'
+	const price = { ...listPrice, currency: 'USD' }
+	const card = externalRateCard({ endpoint, price, now: new Date() })
+	const billed = `billed by ${price.unit} (${formatExternalPrice(price)})`
+	return card ? `${billed}: ${externalAdvice(card)}` : billed
 }
 
 function makePlanJobWire(
@@ -382,6 +370,7 @@ async function quoteNewJob(
 	unpricedReason: string | null
 	dependsOnUpstream: boolean
 }> {
+	const listPrice = listPriceOf(described)
 	const makeProviderRequest = (syntheticMeta?: {
 		width: number
 		height: number
@@ -401,6 +390,7 @@ async function quoteNewJob(
 			? { outputSchema: described.model.outputSchema }
 			: {}),
 		category: described.category,
+		...(listPrice ? { listPrice } : {}),
 	})
 
 	let provider = accounts[0]!
@@ -448,7 +438,12 @@ async function quoteNewJob(
 	}
 
 	if (quote === null && unpricedReason === null) {
-		unpricedReason = await explainUnpriced(turn.env, provider, endpoint, signal)
+		unpricedReason = await explainUnpriced(
+			turn.env,
+			provider,
+			endpoint,
+			listPrice,
+		)
 	}
 
 	return { quote, unpricedReason, dependsOnUpstream }
@@ -521,7 +516,12 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 			model,
 			message: attempt.failure.message,
 		})
-		throw jobFailedError(id, attempt.id, attempt.failure.message)
+		throw jobFailedError({
+			model,
+			jobId: id,
+			attemptId: attempt.id,
+			message: attempt.failure.message,
+		})
 	}
 
 	const described = await describeModel(turn.env.providers, model)
@@ -612,7 +612,12 @@ async function planDispatch(
 				(attempt.failure.kind === 'rejected' ||
 					attempt.failure.kind === 'failed')
 			)
-				throw jobFailedError(id, attempt.id, attempt.failure.message)
+				throw jobFailedError({
+					model: req.model,
+					jobId: id,
+					attemptId: attempt.id,
+					message: attempt.failure.message,
+				})
 			if (attempt && isRunningAttempt(attempt)) {
 				const described = await describeModel(turn.env.providers, req.model)
 				return makePlanJobWire(turn, described.model, req.input, 0, id)
@@ -912,7 +917,7 @@ export function formatPlanReport(state: PlanState): string {
 				? `step ${step} (${model}${jobId ? `, ${jobId}` : ''})`
 				: `${model}${jobId ? ` (${jobId})` : ''}`
 		lines.push(
-			`Stopped early: script read ${field} of ${where}, which does not exist yet.`,
+			`Stopped early: script read ${field} of ${where}, which exists only after it runs. The steps above are planned; any after it are not.`,
 		)
 	}
 

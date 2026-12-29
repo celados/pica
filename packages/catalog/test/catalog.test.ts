@@ -272,6 +272,8 @@ describe('incremental builder, races, cut-short lists, and pruning', () => {
 				tags: ['test'],
 				releasedAt: '2026-12-01T00:00:00.000Z',
 				updatedAt,
+				retiresAt: null,
+				replacement: null,
 				family: 'acme',
 				kind: 'inference',
 				license: 'commercial',
@@ -454,6 +456,51 @@ describe('incremental builder, races, cut-short lists, and pruning', () => {
 		const read = await collect(failed.models)
 		expect(read.fetchedSchemas).toBe(1)
 		expect(read.models[0]!.updatedAt).toBe('2026-12-30T00:00:00Z')
+	})
+
+	test('takes the announced end of a model, and drops one that is past it or switched off', async () => {
+		const listed = (
+			endpoint_id: string,
+			retires_at: string | null,
+			replacement: string | null = null,
+		) => ({
+			endpoint_id,
+			metadata: { updated_at: '2026-12-01T00:00:00Z', status: 'active' },
+			retires_at,
+			replacement,
+		})
+		const previous = [
+			'acme/ends',
+			'acme/ended',
+			'acme/stays',
+			'fal-ai/sana',
+		].map((id) => makeFalModel(id, '2026-12-01T00:00:00Z', 0.05))
+		const { models } = await collectFalCatalogIncremental({
+			previous,
+			paceMs: 0,
+			maxWaitMs: 0,
+			now: () => new Date('2026-12-30T00:00:00Z'),
+			fetch: async () =>
+				Response.json({
+					models: [
+						listed('acme/ends', '2026-12-31T08:00:00Z', 'acme/stays'),
+						listed('acme/ended', '2026-12-29T08:00:00Z'),
+						listed('acme/stays', null),
+						listed('fal-ai/sana', null),
+					],
+					has_more: false,
+				}),
+		})
+		expect(
+			models.map(({ id, retiresAt, replacement }) => [
+				id,
+				retiresAt,
+				replacement,
+			]),
+		).toEqual([
+			['fal:acme/ends', '2026-12-31T08:00:00Z', 'fal:acme/stays'],
+			['fal:acme/stays', null, null],
+		])
 	})
 
 	test('every known price is read once a day, and a rate limit is not answered with more requests', async () => {

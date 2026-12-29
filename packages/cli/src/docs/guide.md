@@ -36,6 +36,10 @@ pica query "SELECT m.id, m.name, m.task, m.unit_price, m.default_credits FROM mo
 pica query "SELECT m.id, f.path, f.enum_values FROM models m JOIN model_fields f ON f.model = m.id WHERE m.makes LIKE '%image%' AND f.dir = 'params' AND (f.path LIKE '%mask%' OR f.enum_values LIKE '%mask%') LIMIT 10"
 ```
 
+- `task = 'image-to-image'` also holds filters and upscalers. Models that edit by
+  instruction take text too: `takes LIKE '%image%' AND takes LIKE '%text%' AND makes LIKE '%image%'`.
+- `retires_at` is set when the vendor has announced the end of a model; `replacement`
+  names the next one.
 - When you already know the model id (or a query matches more than 10 models,
   where `spec(id)` caps output at 10), run `pica peek <id>…` (reads the same
   local catalog, needs no key or account).

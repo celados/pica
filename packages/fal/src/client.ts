@@ -181,7 +181,7 @@ export type ExternalPrice = {
 export async function fetchPricing(
 	endpoint: string,
 	key: string,
-	options: RequestOptions = {},
+	options: RequestOptions & { maxWaitMs?: number } = {},
 ): Promise<ExternalPrice | null> {
 	const url = `${API_BASE}/models/pricing?endpoint_id=${encodeURIComponent(endpoint)}`
 	const response = await readPatiently(url, authHeaders(key), options)
@@ -195,7 +195,9 @@ export async function fetchPricing(
 	}
 	if (!response.ok) {
 		await response.text().catch(() => '')
-		throw new Error(`fal pricing HTTP ${response.status}`)
+		throw new Error(`fal pricing HTTP ${response.status}`, {
+			cause: response.status,
+		})
 	}
 	const body = (await response.json()) as {
 		prices?: {

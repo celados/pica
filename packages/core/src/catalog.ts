@@ -79,6 +79,10 @@ export type CatalogModel = {
 	popularityRank: number | null
 	releasedAt: string | null
 	updatedAt: string | null
+	/** When the vendor turns the model off, if it has said so. */
+	retiresAt?: string | null
+	/** Full id of the model the vendor names in its place. */
+	replacement?: string | null
 	tags: readonly string[]
 	family: string | null
 	kind: string | null
@@ -947,6 +951,8 @@ export function parseCatalogSnapshot(raw: unknown): CatalogSnapshot {
 			popularityRank: optionalInt(m.popularityRank, `${label}.popularityRank`),
 			releasedAt: optionalString(m.releasedAt, `${label}.releasedAt`),
 			updatedAt: optionalString(m.updatedAt, `${label}.updatedAt`),
+			retiresAt: optionalString(m.retiresAt, `${label}.retiresAt`),
+			replacement: optionalString(m.replacement, `${label}.replacement`),
 			tags: m.tags as string[],
 			family: optionalString(m.family, `${label}.family`),
 			kind: optionalString(m.kind, `${label}.kind`),

@@ -58,6 +58,9 @@ export type FalProviderOptions = {
 	now?: () => Date
 }
 
+/** `live` is false for the catalog's price, which may be a day old. */
+type ReadPrice = ExternalPrice & { live: boolean }
+
 type PreparedFalRequest = {
 	endpoint: string
 	input: Record<string, unknown>
@@ -286,17 +289,44 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 	const now = options.now ?? (() => new Date())
 	const priceCache = new Map<
 		string,
-		{ price: Promise<ExternalPrice | null>; expiresAt: number }
+		{ price: Promise<ReadPrice | null>; expiresAt: number }
 	>()
 
+	/**
+	 * fal answers about ten price reads a minute, and says to come back in half a
+	 * minute. With a catalog price at hand nobody waits for that.
+	 */
+	const readPrice = async (
+		endpoint: string,
+		apiKey: string,
+		listPrice: ProviderRequest['listPrice'],
+		signal: AbortSignal,
+	): Promise<ReadPrice | null> => {
+		try {
+			const price = await fetchPricing(endpoint, apiKey, {
+				fetch: fetchImpl,
+				signal,
+				...(listPrice ? { maxWaitMs: 0 } : {}),
+			})
+			return price && { ...price, live: true }
+		} catch (error) {
+			const status = error instanceof Error ? error.cause : null
+			// A refused key is the account's trouble, not the price's.
+			if (!listPrice || signal.aborted || status === 401 || status === 403)
+				throw error
+			return { ...listPrice, currency: 'USD', live: false }
+		}
+	}
+
 	/** Many requests for one model ask for its price once. */
-	const priceOf = async (endpoint: string, signal: AbortSignal) => {
+	const priceOf = async (request: ProviderRequest, signal: AbortSignal) => {
+		const endpoint = request.model
 		const ts = now().getTime()
 		const cached = priceCache.get(endpoint)
 		if (cached && cached.expiresAt > ts) return await cached.price
 		const apiKey = await readKey()
 		const price = apiKey
-			? fetchPricing(endpoint, apiKey, { fetch: fetchImpl, signal })
+			? readPrice(endpoint, apiKey, request.listPrice, signal)
 			: Promise.resolve(null)
 		priceCache.set(endpoint, { price, expiresAt: ts + PRICE_CACHE_TTL_MS })
 		price.catch(() => priceCache.delete(endpoint))
@@ -330,12 +360,12 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 			}
 		}
 
-		const livePrice = await priceOf(endpoint, signal)
-		if (!livePrice) return { request: preparedRequest, price: null }
+		const unitPrice = await priceOf(request, signal)
+		if (!unitPrice) return { request: preparedRequest, price: null }
 
 		const rateCard = externalRateCard({
 			endpoint,
-			price: livePrice,
+			price: unitPrice,
 			now: now(),
 		})
 		if (!rateCard) return { request: preparedRequest, price: null }
@@ -349,7 +379,13 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 
 		return {
 			request: preparedRequest,
-			price: { quote: quoteOf(rateCard, estimate), rateCard },
+			price: {
+				quote: quoteOf(
+					rateCard,
+					unitPrice.live ? estimate : { ...estimate, bound: 'estimate' },
+				),
+				rateCard,
+			},
 		}
 	}
 

@@ -25,6 +25,9 @@ export type FalCatalogEntry = {
 	tags: readonly string[]
 	releasedAt: string | null
 	updatedAt: string | null
+	retiresAt: string | null
+	/** Endpoint, without the provider prefix. */
+	replacement: string | null
 	family: string | null
 	kind: string | null
 	license: string | null
@@ -106,13 +109,26 @@ async function readPatiently(
 	}
 }
 
+/**
+ * Endpoints fal lists as active, with a price and no retirement date, that
+ * answer every request with "This endpoint is deprecated and no longer
+ * available." Remove one when fal delists it.
+ */
+const SWITCHED_OFF: ReadonlySet<string> = new Set([
+	'fal-ai/sana', // answered so twice on 2026-12-30
+])
+
 function parseFalCatalogEntry(
 	raw: Record<string, unknown>,
 	popularityRank: number,
+	now: Date,
 ): FalCatalogEntry | null {
 	if (typeof raw.endpoint_id !== 'string') return null
 	const endpointId = raw.endpoint_id
-	if (!isValidEndpoint(endpointId)) return null
+	if (!isValidEndpoint(endpointId) || SWITCHED_OFF.has(endpointId)) return null
+	const retiresAt = trimOrNull(raw.retires_at)
+	if (retiresAt !== null && Date.parse(retiresAt) <= now.getTime()) return null
+	const replacement = trimOrNull(raw.replacement)
 
 	const meta = isRecord(raw.metadata) ? raw.metadata : {}
 	if (meta.status === 'deprecated') return null
@@ -134,6 +150,9 @@ function parseFalCatalogEntry(
 		tags,
 		releasedAt: trimOrNull(meta.date),
 		updatedAt: trimOrNull(meta.updated_at),
+		retiresAt,
+		replacement:
+			replacement !== null && isValidEndpoint(replacement) ? replacement : null,
 		family: trimOrNull(group?.key),
 		kind: trimOrNull(meta.kind),
 		license: trimOrNull(meta.license_type),
@@ -151,6 +170,7 @@ export async function listActiveModelsPartial(
 	options: RequestOptions & {
 		paceMs?: number
 		maxWaitMs?: number
+		now?: () => Date
 		onPage?: (info: { page: number; count: number }) => void
 	} = {},
 ): Promise<FalListPartialResult> {
@@ -160,6 +180,7 @@ export async function listActiveModelsPartial(
 	let cursor: string | null = null
 	const paceMs = options.paceMs ?? (key ? 250 : 1_000)
 	const maxWaitMs = options.maxWaitMs ?? 16_000
+	const now = options.now?.() ?? new Date()
 
 	for (let page = 1; page <= CATALOG_LIST_MAX_PAGES; page += 1) {
 		if (options.signal?.aborted) {
@@ -222,7 +243,7 @@ export async function listActiveModelsPartial(
 		for (const raw of rawModels) {
 			if (!isRecord(raw) || typeof raw.endpoint_id !== 'string') continue
 			if (seenIds.has(raw.endpoint_id)) continue
-			const parsed = parseFalCatalogEntry(raw, entries.length + 1)
+			const parsed = parseFalCatalogEntry(raw, entries.length + 1, now)
 			if (!parsed) continue
 			seenIds.add(parsed.endpointId)
 			entries.push(parsed)
