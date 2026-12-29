@@ -48,6 +48,11 @@ export type MediaBytes = {
 
 export type ProviderRequest = {
 	model: string
+	/**
+	 * Which draw of the same input. A vendor ignores it; a provider that shares
+	 * results between machines needs it to work out the task's identity.
+	 */
+	take: number
 	/** The model's valid input, its media as `media://<sha256>`. */
 	input: Record<string, unknown>
 	/** Every media the input names, by hash. */
@@ -64,8 +69,11 @@ export type Prepared = {
 	rateCard: RateCard
 }
 
-/** What the provider answered with, opaque to the caller and stored as JSON. */
-export type Ticket = Record<string, string>
+/**
+ * What the provider answered with, stored as JSON and opaque but for `id`: the
+ * provider's own request id, which at most one attempt may claim.
+ */
+export type Ticket = { id: string } & Record<string, string>
 
 export type Submitted =
 	| { kind: 'accepted'; ticket: Ticket }
@@ -82,7 +90,10 @@ export type Polled =
 	| { kind: 'waiting' }
 	/** The provider ended the request without a result; it may have charged. */
 	| { kind: 'failed'; message: string }
-	/** The read failed, a refused key included: ask again with the same ticket. */
+	/**
+	 * The read failed, a refused key or a state it does not know included: ask
+	 * again with the same ticket.
+	 */
 	| { kind: 'no_answer'; reason: string }
 	/** `draft`: the model's result with its media as the provider's https URLs. */
 	| {
@@ -98,9 +109,10 @@ export type Recovery =
 	| {
 			kind: 'lookup'
 			/**
-			 * Every listed request equal to this one, oldest first. Equal requests are
-			 * interchangeable, so the caller takes the first no attempt has claimed.
-			 * An empty list never proves the request was not received.
+			 * Every listed request equal to this one that has not failed, oldest
+			 * first. Equal requests deliver interchangeable results, so the caller
+			 * takes the first no attempt has claimed; a failure is not
+			 * interchangeable. An empty list never proves the request was not received.
 			 */
 			lookup(
 				prepared: PreparedRequest,

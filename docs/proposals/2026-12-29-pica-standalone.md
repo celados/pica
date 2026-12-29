@@ -5,7 +5,7 @@ description: >
   Pica 从 Delta 拆成独立项目：一个不需要账号的 CLI，agent 用 SQL 查、用 REPL 脚本生成；
   provider 和 storage 是两道可替换的接口，去重账本在本机。云端仍在 Delta，以 provider 身份接入。
 status: draft # draft | accepted | superseded
-version: 0.2
+version: 0.3
 generated: { by: claude-code/claude-opus-5-6, at: '2026-12-29T00:00:00+08:00' }
 stale_after: 2027-03-31
 tags: [pica, aigc, cli, repl, byok, idempotency]
@@ -13,7 +13,7 @@ tags: [pica, aigc, cli, repl, byok, idempotency]
 
 # Pica 独立立项
 
-> v0.2：GPT Astra 评审后修订。逐条裁决见 [评审记录](2026-12-29-pica-standalone.review.md)。
+> v0.3：GPT Astra 两轮评审后修订。逐条裁决见 [评审记录](2026-12-29-pica-standalone.review.md)。
 
 ## 1. 结论
 
@@ -75,18 +75,20 @@ CREATE TABLE attempts (
   provider      TEXT NOT NULL,           -- Provider.id，指到具体账号
   state         TEXT NOT NULL,           -- sending | unknown | accepted | delivering | done | failed
   request       TEXT NOT NULL,           -- provider 准备好的请求，发送前落账
-  ticket        TEXT,                    -- provider 的回执
-  draft         TEXT,                    -- 厂商结果，delivering 起非空
+  request_id    TEXT,                    -- 外部请求 id，accepted 起非空
+  ticket        TEXT,                    -- provider 的完整回执
+  draft         TEXT,                    -- 厂商结果和它报告的用量，delivering 起非空
   result        TEXT,                    -- 媒体写作 media://<sha256>，done 起非空
   failure       TEXT,                    -- { kind: rejected | busy | account | failed, message }
   trouble       TEXT,                    -- 最近一次读取或下载失败 { message, since }，成功即清空
   rate_card     TEXT NOT NULL,           -- 提交时冻结
-  quoted_nano_usd INTEGER NOT NULL,
+  quote         TEXT NOT NULL,           -- 完整报价，结算要用其中的用量
+  quoted_nano_usd INTEGER NOT NULL,      -- 报价金额，供预算求和
   cost_nano_usd INTEGER,                 -- 确认未收费为 0；不知道为空，按报价计
   sent_at       INTEGER NOT NULL,
   settled_at    INTEGER,
   dismissed_at  INTEGER,                 -- 作废后只剩花费有意义
-  UNIQUE (provider, ticket)              -- 一个外部请求只能被认领一次
+  UNIQUE (provider, request_id)          -- 一个外部请求只能被认领一次
 );
 -- 一个任务最多一次未作废的尝试，不论成败
 CREATE UNIQUE INDEX one_attempt ON attempts (task_id) WHERE dismissed_at IS NULL;
@@ -143,7 +145,9 @@ stateDiagram-v2
   delivering --> done: 全部存好
 ```
 
-没有后台进程。每次运行碰到一个尝试，就从它的状态往下推进。`sending` 超过提交超时仍未更新，说明发送者已经不在，转为 `unknown`。
+没有后台进程。每次运行碰到一个尝试，就从它的状态往下推进。`sending` 超过提交超时仍未更新，转为 `unknown`。
+
+**超时不证明发送者已死**，它可能只是随电脑休眠了。所以发送前的最后一步是复核：尝试仍是 `sending`、未作废、未超时，才发出，中间不等待任何异步操作。模拟中不复核时，作废的尝试醒来后仍发出 183 次；复核后为 0，不需要进程锁。
 
 **自动动作只由已知事实决定：**
 
@@ -160,14 +164,14 @@ stateDiagram-v2
 **对账。** 按 provider 的 `recover` 处理：
 
 - fal 可以按 endpoint 和时间列出请求并带回请求体（`GET /v1/models/requests/by-endpoint?expand=payloads`）。取时间窗内全部分页，按规范化 JSON 比较，排除已被认领的 request id。
-- 请求体相同的两个请求（例如 `take: 0` 和 `take: 1`）可以互换，认领哪一个都是同一输入的有效结果，不会多花钱。只需保证不重复认领。
+- 请求体相同的两个请求（例如 `take: 0` 和 `take: 1`）的成品可以互换，认领哪一个都有效。失败不能互换：认错了会让脚本转去付费调用备用模型。所以**不认领已失败的请求**；有相同请求体的尝试还在 `sending` 时也先不认领，等它自己的回执。
 - “没找到”不是“没发出”：返回项必有 `started_at`，排队中的请求很可能列不出来，请求体也可能缺失。所以一直是 `unknown`，只是超过 30 分钟后提示调用方可以自己决定。
 - 云端以尝试的 id 为幂等键：重发同一个 id 只回放原结论，包括失败。任务身份决定能否复用结果，尝试 id 决定是不是同一次提交，两者不混用。
 
 **唯一的付费重试入口：`pica job.retry <attempt>`。** 它不写进脚本，否则每次重跑都再付一次。
 
 - 绑定到具体尝试并做条件更新，重复执行同一条命令不会误伤后来的尝试。
-- 只接受已经有结论或确实卡住的：`failed`、`unknown`、带 `trouble` 的、字节丢失且 `source_url` 取不回的 `done`。正常进行中的拒绝；想要另一张用 `take`。
+- 只接受已经有结论或确实卡住的：`failed`、`unknown`、带 `trouble` 的、被接受超过 24 小时仍无结果的、字节丢失且 `source_url` 取不回的 `done`。正常进行中的拒绝；想要另一张用 `take`。
 - 作废不抹掉花费，预算照常计入。
 
 ## 6. 配置
@@ -189,7 +193,7 @@ export default definePica({
 - 没有配置文件时，若有 `FAL_KEY` 环境变量，等价于上面的默认配置。装完就能用。
 - **尝试绑定账号名**（`fal:main`），轮换 key 不影响恢复。配置里找不到原账号时报错并说明缺哪个，不会换到别的 provider 继续。
 - **预算**在 §5 第 3 步的事务里核对，并发进程不会一起越线。
-  - `perDayUsd` 是真正的上限：累计当天全部尝试，含作废的；花费未知的按报价计。
+  - `perDayUsd` 是主要的闸门：累计当天全部尝试，含作废的；花费未知的按报价计。
   - `perRunUsd` 只管一次命令，防一段脚本写错。重跑会重新计，由每日上限兜底。
   - 两者按报价控制。报价标为 `estimate` 的模型（§8）可能超出，结算后计入当天。
 
@@ -237,7 +241,7 @@ await file('out/hero.mp4').write(clip.video)
 - **只有三种副作用**：生成、上传、写文件，都按内容去重。没有 `fetch`、`import`。
 - **等不完就重跑**：单轮默认等 100 秒（低于 agent 常见的 120 秒命令时限），未完成则以 `PENDING` 结束，附任务 id 和建议的再次检查时间。任务在厂商侧继续。
 - **脚本只能捕获已经定案的失败**（`rejected`、`failed`），因为重跑时它们不变，换备用模型的分支也就稳定。`PENDING`、`unknown`、账号错误、预算用尽都由宿主直接终止本轮，脚本接不住。否则一个 `try/catch` 就会让备用模型被白付一次。
-- **终止时不丢回执**：不再接受新的 `generate`，已发出的提交不随之取消，留足时间存回执。
+- **终止时不丢回执**：先关闭发送资格，还在准备的调用不会再发出；已发出的提交用自己的限时信号，不随本轮取消，宿主等它存好回执再退出。argc 现在的 `stop()` 会取消全部并只等 250 毫秒，不能直接拿来用。
 - **没有时钟和随机数**：它们会让提示词每次不同，配合“超时就重跑”等于反复付费。在运行环境里移除，lint 只负责把报错说清楚。
 - **脚本契约：重跑时输入要相同。** 导出不得覆盖本轮读过的文件；`media://<sha256>` 可以直接当输入，用来固定素材。
 - **调用次数上限**调高到不妨碍正常批量。真超限时提示拆分脚本，不提示重跑，因为重跑同样会超限。
@@ -247,7 +251,7 @@ await file('out/hero.mp4').write(clip.video)
 - `known`：输入已确定，报价即提交时的报价。
 - `estimated`：依赖占位结果，写出假设（例如“按 1 个图层计”）。
 
-**`plan` 不承诺总价上限。** 图层数量、按结果分支、失败后换模型都要跑了才知道。花钱的上限由预算负责。
+**`plan` 不承诺总价上限。** 图层数量、按结果分支、失败后换模型都要跑了才知道。预算按报价累计来拦，报价为 `estimate` 的模型仍可能超出（§6）。
 
 单个请求的报价也分三档：`exact`、`upper`（可证明的上限）、`estimate`。没有写明张数的外部图片模型属于 `estimate`，现有代码误标为 `exact`，第 1 步修正。
 
@@ -267,8 +271,8 @@ SQL 视图：`models`、`model_fields`、`rates`（目录），`tasks`、`attemp
 0. **骨架（已完成）**：仓库、`core`、`fal`、`pica peek`、随代码迁来的计价与 schema 测试。
 1. **地基**，不花钱：
    - 账本与执行器，配假 provider。
-   - core 改用 `media://`，fal 实现 `prepare`，修正默认值与报价标记。
-   - argc-repl 补两个通用能力：宿主终止本轮、移除时钟与随机数。引擎内部已有不可捕获的 `stop()`（`CALL_LIMIT` 在用），只需开放给宿主。
+   - core 改用 `media://`，fal 实现 `prepare`，修正默认值与报价标记，不认识的 fal 状态算读取异常而不是等待。
+   - argc-repl 补两个通用能力：宿主终止本轮、移除时钟与随机数。引擎内部已有不可捕获的 `stop()`（`CALL_LIMIT` 在用），要开放给宿主，并把“停收新调用”与“取消在途调用”分开。
    - 验收：oracle 测试在任意交错的崩溃、丢应答、并发、作废和重跑下，下面的不变量全部成立。
 2. **一次真实生成**：精选模型、fs 存储、`repl`、`job.*`、预算、最小的 `query`。
    - 先花几分钱实测 §11 的待验证项。
@@ -276,11 +280,11 @@ SQL 视图：`models`、`model_fields`、`rates`（目录），`tasks`、`attemp
 3. **看得见，换得了**：完整 `query`、`plan`、`config.*`、R2。
    - 验收：两个模型家族的 agent 零知识完成同一任务书；R2 与 fs 跑同一套存储契约测试。
 4. **云端接入**：发布两个包，`apps/pica` 改用它们，积分与加价移到 Convex 侧；`picaCloud` provider 与 `auth.*`；云端按尝试 id 幂等。
-5. **切换团队 CLI**：停收新的 YAML 清单，等在途的跑完，再删 Delta 的 `cli/` 和清单后端（`reconcile.ts`、`manifests` 等表）。外部 `fal/…` 模型也在这一步开放。
+5. **切换团队 CLI**：先查云端近期是否还有直接调用 `job.submit` 或 HTTP 接口的；有，就为它们保留旧身份的查找。再停收新的 YAML 清单，等在途的跑完，再删 Delta 的 `cli/` 和清单后端（`reconcile.ts`、`manifests` 等表）。外部 `fal/…` 模型也在这一步开放。
 
 第 5 步之前，Delta 里的旧 `pica` 照常可用，两边代码会短暂重复；这期间模型目录的改动只在本仓库做。
 
-不迁移云端的旧任务身份：旧清单在新 CLI 里跑不了，不会有人原样重跑；旧成品可以当素材引用。
+不迁移云端的旧任务身份：旧清单在新 CLI 里跑不了，不会有人原样重跑；旧成品可以当素材引用。Delta 仓库里除 `apps/pica` 自身外没有调用方，仓库外的由第 5 步检查。
 
 一处能力变化：旧清单由服务器一路推进到底，新脚本退出后只有已提交的那一步继续，下游要等下次运行。
 
@@ -291,7 +295,7 @@ SQL 视图：`models`、`model_fields`、`rates`（目录），`tasks`、`attemp
 - 一个外部请求最多被一次尝试认领。
 - 迟到、重复或作废后的回执，不改变任务当前结果，也不减少已记的花费。
 - 每个未完成的状态，都有自动推进或明确的命令出口。
-- 宿主终止本轮后，没有新的提交开始。
+- 宿主终止本轮后，没有新的提交开始；作废的尝试也不会再发出。
 
 ## 11. 已验证与待验证
 
