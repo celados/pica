@@ -101,17 +101,14 @@ async function runHfLogin(): Promise<void> {
 		encryptionKey: tokenCfg.encryptionKey,
 		...(metadataUrl ? { metadataUrl } : {}),
 		...(scope ? { scope } : {}),
-		onPrompt: (info) => {
-			console.error(`Open: ${info.verificationUri}`)
-			console.error(`Code: ${info.userCode}`)
-			if (info.verificationUriComplete) {
-				console.error(`Direct link: ${info.verificationUriComplete}`)
-			}
-			console.error(`Waiting for approval (expires in ${info.expiresIn}s)...`)
+		onUrl: (url) => {
+			console.error(
+				`Open in a browser on this machine, signed in as the account made for CI:\n${url}`,
+			)
 		},
 	})
 	console.error(
-		`Stored encrypted Higgsfield token: etag=${result.etag} clientId=${result.clientId} scope="${result.scope}" expiresAt=${new Date(result.expiresAt).toISOString()}`,
+		`Stored encrypted Higgsfield token: etag=${result.etag} scope="${result.scope}" expiresAt=${new Date(result.expiresAt).toISOString()}`,
 	)
 }
 

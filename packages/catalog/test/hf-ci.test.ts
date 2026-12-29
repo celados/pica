@@ -5,7 +5,7 @@ import {
 	WebStandardStreamableHTTPServerTransport,
 } from '@modelcontextprotocol/server'
 import { afterAll, describe, expect, test } from 'bun:test'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 
 import falFixtures from '../../fal/test/fixtures/openapi-samples.json' with { type: 'json' }
 import hfFixtures from '../../higgsfield/test/fixtures/higgsfield-samples.json' with { type: 'json' }
@@ -25,7 +25,6 @@ import {
 	R2TokenStore,
 	resolveHiggsfieldAccessToken,
 	signInHiggsfield,
-	type DevicePromptInfo,
 	type StoredHiggsfieldToken,
 } from '../src/hf-token.ts'
 import { MemoryCatalogStore, packageKeyFor } from '../src/store.ts'
@@ -45,7 +44,8 @@ const hfEstimates = hfFixtures.estimates as Record<
 
 type FakeClerkState = {
 	registeredClients: Array<{ clientId: string; body: Record<string, unknown> }>
-	devicePolls: number
+	/** PKCE challenge of each code not redeemed yet. */
+	codes: Map<string, { challenge: string; redirectUri: string }>
 	refreshCalls: number
 	activeAccessTokens: Set<string>
 	activeRefreshToken: string | null
@@ -58,7 +58,7 @@ type FakeClerkState = {
 function startFakeClerkServer() {
 	const state: FakeClerkState = {
 		registeredClients: [],
-		devicePolls: 0,
+		codes: new Map(),
 		refreshCalls: 0,
 		activeAccessTokens: new Set(),
 		activeRefreshToken: null,
@@ -83,17 +83,17 @@ function startFakeClerkServer() {
 					issuer: `${origin}/_clerk`,
 					token_endpoint: `${origin}/_clerk/oauth/token`,
 					registration_endpoint: `${origin}/_clerk/oauth/register`,
-					device_authorization_endpoint: `${origin}/_clerk/oauth/device_authorization`,
-					grant_types_supported: [
-						'urn:ietf:params:oauth:grant-type:device_code',
-						'refresh_token',
-					],
-					scopes_supported: ['offline_access'],
+					authorization_endpoint: `${origin}/_clerk/oauth/authorize`,
 				})
 			}
 
 			if (req.method === 'POST' && url.pathname === '/_clerk/oauth/register') {
 				const body = (await req.json()) as Record<string, unknown>
+				if (!Array.isArray(body.redirect_uris))
+					return Response.json(
+						{ error: 'invalid_redirect_uri' },
+						{ status: 400 },
+					)
 				const clientId = `dyn_client_${state.registeredClients.length + 1}`
 				state.registeredClients.push({ clientId, body })
 				return Response.json({
@@ -102,40 +102,34 @@ function startFakeClerkServer() {
 				})
 			}
 
-			if (
-				req.method === 'POST' &&
-				url.pathname === '/_clerk/oauth/device_authorization'
-			) {
-				const form = new URLSearchParams(await req.text())
-				const clientId = form.get('client_id')
-				if (!clientId) {
-					return Response.json({ error: 'invalid_client' }, { status: 400 })
-				}
-				return Response.json({
-					device_code: 'secret_device_code_never_print',
-					user_code: 'PICA-7429',
-					verification_uri: `${origin}/device`,
-					verification_uri_complete: `${origin}/device?user_code=PICA-7429`,
-					expires_in: 600,
-					interval: 1,
+			if (url.pathname === '/_clerk/oauth/authorize') {
+				const redirectUri = url.searchParams.get('redirect_uri')!
+				const code = randomBytes(8).toString('hex')
+				state.codes.set(code, {
+					challenge: url.searchParams.get('code_challenge')!,
+					redirectUri,
 				})
+				const back = new URL(redirectUri)
+				back.searchParams.set('state', url.searchParams.get('state')!)
+				back.searchParams.set('code', code)
+				return Response.redirect(back.toString())
 			}
 
 			if (req.method === 'POST' && url.pathname === '/_clerk/oauth/token') {
 				const form = new URLSearchParams(await req.text())
 				const grantType = form.get('grant_type')
 
-				if (grantType === 'urn:ietf:params:oauth:grant-type:device_code') {
-					state.devicePolls += 1
-					if (state.devicePolls === 1) {
-						return Response.json(
-							{ error: 'authorization_pending' },
-							{ status: 400 },
-						)
-					}
-					if (state.devicePolls === 2) {
-						return Response.json({ error: 'slow_down' }, { status: 400 })
-					}
+				if (grantType === 'authorization_code') {
+					const issued = state.codes.get(form.get('code') ?? '')
+					state.codes.delete(form.get('code') ?? '')
+					const challenge = createHash('sha256')
+						.update(form.get('code_verifier') ?? '')
+						.digest('base64url')
+					if (
+						issued?.challenge !== challenge ||
+						issued.redirectUri !== form.get('redirect_uri')
+					)
+						return Response.json({ error: 'invalid_grant' }, { status: 400 })
 					state.tokenSeq += 1
 					const access = `hf_access_${state.tokenSeq}`
 					const refresh = `hf_refresh_${state.tokenSeq}`
@@ -457,7 +451,7 @@ describe('Higgsfield encrypted token store and private bucket isolation', () => 
 })
 
 describe('Higgsfield OAuth sign-in, strict refresh order, and MCP over HTTP', () => {
-	test('sign-in via device code, reuse fresh token, two refreshes in a row, and end-to-end catalog publish', async () => {
+	test('sign-in in a browser, reuse fresh token, two refreshes in a row, and end-to-end catalog publish', async () => {
 		const clerk = startFakeClerkServer()
 		const mcp = startFakeHiggsfieldMcpServer((token) =>
 			Boolean(token && clerk.state.activeAccessTokens.has(token)),
@@ -467,36 +461,35 @@ describe('Higgsfield OAuth sign-in, strict refresh order, and MCP over HTTP', ()
 		const key = parseEncryptionKey(randomBytes(32).toString('base64'))
 		const tokenStore = new MemoryTokenStore()
 		let clockMs = Date.UTC(2026, 11, 30, 6, 0, 0)
-		const sleepCalls: number[] = []
-		const prompts: DevicePromptInfo[] = []
+		const shown: string[] = []
 
-		// 1. One-time sign-in: registers own client, handles pending + slow_down,
-		// prints user_code + verification_uri (never device_code), encrypts and stores.
+		// 1. One-time sign-in: registers own client, ignores a callback that is not
+		// ours, takes the code from the browser, encrypts and stores.
 		const signed = await signInHiggsfield({
 			store: tokenStore,
 			encryptionKey: key,
 			metadataUrl: clerk.metadataUrl,
 			now: () => clockMs,
-			sleep: async (ms) => {
-				sleepCalls.push(ms)
+			onUrl: (url) => {
+				shown.push(url)
+				const forged = new URL(new URL(url).searchParams.get('redirect_uri')!)
+				forged.search = 'code=stolen&state=guess'
+				void fetch(forged).then(async (answer) => {
+					expect(answer.status).toBe(404)
+					await fetch(url)
+				})
 			},
-			onPrompt: (info) => prompts.push(info),
 		})
 		expect(clerk.state.registeredClients).toHaveLength(1)
 		expect(clerk.state.registeredClients[0]!.body).toMatchObject({
-			grant_types: [
-				'urn:ietf:params:oauth:grant-type:device_code',
-				'refresh_token',
-			],
+			grant_types: ['authorization_code', 'refresh_token'],
 			token_endpoint_auth_method: 'none',
-			scope: 'offline_access',
+			scope: 'openid email offline_access',
 		})
-		expect(prompts).toHaveLength(1)
-		expect(prompts[0]!.userCode).toBe('PICA-7429')
-		expect(prompts[0]!.verificationUri).toContain('/device')
-		expect(JSON.stringify(prompts[0])).not.toContain('secret_device_code')
-		// First poll waited 1s, second waited 1s, third waited 6s after slow_down (+5s).
-		expect(sleepCalls).toEqual([1000, 1000, 6000])
+		expect(shown).toHaveLength(1)
+		expect(new URL(shown[0]!).searchParams.get('resource')).toBe(
+			'https://mcp.higgsfield.ai/mcp',
+		)
 		expect(tokenStore.current).not.toBeNull()
 		expect(signed.etag).toBe(tokenStore.current!.etag)
 
@@ -574,6 +567,8 @@ describe('Higgsfield OAuth sign-in, strict refresh order, and MCP over HTTP', ()
 					tags: ['test'],
 					releasedAt: '2026-12-01T00:00:00Z',
 					updatedAt: '2026-12-01T00:00:00Z',
+					retiresAt: null,
+					replacement: null,
 					family: 'acme',
 					kind: 'inference',
 					license: 'commercial',
@@ -626,7 +621,7 @@ describe('Higgsfield OAuth sign-in, strict refresh order, and MCP over HTTP', ()
 		}
 	})
 
-	test('lost If-Match race and write failure stop immediately without retrying refresh or starting collection', async () => {
+	test('a lost race or a store that stays down stops the run, and a write is repeated without another refresh', async () => {
 		const clerk = startFakeClerkServer()
 		serversToClose.push(clerk.server)
 
@@ -639,8 +634,7 @@ describe('Higgsfield OAuth sign-in, strict refresh order, and MCP over HTTP', ()
 			encryptionKey: key,
 			metadataUrl: clerk.metadataUrl,
 			now: () => baseNow,
-			sleep: async () => {},
-			onPrompt: () => {},
+			onUrl: (url) => void fetch(url),
 		})
 
 		// Simulate another runner updating the object right before our If-Match PUT.
@@ -671,8 +665,7 @@ describe('Higgsfield OAuth sign-in, strict refresh order, and MCP over HTTP', ()
 			encryptionKey: key,
 			metadataUrl: clerk.metadataUrl,
 			now: () => baseNow,
-			sleep: async () => {},
-			onPrompt: () => {},
+			onUrl: (url) => void fetch(url),
 		})
 		const refreshesBeforeWriteFail = clerk.state.refreshCalls
 		failingStore.onBeforePut = () => {
@@ -687,6 +680,32 @@ describe('Higgsfield OAuth sign-in, strict refresh order, and MCP over HTTP', ()
 			}),
 		).rejects.toThrow(/R2 503/u)
 		expect(clerk.state.refreshCalls).toBe(refreshesBeforeWriteFail + 1)
+
+		// A write that landed but whose answer was lost is found by its bytes.
+		const flaky = new MemoryTokenStore()
+		await signInHiggsfield({
+			store: flaky,
+			encryptionKey: key,
+			metadataUrl: clerk.metadataUrl,
+			now: () => baseNow,
+			onUrl: (url) => void fetch(url),
+		})
+		const put = flaky.putConditional.bind(flaky)
+		let lost = 0
+		flaky.putConditional = async (bytes, etag) => {
+			const answer = await put(bytes, etag)
+			if (lost++ === 0) throw new Error('connection reset')
+			return answer
+		}
+		const calls = clerk.state.refreshCalls
+		const kept = await resolveHiggsfieldAccessToken({
+			store: flaky,
+			encryptionKey: key,
+			forceRefresh: true,
+			now: () => baseNow + 1000,
+		})
+		expect(kept.etag).toBe(flaky.current!.etag)
+		expect(clerk.state.refreshCalls).toBe(calls + 1)
 	})
 
 	test('dead/revoked login stops with sign-in hint, hides secrets, and MCP 401 returns not_run(auth)', async () => {
@@ -703,8 +722,7 @@ describe('Higgsfield OAuth sign-in, strict refresh order, and MCP over HTTP', ()
 			encryptionKey: key,
 			metadataUrl: clerk.metadataUrl,
 			now: () => baseNow,
-			sleep: async () => {},
-			onPrompt: () => {},
+			onUrl: (url) => void fetch(url),
 		})
 
 		// Revoke grant on the authorization server.
@@ -731,8 +749,7 @@ describe('Higgsfield OAuth sign-in, strict refresh order, and MCP over HTTP', ()
 			encryptionKey: key,
 			metadataUrl: clerk.metadataUrl,
 			now: () => baseNow + 2000,
-			sleep: async () => {},
-			onPrompt: () => {},
+			onUrl: (url) => void fetch(url),
 		})
 		expect(resigned.etag).not.toBe(prevEtag)
 		const revived = await resolveHiggsfieldAccessToken({

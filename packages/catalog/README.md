@@ -42,7 +42,8 @@ bucket. After publishing, old `.json.zst` files beyond the newest 30 are pruned
   ten requests a minute per key (measured 2026-12-30), and live quotes share that
   limit. Each hourly run therefore reads the prices of new and changed models and
   of a 24th of the others: every price is read once a day. An older price is
-  harmless, a paid request is always quoted live.
+  harmless: a paid request asks for the live one, and falls back to this only when
+  fal turns the read away.
 - **Higgsfield default credits**: Higgsfield can also change a model's credit
   price without changing its schema in `models_explore(list)`. Re-estimating
   every model on every run would add unnecessary traffic on the single CI
@@ -78,41 +79,38 @@ to free read-only tools (`models_explore`, `estimate_*_cost`).
   3. Otherwise refresh **once** against Clerk's token endpoint and write the
      re-encrypted object back immediately with `If-Match`.
   4. Only after that write succeeds, connect to MCP and collect. A lost race
-     (`412`/`409`) or write error stops the run immediately — it never refreshes
-     again with the old token.
+     (`412`/`409`) stops the run, as does a write that failed three times — it never
+     refreshes again with the old token.
 
 ### One-time sign-in (and recovery after a dead login)
 
-Never copy a login from `mcpx`. Register a dedicated OAuth client via device
-code using the dedicated Higgsfield catalog account. Keep the private R2 and
-encryption key in a `latch` env template (never pass secrets on argv):
+Never copy a login from `mcpx`. The command registers a client of its own and
+waits on loopback for the browser, so run it on the machine whose browser is
+signed in to the account made for CI (Higgsfield grants self-registered clients
+no device code, 2026-12-30). The key of the
+private bucket (`celados-pica-catalog-auth`) and the encryption key come from the
+vault item `pica / production / catalog-hf-login`; the repository secrets of the
+same names hold copies for CI:
 
 ```sh
-# Required env:
-#   HF_TOKEN_R2_ENDPOINT (or R2_ENDPOINT)
-#   HF_TOKEN_R2_BUCKET        (dedicated private bucket, never celados-static)
-#   HF_TOKEN_R2_ACCESS_KEY_ID
-#   HF_TOKEN_R2_SECRET_ACCESS_KEY
-#   HF_TOKEN_KEY              (32-byte key from `openssl rand -base64 32`)
-latch run <hf-token-env-file> -- bun run packages/catalog/src/main.ts --hf-login
+latch --profile agent run packages/catalog/hf-login.env.tpl -- bun run packages/catalog/src/main.ts --hf-login
 ```
 
-Open the printed URL, enter the user code, approve as the dedicated CI account,
-and the command encrypts and stores the object in R2.
+Open the printed URL and approve; the command encrypts and stores the object.
 
 ### Before turning on `catalog-hf.yml`
 
 1. **Two refreshes in a row against the real server, each read back from R2**:
    ```sh
-   latch run <hf-token-env-file> -- bun run packages/catalog/src/main.ts --hf-refresh
-   latch run <hf-token-env-file> -- bun run packages/catalog/src/main.ts --hf-refresh
+   latch --profile agent run packages/catalog/hf-login.env.tpl -- bun run packages/catalog/src/main.ts --hf-refresh
+   latch --profile agent run packages/catalog/hf-login.env.tpl -- bun run packages/catalog/src/main.ts --hf-refresh
    ```
    Both runs must print `Refreshed and verified Higgsfield token: etag=...` with
    distinct ETags.
 2. **Compare what the new account sees with the published `hf` rows** (model
    count, schemas, and every model's `defaultCredits`), without publishing:
    ```sh
-   latch run <static-r2-and-hf-token-env-file> -- \
+   latch --profile agent run packages/catalog/hf-login.env.tpl -- \
      bun run packages/catalog/src/main.ts --only hf --dry-run --reestimate-all --out /tmp/hf-compare
    ```
    Inspect `added`, `changed`, `gone`, and `models={"fal":...,"hf":...}`. If a
@@ -131,7 +129,7 @@ bun run packages/catalog/src/main.ts --dry-run --only fal
 HF_ACCOUNT=<account> bun run packages/catalog/src/main.ts --dry-run --only hf
 
 # Higgsfield via CI's private R2 token (unset HF_ACCOUNT)
-latch run <hf-token-env-file> -- bun run packages/catalog/src/main.ts --dry-run --only hf
+latch --profile agent run packages/catalog/hf-login.env.tpl -- bun run packages/catalog/src/main.ts --dry-run --only hf
 ```
 
 Add `--out <dir>` to write `<sha256>.json.zst` and `latest.json` locally, and
@@ -179,8 +177,7 @@ Both resolve automatically on the first succeeding run of their own workflow.
 2. Identify the failure stage:
    - **Higgsfield dead login (`Higgsfield OAuth refresh failed` / `HTTP_UNAUTHORIZED` / `No Higgsfield token found`)**:
      old `hf` rows stay published untouched. Sign in again with the command in
-     the alert's `next` field (`bun run packages/catalog/src/main.ts --hf-login`
-     under `latch run <hf-token-env-file> --`), then dispatch
+     the alert's `next` field, then dispatch
      `gh workflow run catalog-hf.yml`.
    - **Higgsfield token ETag conflict (`lost If-Match race`)**:
      two writers touched the token object simultaneously. Wait a moment and

@@ -18,11 +18,13 @@ import {
 
 const DEFAULT_HF_OAUTH_METADATA_URL =
 	'https://higgsfield.ai/_clerk/.well-known/oauth-authorization-server'
-const DEFAULT_HF_OAUTH_SCOPE = 'offline_access'
+// What the MCP server asks for in its `www-authenticate` header.
+const DEFAULT_HF_OAUTH_SCOPE = 'openid email offline_access'
 const DEFAULT_HF_TOKEN_KEY = 'higgsfield/oauth-token.enc'
 const DEFAULT_MIN_REMAINING_MS = 30 * 60_000
 
-const DEVICE_CODE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code'
+const HF_RESOURCE = 'https://mcp.higgsfield.ai/mcp'
+const SIGN_IN_TIMEOUT_MS = 10 * 60_000
 const PUBLIC_STATIC_BUCKET = 'celados-static'
 const BLOB_VERSION = 1
 const IV_BYTES = 12
@@ -68,14 +70,6 @@ type ResolvedHiggsfieldToken = {
 	refreshed: boolean
 	expiresAt: number
 	etag: string
-}
-
-export type DevicePromptInfo = {
-	verificationUri: string
-	verificationUriComplete?: string
-	userCode: string
-	expiresIn: number
-	interval: number
 }
 
 function combineSignal(
@@ -422,7 +416,7 @@ type OAuthServerMetadata = {
 	issuer: string
 	tokenEndpoint: string
 	registrationEndpoint: string
-	deviceAuthorizationEndpoint: string
+	authorizationEndpoint: string
 }
 
 function needStringField(
@@ -466,13 +460,25 @@ async function discoverAuthServer(
 			'registration_endpoint',
 			'OAuth metadata',
 		),
-		deviceAuthorizationEndpoint: needStringField(
+		authorizationEndpoint: needStringField(
 			body,
-			'device_authorization_endpoint',
+			'authorization_endpoint',
 			'OAuth metadata',
 		),
 	}
 }
+
+/** Clerk may answer a public registration with a secret; it is then expected. */
+const tokenHeaders = (client: {
+	clientId: string
+	clientSecret?: string
+}): Record<string, string> => ({
+	'content-type': 'application/x-www-form-urlencoded',
+	accept: 'application/json',
+	...(client.clientSecret
+		? { authorization: basicAuthHeader(client.clientId, client.clientSecret) }
+		: {}),
+})
 
 function basicAuthHeader(clientId: string, clientSecret: string): string {
 	return `Basic ${Buffer.from(`${clientId}:${clientSecret}`, 'utf8').toString('base64')}`
@@ -480,7 +486,7 @@ function basicAuthHeader(clientId: string, clientSecret: string): string {
 
 async function registerDynamicClient(options: {
 	registrationEndpoint: string
-	clientName: string
+	redirectUri: string
 	scope: string
 	fetchImpl: FetchLike
 	signal?: AbortSignal
@@ -492,8 +498,10 @@ async function registerDynamicClient(options: {
 			accept: 'application/json',
 		},
 		body: JSON.stringify({
-			client_name: options.clientName,
-			grant_types: [DEVICE_CODE_GRANT, 'refresh_token'],
+			client_name: 'pica-catalog-ci',
+			redirect_uris: [options.redirectUri],
+			grant_types: ['authorization_code', 'refresh_token'],
+			response_types: ['code'],
 			token_endpoint_auth_method: 'none',
 			scope: options.scope,
 		}),
@@ -589,205 +597,134 @@ function oauthErrorInfo(body: unknown): {
 	}
 }
 
-async function sleepWithSignal(
-	ms: number,
-	signal?: AbortSignal,
-): Promise<void> {
-	if (ms <= 0) return
-	signal?.throwIfAborted()
-	await new Promise<void>((resolve, reject) => {
-		const timer = setTimeout(() => {
-			signal?.removeEventListener('abort', onAbort)
-			resolve()
-		}, ms)
-		const onAbort = () => {
-			clearTimeout(timer)
-			reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'))
-		}
-		signal?.addEventListener('abort', onAbort, { once: true })
-	})
-}
-
 type SignInHiggsfieldOptions = {
 	store: TokenStore
 	encryptionKey: Uint8Array
 	metadataUrl?: string
 	scope?: string
-	clientName?: string
 	fetch?: FetchLike
 	now?: () => number
-	sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
-	signal?: AbortSignal
-	onPrompt: (info: DevicePromptInfo) => void
+	/** Shows a person the page to approve on, in a browser on this machine. */
+	onUrl: (url: string) => void
+}
+
+/** Waits on loopback for the browser to come back with a code. */
+function listenForCode(state: string): {
+	redirectUri: string
+	code: Promise<string>
+	stop: () => void
+} {
+	const { promise, resolve, reject } = Promise.withResolvers<string>()
+	const timer = setTimeout(
+		() =>
+			reject(new Error('Nobody approved the sign-in in time; run it again.')),
+		SIGN_IN_TIMEOUT_MS,
+	)
+	const server = Bun.serve({
+		hostname: '127.0.0.1',
+		port: 0,
+		fetch(request) {
+			const { pathname, searchParams } = new URL(request.url)
+			if (pathname !== '/callback' || searchParams.get('state') !== state)
+				return new Response('Not found', { status: 404 })
+			const code = searchParams.get('code')
+			if (code) {
+				resolve(code)
+				return new Response('Signed in. You can close this page.')
+			}
+			reject(
+				new Error(
+					`Sign-in was refused: ${searchParams.get('error') ?? 'no code came back'}`,
+				),
+			)
+			return new Response('Sign-in was refused.', { status: 400 })
+		},
+	})
+	return {
+		redirectUri: `http://127.0.0.1:${server.port}/callback`,
+		code: promise,
+		stop: () => {
+			clearTimeout(timer)
+			void server.stop()
+		},
+	}
 }
 
 /**
- * Interactive one-time sign-in for CI's dedicated Higgsfield account:
- * discovers Clerk's OAuth endpoints, registers a dedicated public client,
- * runs RFC 8628 device authorization, encrypts the grant with AES-256-GCM,
- * and stores it in the private R2 bucket with conditional PUT.
+ * One-time sign-in of the account made for CI: registers a client of its own,
+ * takes a person through the browser (authorization code with PKCE; Higgsfield
+ * gives self-registered clients no device code), and stores the encrypted grant.
  */
 export async function signInHiggsfield(
 	options: SignInHiggsfieldOptions,
-): Promise<{
-	etag: string
-	expiresAt: number
-	clientId: string
-	scope: string
-}> {
+): Promise<{ etag: string; expiresAt: number; scope: string }> {
 	const fetchImpl = options.fetch ?? fetch
 	const now = options.now ?? (() => Date.now())
-	const sleep = options.sleep ?? sleepWithSignal
-	const metadataUrl = options.metadataUrl ?? DEFAULT_HF_OAUTH_METADATA_URL
 	const scope = options.scope ?? DEFAULT_HF_OAUTH_SCOPE
-	const clientName = options.clientName ?? 'pica-catalog-ci'
-
-	const meta = await discoverAuthServer(metadataUrl, fetchImpl, options.signal)
-	const client = await registerDynamicClient({
-		registrationEndpoint: meta.registrationEndpoint,
-		clientName,
-		scope,
+	const meta = await discoverAuthServer(
+		options.metadataUrl ?? DEFAULT_HF_OAUTH_METADATA_URL,
 		fetchImpl,
-		signal: options.signal,
-	})
+	)
 
-	const deviceForm = new URLSearchParams({
-		client_id: client.clientId,
-		scope,
-	})
-	const deviceHeaders: Record<string, string> = {
-		'content-type': 'application/x-www-form-urlencoded',
-		accept: 'application/json',
-		...(client.clientSecret
-			? { authorization: basicAuthHeader(client.clientId, client.clientSecret) }
-			: {}),
+	const state = randomBytes(16).toString('base64url')
+	const verifier = randomBytes(32).toString('base64url')
+	const listener = listenForCode(state)
+	const { redirectUri } = listener
+	// A refusal can arrive before anyone awaits it.
+	listener.code.catch(() => {})
+	let client: { clientId: string; clientSecret?: string }
+	let code: string
+	try {
+		client = await registerDynamicClient({
+			registrationEndpoint: meta.registrationEndpoint,
+			redirectUri,
+			scope,
+			fetchImpl,
+		})
+		const url = new URL(meta.authorizationEndpoint)
+		url.search = new URLSearchParams({
+			response_type: 'code',
+			client_id: client.clientId,
+			redirect_uri: redirectUri,
+			scope,
+			state,
+			code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+			code_challenge_method: 'S256',
+			resource: HF_RESOURCE,
+			prompt: 'consent',
+		}).toString()
+		options.onUrl(url.toString())
+		code = await listener.code
+	} finally {
+		listener.stop()
 	}
-	const deviceResp = await fetchImpl(meta.deviceAuthorizationEndpoint, {
+
+	const response = await fetchImpl(meta.tokenEndpoint, {
 		method: 'POST',
-		headers: deviceHeaders,
-		body: deviceForm.toString(),
-		signal: combineSignal(options.signal, REQUEST_TIMEOUT_MS),
+		headers: tokenHeaders(client),
+		body: new URLSearchParams({
+			grant_type: 'authorization_code',
+			code,
+			redirect_uri: redirectUri,
+			client_id: client.clientId,
+			code_verifier: verifier,
+			resource: HF_RESOURCE,
+		}).toString(),
+		signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 		redirect: 'error',
 	})
-	if (!deviceResp.ok) {
-		const errBody = await readJsonSafe(deviceResp)
-		const err = oauthErrorInfo(errBody)
+	const body = await readJsonSafe(response)
+	if (!response.ok) {
+		const err = oauthErrorInfo(body)
 		throw new Error(
 			sanitizeSecrets(
-				`Device authorization request failed (${deviceResp.status}): ${err.code ?? 'error'}${err.description ? ` - ${err.description}` : ''}`,
-				[client.clientSecret],
+				`Sign-in token exchange failed (${response.status}): ${err.code ?? 'error'}${err.description ? ` - ${err.description}` : ''}`,
+				[code, verifier, client.clientSecret],
 			),
 		)
 	}
-	const deviceBody: unknown = await deviceResp.json()
-	if (!isRecord(deviceBody)) {
-		throw new Error('Device authorization endpoint returned non-object JSON.')
-	}
-	const deviceCode = needStringField(
-		deviceBody,
-		'device_code',
-		'Device authorization',
-	)
-	const userCode = needStringField(
-		deviceBody,
-		'user_code',
-		'Device authorization',
-	)
-	const verificationUri = needStringField(
-		deviceBody,
-		'verification_uri',
-		'Device authorization',
-	)
-	const verificationUriComplete =
-		typeof deviceBody.verification_uri_complete === 'string' &&
-		deviceBody.verification_uri_complete.trim().length > 0
-			? deviceBody.verification_uri_complete.trim()
-			: undefined
-	const expiresIn =
-		typeof deviceBody.expires_in === 'number' &&
-		Number.isFinite(deviceBody.expires_in) &&
-		deviceBody.expires_in > 0
-			? deviceBody.expires_in
-			: 600
-	let intervalSec =
-		typeof deviceBody.interval === 'number' &&
-		Number.isFinite(deviceBody.interval) &&
-		deviceBody.interval > 0
-			? deviceBody.interval
-			: 5
-
-	options.onPrompt({
-		verificationUri,
-		...(verificationUriComplete ? { verificationUriComplete } : {}),
-		userCode,
-		expiresIn,
-		interval: intervalSec,
-	})
-
-	const deadline = now() + expiresIn * 1000
-	let tokenResult: OAuthTokenResponse | null = null
-
-	while (now() < deadline) {
-		await sleep(intervalSec * 1000, options.signal)
-		const pollForm = new URLSearchParams({
-			grant_type: DEVICE_CODE_GRANT,
-			device_code: deviceCode,
-			client_id: client.clientId,
-		})
-		const pollHeaders: Record<string, string> = {
-			'content-type': 'application/x-www-form-urlencoded',
-			accept: 'application/json',
-			...(client.clientSecret
-				? {
-						authorization: basicAuthHeader(
-							client.clientId,
-							client.clientSecret,
-						),
-					}
-				: {}),
-		}
-		const pollResp = await fetchImpl(meta.tokenEndpoint, {
-			method: 'POST',
-			headers: pollHeaders,
-			body: pollForm.toString(),
-			signal: combineSignal(options.signal, REQUEST_TIMEOUT_MS),
-			redirect: 'error',
-		})
-		const pollBody = await readJsonSafe(pollResp)
-		if (pollResp.ok) {
-			tokenResult = parseTokenResponse(pollBody, 'Device token exchange')
-			break
-		}
-		const err = oauthErrorInfo(pollBody)
-		if (err.code === 'authorization_pending') {
-			continue
-		}
-		if (err.code === 'slow_down') {
-			intervalSec += 5
-			continue
-		}
-		if (err.code === 'access_denied') {
-			throw new Error('Device authorization was denied by the user.')
-		}
-		if (err.code === 'expired_token') {
-			throw new Error(
-				'Device code expired before sign-in completed; run the sign-in command again.',
-			)
-		}
-		throw new Error(
-			sanitizeSecrets(
-				`Device token exchange failed (${pollResp.status}): ${err.code ?? 'error'}${err.description ? ` - ${err.description}` : ''}`,
-				[deviceCode, client.clientSecret],
-			),
-		)
-	}
-
-	if (!tokenResult) {
-		throw new Error(
-			'Device code expired before sign-in completed; run the sign-in command again.',
-		)
-	}
-	if (!tokenResult.refreshToken) {
+	const tokens = parseTokenResponse(body, 'Sign-in token exchange')
+	if (!tokens.refreshToken) {
 		throw new Error(
 			'Authorization server did not return a refresh_token; ensure offline_access scope is granted.',
 		)
@@ -798,32 +735,47 @@ export async function signInHiggsfield(
 		version: 1,
 		issuer: meta.issuer,
 		tokenEndpoint: meta.tokenEndpoint,
-		clientId: client.clientId,
-		...(client.clientSecret ? { clientSecret: client.clientSecret } : {}),
-		scope: tokenResult.scope ?? scope,
-		accessToken: tokenResult.accessToken,
-		refreshToken: tokenResult.refreshToken,
-		expiresAt: issuedAt + tokenResult.expiresInSec * 1000,
+		...client,
+		scope: tokens.scope ?? scope,
+		accessToken: tokens.accessToken,
+		refreshToken: tokens.refreshToken,
+		expiresAt: issuedAt + tokens.expiresInSec * 1000,
 		updatedAt: new Date(issuedAt).toISOString(),
 	}
-	const encrypted = encryptTokenRecord(record, options.encryptionKey)
-	const existing = await options.store.get(options.signal)
-	const put = await options.store.putConditional(
-		encrypted,
+	const existing = await options.store.get()
+	const etag = await writeBack(
+		options.store,
+		encryptTokenRecord(record, options.encryptionKey),
 		existing?.etag ?? null,
-		options.signal,
 	)
-	if (!put.ok) {
-		throw new Error(
-			'Higgsfield token object changed concurrently while saving sign-in; re-run sign-in.',
-		)
-	}
+	return { etag, expiresAt: record.expiresAt, scope: record.scope }
+}
 
-	return {
-		etag: put.etag,
-		expiresAt: record.expiresAt,
-		clientId: record.clientId,
-		scope: record.scope,
+/**
+ * The grant is single-use, so losing this write means a person signs in again:
+ * the same bytes are sent up to three times. A write that landed without an
+ * answer shows as a conflict with our own bytes.
+ */
+async function writeBack(
+	store: TokenStore,
+	bytes: Uint8Array,
+	expectedEtag: string | null,
+): Promise<string> {
+	for (let attempt = 1; ; attempt += 1) {
+		try {
+			const put = await store.putConditional(bytes, expectedEtag)
+			if (put.ok) return put.etag
+			const there = attempt > 1 ? await store.get() : null
+			if (there && Buffer.from(there.bytes).equals(Buffer.from(bytes)))
+				return there.etag
+		} catch (error) {
+			if (attempt === 3) throw error
+			await Bun.sleep(attempt * 500)
+			continue
+		}
+		throw new Error(
+			'Higgsfield token object changed since it was read (lost If-Match race); stopping without another refresh.',
+		)
 	}
 }
 
@@ -847,7 +799,7 @@ type ResolveHiggsfieldTokenOptions = {
  * 3. Else refresh ONCE against `tokenEndpoint` (never retrying).
  * 4. Encrypt and write back immediately with `If-Match: <etag>`.
  * 5. Only after that write succeeds, return the new access token.
- *    Any conflict or write failure throws immediately without another refresh.
+ *    A conflict or a write that keeps failing throws, without another refresh.
  */
 export async function resolveHiggsfieldAccessToken(
 	options: ResolveHiggsfieldTokenOptions,
@@ -881,22 +833,9 @@ export async function resolveHiggsfieldAccessToken(
 		refresh_token: current.refreshToken,
 		client_id: current.clientId,
 	})
-	const headers: Record<string, string> = {
-		'content-type': 'application/x-www-form-urlencoded',
-		accept: 'application/json',
-		...(current.clientSecret
-			? {
-					authorization: basicAuthHeader(
-						current.clientId,
-						current.clientSecret,
-					),
-				}
-			: {}),
-	}
-
 	const response = await fetchImpl(current.tokenEndpoint, {
 		method: 'POST',
-		headers,
+		headers: tokenHeaders(current),
 		body: form.toString(),
 		signal: combineSignal(options.signal, REQUEST_TIMEOUT_MS),
 		redirect: 'error',
@@ -923,22 +862,16 @@ export async function resolveHiggsfieldAccessToken(
 		updatedAt: new Date(refreshedAt).toISOString(),
 	}
 
-	const encrypted = encryptTokenRecord(nextRecord, options.encryptionKey)
-	const put = await options.store.putConditional(
-		encrypted,
+	const etag = await writeBack(
+		options.store,
+		encryptTokenRecord(nextRecord, options.encryptionKey),
 		stored.etag,
-		options.signal,
 	)
-	if (!put.ok) {
-		throw new Error(
-			'Higgsfield token ETag changed during refresh (lost If-Match race); stopping without retrying refresh or collecting.',
-		)
-	}
 
 	return {
 		accessToken: nextRecord.accessToken,
 		refreshed: true,
 		expiresAt: nextRecord.expiresAt,
-		etag: put.etag,
+		etag,
 	}
 }

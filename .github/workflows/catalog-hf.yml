@@ -71,5 +71,5 @@ jobs:
           ALERT_KEY: pica-catalog-hf
           ALERT_LABEL: Pica Higgsfield catalog
           ALERT_REMIND_EVERY_RUNS: '4'
-          ALERT_NEXT: 'bun run packages/catalog/src/main.ts --hf-login'
+          ALERT_NEXT: 'latch --profile agent run packages/catalog/hf-login.env.tpl -- bun run packages/catalog/src/main.ts --hf-login'
         run: bun packages/catalog/src/alert.ts
