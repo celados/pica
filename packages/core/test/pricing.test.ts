@@ -51,6 +51,24 @@ describe('costNanoUsd and quoteOf', () => {
 		expect(costDrift(105, 100)).toBeCloseTo(0.05, 6)
 		expect(costDrift(100, 0)).toBeNull()
 	})
+
+	it('prices credit-metered rate cards for non-fal providers', () => {
+		const creditCard: RateCard = {
+			version: 'hf:nano_banana_3:2026-12-29',
+			source: {
+				provider: 'hf',
+				url: 'https://higgsfield.ai/models/nano_banana_3',
+				verifiedAt: '2026-12-29',
+			},
+			baseUsd: 0,
+			rates: [{ meter: 'credit', unitUsd: 0.02 }],
+		}
+		const quote = quoteOf(creditCard, {
+			usage: [{ meter: 'credit', quantity: 0.75 }],
+			bound: 'exact',
+		})
+		expect(quote.nanoUsd).toBe(15_000_000)
+	})
 })
 
 describe('external fal rate cards', () => {

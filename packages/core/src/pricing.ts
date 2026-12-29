@@ -11,6 +11,7 @@ type Meter =
 	| 'character'
 	| 'token'
 	| 'request'
+	| 'credit'
 
 export type Usage = {
 	meter: Meter
@@ -30,9 +31,9 @@ type Rate = {
 
 /** A provider's price list for one model, frozen on each task at submit. */
 export type RateCard = {
-	/** `fal:<model>:<YYYY-MM-DD>`: changes whenever a rate changes. */
+	/** `<provider>:<model>:<YYYY-MM-DD>`: changes whenever a rate changes. */
 	version: string
-	source: { provider: 'fal'; url: string; verifiedAt: string }
+	source: { provider: string; url: string; verifiedAt: string }
 	/** Per request, whatever the usage. */
 	baseUsd: number
 	rates: Rate[]

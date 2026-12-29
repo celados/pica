@@ -391,9 +391,9 @@ type Job<Response> = {
 4. **Higgsfield**（与第 3 步并行）：写作 `hf:<model>`，`higgsfield({ account })`，两个账号都用上（§6 的换账号规则）。
    - **经 `mcpx` 调用**，它已经持有两个账号的授权，每次调用都指定账号；Pica 不自己做 OAuth。调用层可替换，以后能换成直连。
    - `generate_{image,video,audio,3d}` 只是提交通道，真正的模型在 `params.model`；按模型的输出类型选工具，签名取自 `models_explore`。`*_batch` 不用：每个任务要有自己的身份和花费。
-   - `medias[].value` 填 `File`，提交前换成它的素材 id。素材 id 只属于一个账号，换账号要重传。报价用 `estimate_*_cost`，实际花费取 `job_status` 的 credits，按配置里“一个 credit 值多少美元”折算。
-   - 不收 `model: "auto"` 和大于 1 的 `count`、`batch_size`（用 `take`）。付款方式放账号配置，不放模型参数。
-   - 未定：应答丢失后怎么对账。历史里的参数已补上默认值，不能直接比较；先试把尝试 id 放进 `run_id`。查不到就停在 `unknown`。
+   - `medias[].value` 填 `File`，提交前换成它的素材 id。素材 id 只属于一个账号，换账号要重传。报价用 `estimate_*_cost`，实际花费取 `job_status` 的 credits，按配置里“一个 credit 值多少美元”折算，经 core 的 `credit` meter 进统一 `RateCard`。
+   - 不收 `model: "auto"` 和大于 1 的 `count`、`batch_size`（用 `take`）。付款方式放账号配置，不放模型参数；调用 `generate_{image,video,audio}` 时显式传 `use_unlim: false`，避免返回 `unlim_choice` 追问而非提交。
+   - 对账：只读实查 `show_generations`、`job_status`（含 `raw_data: true`）与 `prepare_generation` 均无 `run_id` 字段，且 `params` 已由服务端补全默认值、改写 `medias[].role`、填充随机 `seed`，无法可靠认领；`recover.lookup` 返回空列表，应答丢失停在 `unknown`，不冒误认领风险（传 `run_id` 是否回显待付费实测验证）。
 5. **云端接入**：发布两个包，`apps/pica` 改用它们，积分与加价移到 Convex 侧；`picaCloud` provider 与 `auth.*`；云端按尝试 id 幂等。
 6. **切换团队 CLI**：先查云端近期是否还有直接调用 `job.submit` 或 HTTP 接口的；有，就为它们保留旧身份的查找。再停收新的 YAML 清单，等在途的跑完，再删 Delta 的 `cli/` 和清单后端（`reconcile.ts`、`manifests` 等表）。
 

@@ -43,6 +43,14 @@
         "@celados/pica-core": "workspace:*",
       },
     },
+    "packages/higgsfield": {
+      "name": "@celados/pica-higgsfield",
+      "version": "0.1.0",
+      "dependencies": {
+        "@celados/pica-core": "workspace:*",
+        "yaml": "^2.9.1",
+      },
+    },
   },
   "packages": {
     "@babel/code-frame": ["@babel/code-frame@7.29.20", "", { "dependencies": { "@babel/helper-validator-identifier": "^7.29.20", "js-tokens": "^4.0.0", "picocolors": "^1.1.1" } }, "sha512-ftjFDL2cqMzvvK/x59SijatQjZM4E3T3bPdE7SyLerjEKvoVwQ6KZHGNqadPM75GWCIWNf6oH5HhF+0zP1bVIA=="],
@@ -66,6 +74,8 @@
     "@celados/pica-core": ["@celados/pica-core@workspace:packages/core"],
 
     "@celados/pica-fal": ["@celados/pica-fal@workspace:packages/fal"],
+
+    "@celados/pica-higgsfield": ["@celados/pica-higgsfield@workspace:packages/higgsfield"],
 
     "@fallow-cli/darwin-arm64": ["@fallow-cli/darwin-arm64@4.1.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-25F7pk3sz8J2w6CLmikfCCp7wbNqmW5Q+wIWUqMcZKj9b7B0mb1dNHA4ZRnQG1e42/ZfwafAnq0oa608fvicSw=="],
 
