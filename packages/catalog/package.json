@@ -7,6 +7,10 @@
 	"dependencies": {
 		"@celados/pica-core": "workspace:*",
 		"@celados/pica-fal": "workspace:*",
-		"@celados/pica-higgsfield": "workspace:*"
+		"@celados/pica-higgsfield": "workspace:*",
+		"@modelcontextprotocol/client": "^2.6.0"
+	},
+	"devDependencies": {
+		"@modelcontextprotocol/server": "^2.6.0"
 	}
 }

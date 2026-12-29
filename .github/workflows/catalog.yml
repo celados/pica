@@ -2,7 +2,7 @@ name: Catalog
 
 # Builds the fal slice of Pica's public model catalog incrementally and
 # publishes to Cloudflare R2 (`celados-static` under `pica/catalog/v1/`).
-# Higgsfield (`--only hf`) runs separately on a host that keeps an mcpx login.
+# Higgsfield (`--only hf`) runs in its own workflow (`catalog-hf.yml`).
 on:
   schedule:
     - cron: '17 * * * *'

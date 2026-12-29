@@ -1,3 +1,5 @@
+import type { HiggsfieldCall } from '@celados/pica-higgsfield/transport'
+
 import { mcpxCall } from '@celados/pica-higgsfield/mcpx'
 
 import {
@@ -6,6 +8,17 @@ import {
 	publishSeedDirectory,
 	readSeedDir,
 } from './build.ts'
+import {
+	createHiggsfieldHttpCall,
+	type HiggsfieldHttpSession,
+} from './hf-mcp.ts'
+import {
+	decryptTokenRecord,
+	parseEncryptionKey,
+	R2TokenStore,
+	resolveHiggsfieldAccessToken,
+	signInHiggsfield,
+} from './hf-token.ts'
 import { R2CatalogStore } from './store.ts'
 
 function readR2StoreFromEnv(): R2CatalogStore | null {
@@ -27,6 +40,46 @@ function readR2StoreFromEnv(): R2CatalogStore | null {
 	})
 }
 
+function readHfTokenConfigFromEnv(): {
+	store: R2TokenStore
+	encryptionKey: Uint8Array
+	secrets: string[]
+} | null {
+	const bucket = process.env.HF_TOKEN_R2_BUCKET?.trim() ?? ''
+	const accessKeyId = process.env.HF_TOKEN_R2_ACCESS_KEY_ID?.trim() ?? ''
+	const secretAccessKey =
+		process.env.HF_TOKEN_R2_SECRET_ACCESS_KEY?.trim() ?? ''
+	const rawKey = process.env.HF_TOKEN_KEY?.trim() ?? ''
+	const explicitEndpoint = process.env.HF_TOKEN_R2_ENDPOINT?.trim() ?? ''
+	if (
+		!bucket &&
+		!accessKeyId &&
+		!secretAccessKey &&
+		!rawKey &&
+		!explicitEndpoint
+	) {
+		return null
+	}
+	const endpoint = explicitEndpoint || (process.env.R2_ENDPOINT?.trim() ?? '')
+	if (!endpoint || !bucket || !accessKeyId || !secretAccessKey || !rawKey) {
+		throw new Error(
+			'Incomplete Higgsfield token configuration: set HF_TOKEN_R2_ENDPOINT (or R2_ENDPOINT), HF_TOKEN_R2_BUCKET, HF_TOKEN_R2_ACCESS_KEY_ID, HF_TOKEN_R2_SECRET_ACCESS_KEY, and HF_TOKEN_KEY.',
+		)
+	}
+	const objectKey = process.env.HF_TOKEN_R2_KEY?.trim() || undefined
+	return {
+		store: new R2TokenStore({
+			endpoint,
+			bucket,
+			...(objectKey ? { key: objectKey } : {}),
+			accessKeyId,
+			secretAccessKey,
+		}),
+		encryptionKey: parseEncryptionKey(rawKey),
+		secrets: [accessKeyId, secretAccessKey, rawKey],
+	}
+}
+
 function formatIds(label: string, ids: readonly string[]): string {
 	if (ids.length === 0) return `${label}: 0`
 	const preview = ids.slice(0, 15).join(', ')
@@ -34,16 +87,85 @@ function formatIds(label: string, ids: readonly string[]): string {
 	return `${label}: ${ids.length} (${preview}${rest})`
 }
 
+async function runHfLogin(): Promise<void> {
+	const tokenCfg = readHfTokenConfigFromEnv()
+	if (!tokenCfg) {
+		throw new Error(
+			'--hf-login requires HF_TOKEN_R2_ENDPOINT (or R2_ENDPOINT), HF_TOKEN_R2_BUCKET, HF_TOKEN_R2_ACCESS_KEY_ID, HF_TOKEN_R2_SECRET_ACCESS_KEY, and HF_TOKEN_KEY.',
+		)
+	}
+	const metadataUrl = process.env.HF_OAUTH_METADATA_URL?.trim() || undefined
+	const scope = process.env.HF_OAUTH_SCOPE?.trim() || undefined
+	const result = await signInHiggsfield({
+		store: tokenCfg.store,
+		encryptionKey: tokenCfg.encryptionKey,
+		...(metadataUrl ? { metadataUrl } : {}),
+		...(scope ? { scope } : {}),
+		onPrompt: (info) => {
+			console.error(`Open: ${info.verificationUri}`)
+			console.error(`Code: ${info.userCode}`)
+			if (info.verificationUriComplete) {
+				console.error(`Direct link: ${info.verificationUriComplete}`)
+			}
+			console.error(`Waiting for approval (expires in ${info.expiresIn}s)...`)
+		},
+	})
+	console.error(
+		`Stored encrypted Higgsfield token: etag=${result.etag} clientId=${result.clientId} scope="${result.scope}" expiresAt=${new Date(result.expiresAt).toISOString()}`,
+	)
+}
+
+async function runHfRefresh(): Promise<void> {
+	const tokenCfg = readHfTokenConfigFromEnv()
+	if (!tokenCfg) {
+		throw new Error(
+			'--hf-refresh requires HF_TOKEN_R2_ENDPOINT (or R2_ENDPOINT), HF_TOKEN_R2_BUCKET, HF_TOKEN_R2_ACCESS_KEY_ID, HF_TOKEN_R2_SECRET_ACCESS_KEY, and HF_TOKEN_KEY.',
+		)
+	}
+	const refreshed = await resolveHiggsfieldAccessToken({
+		store: tokenCfg.store,
+		encryptionKey: tokenCfg.encryptionKey,
+		forceRefresh: true,
+	})
+	const reread = await tokenCfg.store.get()
+	if (!reread) {
+		throw new Error(
+			'Read-back verification failed: token object missing in R2.',
+		)
+	}
+	const decrypted = decryptTokenRecord(reread.bytes, tokenCfg.encryptionKey)
+	if (decrypted.expiresAt !== refreshed.expiresAt) {
+		throw new Error(
+			'Read-back verification failed: decrypted expiresAt does not match refreshed token.',
+		)
+	}
+	console.error(
+		`Refreshed and verified Higgsfield token: etag=${reread.etag} expiresAt=${new Date(decrypted.expiresAt).toISOString()} updatedAt=${decrypted.updatedAt}`,
+	)
+}
+
 async function main(): Promise<void> {
 	const args = parseBuildArgs(process.argv.slice(2))
+
+	if (args.hfLogin) {
+		await runHfLogin()
+		return
+	}
+	if (args.hfRefresh) {
+		await runHfRefresh()
+		return
+	}
+
 	const falApiKey = process.env.FAL_KEY?.trim() || undefined
 	const hfAccount = process.env.HF_ACCOUNT?.trim() || undefined
+	const hfTokenCfg = readHfTokenConfigFromEnv()
 	const baseUrl = process.env.PICA_CATALOG_BASE_URL?.trim() || undefined
-	const forbiddenValues = [
+	const forbiddenValues: string[] = [
 		hfAccount,
 		falApiKey,
 		process.env.R2_ACCESS_KEY_ID?.trim(),
 		process.env.R2_SECRET_ACCESS_KEY?.trim(),
+		...(hfTokenCfg?.secrets ?? []),
 	].filter((v): v is string => Boolean(v))
 
 	const store = readR2StoreFromEnv()
@@ -71,41 +193,71 @@ async function main(): Promise<void> {
 			'R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY are required unless --dry-run is passed.',
 		)
 	}
-	if (args.vendors.includes('hf') && !hfAccount) {
-		throw new Error(
-			'HF_ACCOUNT is required for --only hf (e.g. HF_ACCOUNT=<account> bun run packages/catalog/src/main.ts --only hf).',
-		)
+
+	let hfCall: HiggsfieldCall | undefined
+	let hfHttpSession: HiggsfieldHttpSession | null = null
+	if (args.vendors.includes('hf')) {
+		if (hfTokenCfg && hfAccount) {
+			throw new Error(
+				'Both HF_TOKEN_* and HF_ACCOUNT are set; unset one so the transport is unambiguous.',
+			)
+		}
+		if (hfTokenCfg) {
+			const resolved = await resolveHiggsfieldAccessToken({
+				store: hfTokenCfg.store,
+				encryptionKey: hfTokenCfg.encryptionKey,
+			})
+			forbiddenValues.push(resolved.accessToken)
+			console.error(
+				`Higgsfield token ready (refreshed=${resolved.refreshed}, expiresAt=${new Date(resolved.expiresAt).toISOString()})`,
+			)
+			const mcpUrl = process.env.HF_MCP_URL?.trim() || undefined
+			hfHttpSession = createHiggsfieldHttpCall({
+				accessToken: resolved.accessToken,
+				...(mcpUrl ? { url: mcpUrl } : {}),
+			})
+			hfCall = hfHttpSession.call
+		} else if (hfAccount) {
+			hfCall = mcpxCall({ account: hfAccount })
+		} else {
+			throw new Error(
+				'Higgsfield collection requires either HF_TOKEN_* (private R2 encrypted OAuth token) or HF_ACCOUNT (local mcpx).',
+			)
+		}
 	}
 
-	const seed = args.seedDir ? readSeedDir(args.seedDir) : null
-	const started = performance.now()
-	const result = await publishCatalog({
-		vendors: args.vendors,
-		store: args.dryRun ? (args.seedDir ? null : store) : store,
-		initialSnapshot: seed?.snapshot ?? null,
-		baseUrl,
-		falApiKey,
-		...(args.vendors.includes('hf') && hfAccount
-			? { hfCall: mcpxCall({ account: hfAccount }) }
-			: {}),
-		forbiddenValues,
-		dryRun: args.dryRun,
-		force: args.force,
-		outDir: args.outDir,
-		onProgress: (msg) => console.error(msg),
-	})
+	try {
+		const seed = args.seedDir ? readSeedDir(args.seedDir) : null
+		const started = performance.now()
+		const result = await publishCatalog({
+			vendors: args.vendors,
+			store: args.dryRun ? (args.seedDir ? null : store) : store,
+			initialSnapshot: seed?.snapshot ?? null,
+			baseUrl,
+			falApiKey,
+			...(hfCall ? { hfCall } : {}),
+			forbiddenValues,
+			dryRun: args.dryRun,
+			force: args.force,
+			reestimateAll: args.reestimateAll,
+			outDir: args.outDir,
+			onProgress: (msg) => console.error(msg),
+		})
 
-	const elapsedSec = ((performance.now() - started) / 1000).toFixed(1)
-	const jsonKb = (
-		new TextEncoder().encode(result.packed.jsonText).byteLength / 1024
-	).toFixed(1)
-	const zstKb = (result.packed.zstdBytes.byteLength / 1024).toFixed(1)
-	console.error(formatIds('added', result.diff.added))
-	console.error(formatIds('changed', result.diff.changed))
-	console.error(formatIds('gone', result.diff.gone))
-	console.error(
-		`${result.published ? 'Published' : args.dryRun ? 'Dry-run complete' : 'No changes'} in ${elapsedSec}s: sha256=${result.packed.sha256.slice(0, 12)} json=${jsonKb} KB zstd=${zstKb} KB models=${JSON.stringify(result.packed.manifest.models)}${result.pruned.length > 0 ? ` pruned=${result.pruned.length}` : ''}`,
-	)
+		const elapsedSec = ((performance.now() - started) / 1000).toFixed(1)
+		const jsonKb = (
+			new TextEncoder().encode(result.packed.jsonText).byteLength / 1024
+		).toFixed(1)
+		const zstKb = (result.packed.zstdBytes.byteLength / 1024).toFixed(1)
+		console.error(formatIds('added', result.diff.added))
+		console.error(formatIds('changed', result.diff.changed))
+		console.error(formatIds('gone', result.diff.gone))
+		console.error(
+			`${result.published ? 'Published' : args.dryRun ? 'Dry-run complete' : 'No changes'} in ${elapsedSec}s: sha256=${result.packed.sha256.slice(0, 12)} json=${jsonKb} KB zstd=${zstKb} KB models=${JSON.stringify(result.packed.manifest.models)}${result.pruned.length > 0 ? ` pruned=${result.pruned.length}` : ''}`,
+		)
+	} finally {
+		await hfHttpSession?.close()
+	}
 }
 
 if (import.meta.main) {
