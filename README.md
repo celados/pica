@@ -12,17 +12,18 @@ An agent queries models and past work with SQL, and generates with a script.
 Running the script again reuses what is done and picks up what is not.
 
 Status: the ledger and executor exist (`packages/cli/src/ledger`, `src/run`), but only
-`pica peek <model>` is a command yet; the design and its phases are in
+`pica peek fal:<endpoint>` is a command yet; the design and its phases are in
 [the proposal](docs/proposals/2026-12-29-pica-standalone.md). Until phase 4 the
 `pica` on team machines is still the one in Delta (`apps/pica/cli`).
 
 ## Packages
 
-- [`packages/core`](packages/core) (`@celados/pica-core`): the model catalog, input
-  and output schemas, USD pricing, media probing, and the `Provider` and `Storage`
-  contracts. Pure functions over Web APIs.
-- [`packages/fal`](packages/fal) (`@celados/pica-fal`): fal's queue, webhook, catalog
-  and billing protocol, and how each curated model maps onto it.
+- [`packages/core`](packages/core) (`@celados/pica-core`): job identity, file
+  references, schema validation and rendering, USD pricing, media probing, and the
+  `Provider` and `Storage` contracts. Pure functions over Web APIs.
+- [`packages/fal`](packages/fal) (`@celados/pica-fal`): the fal provider: queue,
+  uploads, native schemas, request lookup, webhooks, billing, and price formulas for
+  endpoints whose unit price alone cannot quote a request.
 - [`packages/cli`](packages/cli): the `pica` command.
 
 Pica Cloud (organizations, credits, the web pages) lives in Delta's `apps/pica`.
@@ -32,5 +33,5 @@ Pica Cloud (organizations, credits, the web pages) lives in Delta's `apps/pica`.
 ```sh
 bun install
 bun run check   # format, lint, types, dead code, build, tests
-bun run start peek pica/bytedance/seedream-5.5
+bun run start peek fal:bytedance/seedream/v5.5/text-to-image
 ```

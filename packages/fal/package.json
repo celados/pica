@@ -1,12 +1,14 @@
 {
 	"name": "@celados/pica-fal",
 	"version": "0.1.0",
-	"description": "fal for Pica: its queue, webhook, catalog and billing protocol, and the route of every curated model.",
+	"description": "fal provider adapter for Pica: queue, storage upload, OpenAPI schemas, request lookup, webhook verification and endpoint pricing supplements.",
 	"type": "module",
 	"sideEffects": false,
 	"exports": {
+		".": "./src/provider.ts",
 		"./client": "./src/client.ts",
-		"./routes": "./src/routes.ts"
+		"./pricing": "./src/pricing.ts",
+		"./provider": "./src/provider.ts"
 	},
 	"publishConfig": {
 		"access": "public",

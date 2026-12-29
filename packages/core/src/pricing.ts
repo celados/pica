@@ -1,7 +1,6 @@
 /**
  * What a request costs at its provider: a frozen RateCard applied to Usage, in
- * USD. The catalog estimates Usage before the request and measures it from
- * what was delivered. What anyone is charged (credits, markup) is not here.
+ * USD. What anyone is charged (credits, markup) is not here.
  */
 
 /** What a provider bills by. Minutes are seconds with `step: 60`. */
@@ -39,8 +38,17 @@ export type RateCard = {
 	rates: Rate[]
 }
 
-/** The usage a request may reach, and whether delivery can only lower it. */
-export type Estimate = { usage: Usage[]; bound: 'exact' | 'upper' }
+/**
+ * How tight a quote is:
+ * - `exact`: the cost if the request delivers what it asks for.
+ * - `upper`: a provable ceiling (most layers, longest media).
+ * - `estimate`: an informed guess (e.g. per-image pricing with no image count given);
+ *   actual cost may exceed it.
+ */
+export type Bound = 'exact' | 'upper' | 'estimate'
+
+/** The usage a request may reach, and how tight the bound is. */
+export type Estimate = { usage: Usage[]; bound: Bound }
 
 /** What is known of a media file: probed, or reported by the provider. */
 export type MediaMeta = {
@@ -54,8 +62,7 @@ export type MediaMeta = {
  * What a request delivered: its distinct files in the order the task's
  * `outputs` first name them (one file named at two places counts once), each
  * by its JSON Pointer in the result (`/base`, `/images/0`), the result
- * document itself when it is held inline (no model meters by it yet), and the
- * provider's usage facts.
+ * document itself when it is held inline, and the provider's usage facts.
  */
 export type Outcome = {
 	files: MediaMeta[]
@@ -64,7 +71,7 @@ export type Outcome = {
 	providerUsage?: Record<string, number>
 }
 
-/** A Usage the rate card has no rate for: a catalog bug, never priced as 0. */
+/** A Usage the rate card has no rate for: a bug, never priced as 0. */
 class UnpricedUsageError extends Error {
 	constructor(card: RateCard, usage: Usage) {
 		super(
@@ -105,11 +112,8 @@ export type Quote = {
 	rateVersion: string
 	/** What the request is metered as, by meter and price tier. */
 	usage: Usage[]
-	/**
-	 * `exact`: the cost if the request delivers what it asks for. `upper`: a
-	 * cap (most layers, longest media).
-	 */
-	bound: 'exact' | 'upper'
+	/** `exact`, `upper` (a provable ceiling), or `estimate` (may exceed). */
+	bound: Bound
 }
 
 export const quoteOf = (card: RateCard, estimate: Estimate): Quote => ({
@@ -128,7 +132,7 @@ export const costDrift = (estimatedNanoUsd: number, billedNanoUsd: number) =>
 		? Math.abs(estimatedNanoUsd - billedNanoUsd) / billedNanoUsd
 		: null
 
-// --- external `fal/…` models ----------------------------------------------
+// --- live unit pricing (fal) ------------------------------------------------
 
 /** One row of fal's pricing API. */
 export type ExternalPrice = { unitPrice: number; unit: string }
@@ -164,10 +168,10 @@ const positiveCount = (value: unknown): number | null =>
 		: null
 
 /**
- * The frozen card for an external `fal/<endpoint>` model, from fal's live
- * price. Null when fal bills by a unit pica cannot meter from the input and
- * delivery (megapixels, tokens, characters, minutes, `units`): such a model
- * cannot be quoted (`pricing_unavailable`).
+ * The frozen card for a fal endpoint, from fal's live price. Null when fal
+ * bills by a unit pica cannot meter from the input and delivery (megapixels,
+ * tokens, characters, minutes, `units`): such a model needs a pricing
+ * supplement or returns `price: null`.
  */
 export function externalRateCard(args: {
 	endpoint: string
@@ -194,9 +198,11 @@ export function externalRateCard(args: {
 const externalMeterOf = (card: RateCard) => card.rates[0]!.meter
 
 /**
- * An external request's usage: images by `num_images` (or `max_images`), one
- * request, or seconds from an explicit positive `duration` / `seconds`. Null
- * for per-second pricing without one: pica will not guess a video's length.
+ * A fal request's usage from live unit pricing:
+ * - per-image: `num_images` (`exact`), `max_images` (`upper`), or 1 (`estimate`
+ *   when no count is stated).
+ * - per-second: explicit positive `duration` / `seconds` (`exact`), or null.
+ * - per-request: 1 (`exact`).
  */
 export function externalEstimate(
 	card: RateCard,
@@ -204,9 +210,13 @@ export function externalEstimate(
 ): Estimate | null {
 	const meter = externalMeterOf(card)
 	if (meter === 'image') {
-		const quantity =
-			positiveCount(input.num_images) ?? positiveCount(input.max_images) ?? 1
-		return { usage: [{ meter, quantity }], bound: 'exact' }
+		const numImages = positiveCount(input.num_images)
+		if (numImages !== null)
+			return { usage: [{ meter, quantity: numImages }], bound: 'exact' }
+		const maxImages = positiveCount(input.max_images)
+		if (maxImages !== null)
+			return { usage: [{ meter, quantity: maxImages }], bound: 'upper' }
+		return { usage: [{ meter, quantity: 1 }], bound: 'estimate' }
 	}
 	if (meter === 'second') {
 		const quantity =
@@ -219,7 +229,7 @@ export function externalEstimate(
 }
 
 /**
- * An external request's delivered usage: images by files delivered; a request
+ * A fal request's delivered usage: images by files delivered; a request
  * or the requested seconds otherwise (fal bills the duration asked for).
  */
 export function externalMeasure(

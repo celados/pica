@@ -26,6 +26,16 @@ export type Provider = {
 	/** The request and its price, from facts alone: uploads nothing, costs nothing. */
 	prepare(request: ProviderRequest, signal: AbortSignal): Promise<Prepared>
 	/**
+	 * What a delivery cost in nano-USD, on the card it was quoted with. Null when
+	 * it cannot be told: the quote then keeps counting. Not asked when the
+	 * provider said so itself (`Delivered.costNanoUsd`).
+	 */
+	measure(
+		price: NonNullable<Prepared['price']>,
+		request: ProviderRequest,
+		outcome: Outcome,
+	): number | null
+	/**
 	 * Gets the files to the vendor, passes the gate, and sends once. Whatever
 	 * goes wrong before the gate cost nothing; after it, no clear answer is
 	 * `unknown`. Never sends twice.

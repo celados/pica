@@ -172,6 +172,7 @@ class World {
 					price: { quote: QUOTE, rateCard: RATE_CARD },
 				}
 			},
+			measure: (price) => price.quote.nanoUsd,
 			submit: async (prepared, turn): Promise<Submitted> => {
 				await this.park(proc, this.rnd(8) === 0 ? 700_000 : this.rnd(3000))
 				if (this.fault(12)) {

@@ -1,12 +1,11 @@
 {
 	"name": "@celados/pica-core",
 	"version": "0.1.0",
-	"description": "Pica's model catalog, schemas, USD pricing and the provider and storage contracts.",
+	"description": "Pica's schema validation, USD pricing, media probing, spec rendering and the provider and storage contracts.",
 	"type": "module",
 	"sideEffects": false,
 	"exports": {
 		"./canonical": "./src/canonical.ts",
-		"./catalog": "./src/catalog.ts",
 		"./digest": "./src/digest.ts",
 		"./file": "./src/file.ts",
 		"./identity": "./src/identity.ts",
@@ -17,6 +16,7 @@
 		"./provider": "./src/provider.ts",
 		"./public-url": "./src/public-url.ts",
 		"./result": "./src/result.ts",
+		"./schema": "./src/schema.ts",
 		"./spec": "./src/spec.ts",
 		"./storage": "./src/storage.ts",
 		"./types": "./src/types.ts"
