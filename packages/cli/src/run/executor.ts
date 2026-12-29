@@ -5,6 +5,7 @@ import type {
 	InputFile,
 	PreparedRequest,
 	Provider,
+	ProviderRequest,
 	Submitted,
 } from '@celados/pica-core/provider'
 
@@ -15,7 +16,6 @@ import type { FileStore } from '../files/local.ts'
 import type { Attempt, Budget, Draft, Ledger } from '../ledger/ledger.ts'
 
 import { GateClosed } from '../ledger/ledger.ts'
-import { deliveredNanoUsd } from './cost.ts'
 
 /** The world outside, so that a test can stop, reorder and crash it. */
 type Machine = {
@@ -256,12 +256,10 @@ export class Run {
 		let prepared
 		try {
 			prepared = await provider.prepare(
-				{
-					model: request.model.slice(provider.prefix.length + 1),
-					take: request.take,
+				this.#requestOf(provider, {
+					...request,
 					input: JSON.parse(job.input) as Record<string, unknown>,
-					files: this.#factsOf(job.input),
-				},
+				}),
 				this.#abort.signal,
 			)
 		} catch (error) {
@@ -307,7 +305,7 @@ export class Run {
 			claim.attempt,
 			provider,
 			prepared.request,
-			job.input,
+			JSON.parse(job.input),
 			false,
 		)
 	}
@@ -316,7 +314,7 @@ export class Run {
 		attempt: Attempt,
 		provider: Provider,
 		prepared: PreparedRequest,
-		input: string,
+		input: unknown,
 		again: boolean,
 	): Promise<Outcome | null> {
 		const { ledger, machine } = this.#o
@@ -391,22 +389,16 @@ export class Run {
 		if (provider.recover.kind === 'resubmit') {
 			const request = ledger.request(attempt.jobId)
 			if (!request) throw new Error(`The ledger lost job ${attempt.jobId}.`)
-			const input = JSON.stringify(request.input)
 			try {
 				const { request: prepared } = await provider.prepare(
-					{
-						model: request.model.slice(provider.prefix.length + 1),
-						take: request.take,
-						input: request.input,
-						files: this.#factsOf(input),
-					},
+					this.#requestOf(provider, request),
 					this.#abort.signal,
 				)
 				const outcome = await this.#submit(
 					attempt,
 					provider,
 					prepared,
-					input,
+					request.input,
 					true,
 				)
 				if (outcome) return outcome
@@ -550,10 +542,39 @@ export class Run {
 		ledger.done(
 			attempt.id,
 			result,
-			deliveredNanoUsd(attempt.price, draft, stored),
+			draft.costNanoUsd ?? this.#measure(attempt, stored),
 			machine.now(),
 		)
 		return null
+	}
+
+	/** A price that cannot be worked out must not keep a paid result from being stored. */
+	#measure(
+		attempt: Attempt & { state: 'delivering' },
+		files: FileFacts[],
+	): number | null {
+		const { price, draft } = attempt
+		const provider = this.#providerOf(attempt)
+		const request = this.#o.ledger.request(attempt.jobId)
+		if (!price || !provider || !request) return null
+		try {
+			return provider.measure(price, this.#requestOf(provider, request), {
+				files,
+				result: draft.data,
+				...(draft.providerUsage ? { providerUsage: draft.providerUsage } : {}),
+			})
+		} catch {
+			return null
+		}
+	}
+
+	#requestOf(provider: Provider, request: JobRequest): ProviderRequest {
+		return {
+			model: request.model.slice(provider.prefix.length + 1),
+			take: request.take,
+			input: request.input,
+			files: this.#factsOf(request.input),
+		}
 	}
 
 	async #fetch(url: string, contentType?: string): Promise<FileFacts | null> {
@@ -607,9 +628,9 @@ export class Run {
 		return null
 	}
 
-	#factsOf(input: string): Record<string, FileFacts> {
+	#factsOf(input: unknown): Record<string, FileFacts> {
 		return Object.fromEntries(
-			filesOf(JSON.parse(input)).map((sha256) => {
+			filesOf(input).map((sha256) => {
 				const facts = this.#o.ledger.file(sha256)
 				if (!facts) throw new Error(`Unknown file ${sha256}.`)
 				return [sha256, facts]
@@ -617,7 +638,7 @@ export class Run {
 		)
 	}
 
-	#inputFilesOf(input: string): Record<string, InputFile> {
+	#inputFilesOf(input: unknown): Record<string, InputFile> {
 		return Object.fromEntries(
 			Object.entries(this.#factsOf(input)).map(([sha256, facts]) => [
 				sha256,

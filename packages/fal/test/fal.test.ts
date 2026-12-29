@@ -5,15 +5,13 @@ import type {
 	Wire,
 } from '@celados/pica-core/provider'
 
+import { sha256Hex } from '@celados/pica-core/digest'
 import { renderSpec } from '@celados/pica-core/spec'
 import { describe, expect, test } from 'bun:test'
 
-import {
-	extractFalDelivery,
-	parseOpenApiSpec,
-	queueBaseOf,
-	type FetchLike,
-} from '../src/client.ts'
+import { queueBaseOf, type FetchLike } from '../src/client.ts'
+import { extractFalDelivery } from '../src/delivery.ts'
+import { parseOpenApiSpec } from '../src/openapi.ts'
 import { createFalProvider } from '../src/provider.ts'
 import fixtures from './fixtures/openapi-samples.json' with { type: 'json' }
 
@@ -376,9 +374,14 @@ describe('submit', () => {
 				'busy',
 			],
 			[
-				'408 busy',
+				'408 unknown',
 				async () => new Response('timeout', { status: 408 }),
-				'busy',
+				'unknown',
+			],
+			[
+				'402 account',
+				async () => new Response('payment required', { status: 402 }),
+				'account',
 			],
 			[
 				'401 account',
@@ -698,17 +701,16 @@ describe('poll and result extraction', () => {
 		}
 	})
 
-	test('unpacks nested files, SVG, data URIs, media *_url strings, preserves extra fields, and strips request metadata', () => {
+	test('unpacks nested files, SVG, data URIs, media *_url strings, and keeps every other field', () => {
 		const svgText = '<svg xmlns="http://www.w3.org/2000/svg"/>'
 		const pngBytes = new Uint8Array([137, 80, 78, 71])
 		const pngDataUri = `data:image/png;base64,${btoa(String.fromCharCode(...pngBytes))}`
 		const svgDataUri = `data:image/svg+xml,${encodeURIComponent(svgText)}`
 
 		const delivered = extractFalDelivery({
-			// Top-level request metadata should be dropped.
-			logs: [{ message: 'step 1' }],
+			// Some models are asked for just these (SAM 3 returns its boxes here).
 			timings: { inference: 1.2 },
-			metrics: { gpu: 1 },
+			metadata: [{ score: 0.9, box: [0, 0, 8, 8] }],
 			// SVG file object with extra vendor fields.
 			image: {
 				url: 'https://v3b.fal.media/files/vector.svg',
@@ -747,6 +749,8 @@ describe('poll and result extraction', () => {
 		})
 
 		expect(delivered.data).toEqual({
+			timings: { inference: 1.2 },
+			metadata: [{ score: 0.9, box: [0, 0, 8, 8] }],
 			image: { $output: 0 },
 			preview: { $output: 1 },
 			layers: [
@@ -938,52 +942,67 @@ describe('recover.lookup', () => {
 		expect(queueBaseOf('comfy/acme/graph')).toBe('comfy/acme/graph')
 	})
 
-	test('matches base64 placeholder in wire against remote string input during lookup', async () => {
+	test('a base64 field in a listed request is matched by what the bytes are', async () => {
+		const listed = (id: string, bytes: number[]) => ({
+			request_id: id,
+			endpoint_id: 'fal-ai/sync-lipsync/v3',
+			sent_at: '2026-12-29T10:00:00Z',
+			status_code: 200,
+			json_input: {
+				video_url: 'https://v3b.fal.media/files/v.mp4',
+				options: {
+					active_speaker_detection: {
+						face_image: btoa(String.fromCharCode(...bytes)),
+					},
+				},
+			},
+		})
 		const provider = createFalProvider({
 			account: 'main',
 			apiKey: SECRET_KEY,
 			fetch: async () =>
 				Response.json({
 					has_more: false,
-					next_cursor: null,
 					items: [
-						{
-							request_id: 'req-b64',
-							endpoint_id: 'fal-ai/sync-lipsync/v3',
-							sent_at: '2026-12-29T10:00:00Z',
-							started_at: '2026-12-29T10:00:01Z',
-							status_code: 200,
-							json_input: {
-								video_url: 'https://v3b.fal.media/files/v.mp4',
-								audio_url: 'https://v3b.fal.media/files/a.wav',
-								options: {
-									active_speaker_detection: {
-										face_image: 'AQIDBAUG',
-									},
-								},
-							},
-						},
+						listed('req-other-face', [9, 9, 9]),
+						listed('req-same-face', [1, 2, 3]),
 					],
 				}),
 		})
 		if (provider.recover.kind !== 'lookup') throw new Error('expected lookup')
-
+		const face = await sha256Hex(new Uint8Array([1, 2, 3]))
 		const tickets = await provider.recover.lookup(
 			{
 				endpoint: 'fal-ai/sync-lipsync/v3',
 				input: {
 					video_url: 'https://v3b.fal.media/files/v.mp4',
-					audio_url: 'https://v3b.fal.media/files/a.wav',
 					options: {
-						active_speaker_detection: {
-							face_image: { $file: SHA_B },
-						},
+						active_speaker_detection: { face_image: { $file: face } },
 					},
 				},
 			},
 			new Date('2026-12-29T10:00:00Z'),
 			AbortSignal.timeout(5000),
 		)
-		expect(tickets.map((t) => t.id)).toEqual(['req-b64'])
+		expect(tickets.map((t) => t.id)).toEqual(['req-same-face'])
+	})
+
+	test('a delivery is priced by what came, not by the ceiling it was quoted at', async () => {
+		const provider = createFalProvider({ account: 'main', apiKey: SECRET_KEY })
+		const request = {
+			model: 'bytedance/seedance-2.5/us/text-to-video',
+			take: 0,
+			input: { prompt: 'a cat', resolution: '720p', aspect_ratio: '16:9' },
+			files: {},
+		}
+		const { price } = await provider.prepare(request, AbortSignal.timeout(5000))
+		if (!price) throw new Error('expected a price')
+		expect(price.quote.bound).toBe('upper')
+		const cost = provider.measure(price, request, {
+			files: [{ width: 1280, height: 720, durationSeconds: 5, fps: 24 }],
+			result: { video: { $output: 0 } },
+		})
+		expect(cost).toBeGreaterThan(0)
+		expect(cost).toBeLessThan(price.quote.nanoUsd / 3)
 	})
 })

@@ -131,7 +131,6 @@ describe('renderSpec', () => {
 				description: 'Vectorizes a raster image to SVG.',
 				task: 'image-to-image',
 				status: 'active',
-				tier: 'external',
 				inputSchema: {
 					type: 'object',
 					required: ['image_url'],
@@ -183,7 +182,6 @@ describe('renderSpec', () => {
 			description: 'OpenAI-compatible router.',
 			task: 'other',
 			status: 'active',
-			tier: 'external',
 			inputSchema: {
 				type: 'object',
 				properties: { prompt: { type: 'string' } },

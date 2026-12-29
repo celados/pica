@@ -13,7 +13,9 @@ import type { Model } from '@celados/pica-core/types'
 import { filesOf, isFileRef, replaceValues } from '@celados/pica-core/file'
 import { isRecord } from '@celados/pica-core/pointer'
 import {
+	costNanoUsd,
 	externalEstimate,
+	externalMeasure,
 	externalRateCard,
 	quoteOf,
 } from '@celados/pica-core/pricing'
@@ -23,8 +25,6 @@ import {
 	FAL_QUEUE_BASE,
 	fetchPricing,
 	fetchSpec,
-	INPUT_FILE_OVERRIDES,
-	isBase64InputField,
 	isValidEndpoint,
 	lookupRequests,
 	parseSubmitResponse,
@@ -35,7 +35,12 @@ import {
 	uploadToFalStorage,
 	type FetchLike,
 } from './client.ts'
-import { hasPricingSupplement, supplementPricing } from './pricing.ts'
+import { INPUT_FILE_OVERRIDES, isBase64InputField } from './openapi.ts'
+import {
+	hasPricingSupplement,
+	measureSupplement,
+	supplementPricing,
+} from './pricing.ts'
 
 const SPEC_CACHE_TTL_MS = 5 * 60_000
 const SPEC_CACHE_MAX_ENTRIES = 100
@@ -407,11 +412,19 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 		})
 	}
 
+	const measure: Provider['measure'] = (price, request, outcome) => {
+		const usage = hasPricingSupplement(request.model)
+			? measureSupplement(request.model, outcome, request.input, request.files)
+			: externalMeasure(price.rateCard, price.quote.usage, outcome)
+		return usage && costNanoUsd(price.rateCard, usage)
+	}
+
 	return {
 		id: `fal:${account}`,
 		prefix: 'fal',
 		describe,
 		prepare,
+		measure,
 		submit,
 		poll,
 		recover: {

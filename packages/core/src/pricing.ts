@@ -237,9 +237,7 @@ export function externalMeasure(
 	estimatedUsage: readonly Usage[],
 	outcome: Outcome,
 ): Usage[] {
-	if (card.rates.length === 1 && card.rates[0]!.tier === undefined) {
-		const meter = card.rates[0]!.meter
-		if (meter === 'image') return [{ meter, quantity: outcome.files.length }]
-	}
+	const meter = externalMeterOf(card)
+	if (meter === 'image') return [{ meter, quantity: outcome.files.length }]
 	return estimatedUsage.map((usage) => ({ ...usage }))
 }

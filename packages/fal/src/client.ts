@@ -1,17 +1,15 @@
-import type {
-	Delivered,
-	OutputFile,
-	Polled,
-	Submitted,
-	Ticket,
-} from '@celados/pica-core/provider'
+import type { Polled, Submitted, Ticket } from '@celados/pica-core/provider'
 import type { Model, ModelSummary } from '@celados/pica-core/types'
 
 import { canonical } from '@celados/pica-core/canonical'
+import { sha256Hex } from '@celados/pica-core/digest'
 import { filesOf, isFileRef } from '@celados/pica-core/file'
 import { isRecord } from '@celados/pica-core/pointer'
 import { isSafePublicHttpsUrl } from '@celados/pica-core/public-url'
 import { normalizeTask } from '@celados/pica-core/types'
+
+import { extractFalDelivery } from './delivery.ts'
+import { parseOpenApiSpec } from './openapi.ts'
 
 // fal's queue, storage upload, OpenAPI catalog, request history, webhook and
 // billing protocol. Pure HTTP over fetch; Web APIs only (runs in Bun, Workers
@@ -31,8 +29,6 @@ export const SUBMIT_TIMEOUT_MS = 30_000
 const READ_TIMEOUT_MS = 30_000
 const UPLOAD_TIMEOUT_MS = 120_000
 const CATALOG_TIMEOUT_MS = 10_000
-const MAX_MEDIA_WALK_DEPTH = 12
-const MAX_SCHEMA_REF_DEPTH = 16
 const MULTIPART_THRESHOLD = 90 * 1024 * 1024
 const MULTIPART_CHUNK_SIZE = 10 * 1024 * 1024
 const LOOKUP_CLOCK_SKEW_MS = 60_000
@@ -117,327 +113,6 @@ export function queueBaseOf(endpoint: string): string {
 
 function authHeaders(key: string | undefined): Record<string, string> {
 	return key ? { Authorization: `Key ${key}` } : {}
-}
-
-// ---- File field overrides & OpenAPI schema marking -------------------------
-
-export type FileFieldOverride = {
-	/** Dot-separated field path in the endpoint's input (arrays transparent). */
-	path: string
-	/** `'base64'` fields receive raw base64 inline rather than an uploaded URL. */
-	encoding: 'url' | 'base64'
-}
-
-/**
- * Known exceptions to fal's `*_url` / `*_urls` file parameter convention,
- * verified against 360 public fal OpenAPI schemas.
- */
-export const INPUT_FILE_OVERRIDES: Readonly<
-	Record<string, readonly FileFieldOverride[]>
-> = {
-	'fal-ai/fashn/tryon/v1.6': [
-		{ path: 'garment_image', encoding: 'url' },
-		{ path: 'model_image', encoding: 'url' },
-	],
-	'fal-ai/chatterbox/text-to-speech/multilingual': [
-		{ path: 'voice', encoding: 'url' },
-	],
-	'fal-ai/sync-lipsync/v3': [
-		{ path: 'options.active_speaker_detection.face_image', encoding: 'base64' },
-	],
-}
-
-export function isBase64InputField(endpoint: string, path: string): boolean {
-	const overrides = INPUT_FILE_OVERRIDES[endpoint]
-	if (!overrides) return false
-	return overrides.some(
-		(entry) => entry.path === path && entry.encoding === 'base64',
-	)
-}
-
-function isOverrideInputFile(endpoint: string, path: string): boolean {
-	const overrides = INPUT_FILE_OVERRIDES[endpoint]
-	if (!overrides) return false
-	return overrides.some((entry) => entry.path === path)
-}
-
-const URL_FIELD_NAME = /(?:^|_)(?:url|urls)$/iu
-const OUTPUT_MEDIA_URL_NAME =
-	/(?:^|_)(?:image|images|video|videos|audio|audios|file|files|mask|masks|pdf|pdfs|frame|frames|media|thumbnail|thumbnails|mesh|texture|audio_file|voice)_(?:url|urls)$/iu
-const OUTPUT_MEDIA_DESC =
-	/\b(?:image|video|audio|pdf|document|file|media|thumbnail|data uri)\b/iu
-
-function resolveJsonPointer(
-	root: Record<string, unknown>,
-	ref: string,
-): unknown {
-	if (!ref.startsWith('#/')) return undefined
-	const parts = ref
-		.slice(2)
-		.split('/')
-		.map((part) => part.replace(/~1/gu, '/').replace(/~0/gu, '~'))
-	let current: unknown = root
-	for (const part of parts) {
-		if (!current || typeof current !== 'object' || Array.isArray(current))
-			return undefined
-		current = (current as Record<string, unknown>)[part]
-	}
-	return current
-}
-
-/**
- * Resolves local `#/...` `$ref` pointers inside a fal OpenAPI schema into a
- * self-contained JSON Schema object. Also flattens single-entry `allOf`
- * wrappers that Pydantic emits for enum fields with defaults.
- */
-function resolveSchemaRefs(
-	node: unknown,
-	root: Record<string, unknown>,
-	seen: ReadonlySet<string> = new Set(),
-	depth = 0,
-): unknown {
-	if (depth > MAX_SCHEMA_REF_DEPTH || !node || typeof node !== 'object')
-		return node
-	if (Array.isArray(node))
-		return node.map((item) => resolveSchemaRefs(item, root, seen, depth + 1))
-
-	const record = node as Record<string, unknown>
-	if (typeof record.$ref === 'string') {
-		const ref = record.$ref
-		const { $ref: _ignored, ...siblings } = record
-		const resolvedSiblings = Object.fromEntries(
-			Object.entries(siblings).map(([k, val]) => [
-				k,
-				resolveSchemaRefs(val, root, seen, depth + 1),
-			]),
-		)
-		if (seen.has(ref)) return { type: 'object', ...resolvedSiblings }
-		const target = resolveJsonPointer(root, ref)
-		if (!target || typeof target !== 'object')
-			return { type: 'object', ...resolvedSiblings }
-		const nextSeen = new Set(seen)
-		nextSeen.add(ref)
-		const resolvedTarget = resolveSchemaRefs(target, root, nextSeen, depth + 1)
-		if (isRecord(resolvedTarget)) {
-			return { ...resolvedTarget, ...resolvedSiblings }
-		}
-		return resolvedTarget
-	}
-
-	const out: Record<string, unknown> = {}
-	for (const [k, val] of Object.entries(record)) {
-		out[k] = resolveSchemaRefs(val, root, seen, depth + 1)
-	}
-	if (
-		Array.isArray(out.allOf) &&
-		out.allOf.length === 1 &&
-		isRecord(out.allOf[0])
-	) {
-		const { allOf, ...rest } = out
-		return { ...allOf[0], ...rest }
-	}
-	return out
-}
-
-function markInputFileSchema(
-	node: unknown,
-	endpoint: string,
-	name: string,
-	path: string,
-	depth = 0,
-): unknown {
-	if (depth > MAX_SCHEMA_REF_DEPTH || !isRecord(node)) return node
-	const isFileName =
-		URL_FIELD_NAME.test(name) || isOverrideInputFile(endpoint, path)
-	if (
-		isFileName &&
-		node.type === 'string' &&
-		node.enum === undefined &&
-		node.const === undefined
-	) {
-		return { ...node, format: 'file' }
-	}
-	const out: Record<string, unknown> = { ...node }
-	if (Array.isArray(out.anyOf))
-		out.anyOf = out.anyOf.map((v) =>
-			markInputFileSchema(v, endpoint, name, path, depth + 1),
-		)
-	if (Array.isArray(out.oneOf))
-		out.oneOf = out.oneOf.map((v) =>
-			markInputFileSchema(v, endpoint, name, path, depth + 1),
-		)
-	if (Array.isArray(out.allOf))
-		out.allOf = out.allOf.map((v) =>
-			markInputFileSchema(v, endpoint, name, path, depth + 1),
-		)
-	if (isRecord(out.items))
-		out.items = markInputFileSchema(out.items, endpoint, name, path, depth + 1)
-	if (isRecord(out.properties)) {
-		out.properties = Object.fromEntries(
-			Object.entries(out.properties).map(([key, child]) => [
-				key,
-				markInputFileSchema(
-					child,
-					endpoint,
-					key,
-					path ? `${path}.${key}` : key,
-					depth + 1,
-				),
-			]),
-		)
-	}
-	return out
-}
-
-function isOutputFileObjectSchema(node: Record<string, unknown>): boolean {
-	if (!isRecord(node.properties)) return false
-	const urlProp = node.properties.url
-	if (!isRecord(urlProp)) return false
-	if (urlProp.type === 'string') return true
-	if (
-		Array.isArray(urlProp.anyOf) &&
-		urlProp.anyOf.some((v) => isRecord(v) && v.type === 'string')
-	)
-		return true
-	return false
-}
-
-function hasOutputUrlMediaEvidence(
-	node: Record<string, unknown>,
-	name: string,
-): boolean {
-	if (!URL_FIELD_NAME.test(name)) return false
-	if (OUTPUT_MEDIA_URL_NAME.test(name)) return true
-	if (
-		typeof node.description === 'string' &&
-		OUTPUT_MEDIA_DESC.test(node.description)
-	)
-		return true
-	if (
-		Array.isArray(node.examples) &&
-		node.examples.some(
-			(ex) =>
-				typeof ex === 'string' &&
-				(ex.startsWith('data:') || hasFileExtension(ex)),
-		)
-	)
-		return true
-	return false
-}
-
-function markOutputFileSchema(node: unknown, name: string, depth = 0): unknown {
-	if (depth > MAX_SCHEMA_REF_DEPTH || !isRecord(node)) return node
-	if (isOutputFileObjectSchema(node)) {
-		return { ...node, format: 'file' }
-	}
-	if (
-		node.type === 'string' &&
-		node.enum === undefined &&
-		node.const === undefined &&
-		hasOutputUrlMediaEvidence(node, name)
-	) {
-		return { ...node, format: 'file' }
-	}
-	const out: Record<string, unknown> = { ...node }
-	if (Array.isArray(out.anyOf))
-		out.anyOf = out.anyOf.map((v) => markOutputFileSchema(v, name, depth + 1))
-	if (Array.isArray(out.oneOf))
-		out.oneOf = out.oneOf.map((v) => markOutputFileSchema(v, name, depth + 1))
-	if (Array.isArray(out.allOf))
-		out.allOf = out.allOf.map((v) => markOutputFileSchema(v, name, depth + 1))
-	if (isRecord(out.items))
-		out.items = markOutputFileSchema(out.items, name, depth + 1)
-	if (isRecord(out.properties)) {
-		out.properties = Object.fromEntries(
-			Object.entries(out.properties).map(([key, child]) => [
-				key,
-				markOutputFileSchema(child, key, depth + 1),
-			]),
-		)
-	}
-	return out
-}
-
-/**
- * Extracts a `Model` with native schemas (and `format: 'file'` markers) from a
- * fal OpenAPI document. Pure function; testable offline against schema fixtures.
- */
-export function parseOpenApiSpec(
-	endpoint: string,
-	doc: Record<string, unknown>,
-): Model | null {
-	const paths = isRecord(doc.paths) ? doc.paths : {}
-
-	const extractPostSchema = (pathItem: unknown): unknown => {
-		const post = isRecord(pathItem) ? pathItem.post : undefined
-		const body = isRecord(post) ? post.requestBody : undefined
-		const content = isRecord(body) ? body.content : undefined
-		const appJson = isRecord(content) ? content['application/json'] : undefined
-		return isRecord(appJson) ? appJson.schema : undefined
-	}
-
-	let rawInput = extractPostSchema(paths[`/${endpoint}`])
-	if (!rawInput) {
-		for (const pathItem of Object.values(paths)) {
-			const candidate = extractPostSchema(pathItem)
-			if (candidate) {
-				rawInput = candidate
-				break
-			}
-		}
-	}
-	if (!isRecord(rawInput)) return null
-
-	const resolvedInput = resolveSchemaRefs(rawInput, doc)
-	if (!isRecord(resolvedInput)) return null
-	const inputSchema = markInputFileSchema(
-		resolvedInput,
-		endpoint,
-		'',
-		'',
-	) as Record<string, unknown>
-
-	const extractResultSchema = (pathItem: unknown): unknown => {
-		const get = isRecord(pathItem) ? pathItem.get : undefined
-		const responses = isRecord(get) ? get.responses : undefined
-		const ok = isRecord(responses) ? responses['200'] : undefined
-		const content = isRecord(ok) ? ok.content : undefined
-		const appJson = isRecord(content) ? content['application/json'] : undefined
-		return isRecord(appJson) ? appJson.schema : undefined
-	}
-
-	const resultPath =
-		paths[`/${endpoint}/requests/{request_id}`] ??
-		Object.entries(paths).find(
-			([path, item]) =>
-				path.endsWith('/requests/{request_id}') && extractResultSchema(item),
-		)?.[1]
-	const rawResult = extractResultSchema(resultPath)
-	const resolvedResult = isRecord(rawResult)
-		? resolveSchemaRefs(rawResult, doc)
-		: null
-	const outputSchema = isRecord(resolvedResult)
-		? (markOutputFileSchema(resolvedResult, '') as Record<string, unknown>)
-		: undefined
-
-	const info = isRecord(doc.info) ? doc.info : {}
-	const meta = isRecord(info['x-fal-metadata']) ? info['x-fal-metadata'] : {}
-	const description =
-		typeof meta.about === 'string' && meta.about.trim()
-			? meta.about.trim()
-			: typeof info.description === 'string' && info.description.trim()
-				? info.description.trim()
-				: endpoint
-
-	return {
-		id: `fal:${endpoint}`,
-		description,
-		task: normalizeTask(meta.category),
-		status: 'active',
-		tier: 'external',
-		inputSchema,
-		...(outputSchema ? { outputSchema } : {}),
-	}
 }
 
 /**
@@ -530,7 +205,6 @@ export async function searchModels(
 			description,
 			task,
 			status: meta.status === 'deprecated' ? 'deprecated' : 'active',
-			tier: 'external',
 		})
 		if (items.length >= params.limit) break
 	}
@@ -651,6 +325,14 @@ export function bytesToBase64(bytes: Uint8Array): string {
 	return btoa(binary)
 }
 
+function base64ToBytes(text: string): Uint8Array<ArrayBuffer> | null {
+	try {
+		return Uint8Array.from(atob(text), (char) => char.charCodeAt(0))
+	} catch {
+		return null
+	}
+}
+
 export type UploadOutcome =
 	| { ok: true; url: string }
 	| { ok: false; kind: 'account'; message: string }
@@ -670,7 +352,8 @@ export async function uploadToFalStorage(
 	options: RequestOptions = {},
 ): Promise<UploadOutcome> {
 	const fetchImpl = options.fetch ?? fetch
-	const signal = combineSignal(options.signal, UPLOAD_TIMEOUT_MS)
+	// Each part gets its own time: a large file takes longer than one timeout.
+	const inTime = () => combineSignal(options.signal, UPLOAD_TIMEOUT_MS)
 	const contentType = args.contentType || 'application/octet-stream'
 	const fileName = `${args.sha256.slice(0, 16)}.${extensionFromContentType(contentType)}`
 	const multipart = args.bytes.byteLength > MULTIPART_THRESHOLD
@@ -687,7 +370,7 @@ export async function uploadToFalStorage(
 			content_type: contentType,
 			file_name: fileName,
 		}),
-		signal,
+		signal: inTime(),
 		redirect: 'error',
 	})
 	const initText = await initRes.text().catch(() => '')
@@ -725,7 +408,7 @@ export async function uploadToFalStorage(
 			method: 'PUT',
 			headers: { 'Content-Type': contentType },
 			body: args.bytes,
-			signal,
+			signal: inTime(),
 			redirect: 'error',
 		})
 		if (!putRes.ok) {
@@ -753,7 +436,7 @@ export async function uploadToFalStorage(
 		const partRes = await fetchImpl(partUrl, {
 			method: 'PUT',
 			body: chunk,
-			signal,
+			signal: inTime(),
 			redirect: 'error',
 		})
 		if (!partRes.ok) {
@@ -784,7 +467,7 @@ export async function uploadToFalStorage(
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({ parts }),
-		signal,
+		signal: inTime(),
 		redirect: 'error',
 	})
 	if (!completeRes.ok) {
@@ -807,7 +490,7 @@ export async function parseSubmitResponse(
 	apiKey?: string,
 ): Promise<Submitted> {
 	const text = await response.text().catch(() => '')
-	if (response.status === 401 || response.status === 403) {
+	if ([401, 402, 403].includes(response.status)) {
 		return {
 			kind: 'account',
 			message: sanitizeError(
@@ -816,7 +499,7 @@ export async function parseSubmitResponse(
 			),
 		}
 	}
-	if (response.status === 408 || response.status === 429) {
+	if (response.status === 429) {
 		return {
 			kind: 'busy',
 			message: sanitizeError(
@@ -825,7 +508,12 @@ export async function parseSubmitResponse(
 			),
 		}
 	}
-	if (response.status >= 400 && response.status < 500) {
+	// A 408 may come from a proxy that gave up waiting for fal, not from fal.
+	if (
+		response.status >= 400 &&
+		response.status < 500 &&
+		response.status !== 408
+	) {
 		return {
 			kind: 'rejected',
 			message: sanitizeError(
@@ -891,223 +579,6 @@ export async function submit(
 		return { kind: 'unknown', reason: sanitizeError(error, key) }
 	}
 	return await parseSubmitResponse(response, key)
-}
-
-/** fal's keys that name media in a result: any `{ url }` under them is a file. */
-const KNOWN_MEDIA_KEYS: ReadonlySet<string> = new Set([
-	'images',
-	'image',
-	'videos',
-	'video',
-	'audios',
-	'audio',
-	'audio_file',
-	'audio_files',
-	'files',
-	'file',
-	'output',
-	'outputs',
-	'layers',
-	'last_frame',
-	'mask',
-	'masks',
-	'mesh',
-	'model_mesh',
-	'texture',
-	'thumbnail',
-])
-
-/** fal's request metadata, dropped from the top level of delivered results. */
-const IGNORED_METADATA_KEYS: ReadonlySet<string> = new Set([
-	'metadata',
-	'timings',
-	'logs',
-	'metrics',
-	'request',
-	'debug',
-])
-
-/** Extensions that clearly name web pages rather than downloadable artifacts. */
-const WEBPAGE_EXTENSIONS: ReadonlySet<string> = new Set([
-	'.html',
-	'.htm',
-	'.php',
-	'.asp',
-	'.aspx',
-	'.jsp',
-])
-
-const FILE_EXT_PATTERN = /\.[a-z0-9]{1,12}$/iu
-const MIME_PATTERN = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/iu
-
-function hasFileExtension(url: string): boolean {
-	try {
-		const path = new URL(url).pathname.toLowerCase()
-		const lastSegment = path.slice(path.lastIndexOf('/') + 1)
-		const match = FILE_EXT_PATTERN.exec(lastSegment)
-		if (!match) return false
-		return !WEBPAGE_EXTENSIONS.has(match[0])
-	} catch {
-		return false
-	}
-}
-
-/** Parses a `data:` URI (base64 or URL-encoded) into raw bytes and optional contentType. */
-export function parseDataUri(
-	value: string,
-): { contentType?: string; bytes: Uint8Array } | null {
-	if (!value.startsWith('data:')) return null
-	const comma = value.indexOf(',')
-	if (comma < 0) return null
-	const header = value.slice(5, comma)
-	const payload = value.slice(comma + 1)
-	const parts = header.split(';').filter((part) => part.length > 0)
-	const isBase64 =
-		parts.length > 0 && parts[parts.length - 1]!.toLowerCase() === 'base64'
-	const metaParts = isBase64 ? parts.slice(0, -1) : parts
-	const first = metaParts[0]?.trim().toLowerCase()
-	const contentType = first && MIME_PATTERN.test(first) ? first : undefined
-
-	try {
-		if (isBase64) {
-			const clean = payload.replace(/\s+/gu, '')
-			const binary = atob(clean)
-			const bytes = new Uint8Array(binary.length)
-			for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
-			return contentType ? { contentType, bytes } : { bytes }
-		}
-		const bytes = new TextEncoder().encode(decodeURIComponent(payload))
-		return contentType ? { contentType, bytes } : { bytes }
-	} catch {
-		return null
-	}
-}
-
-function extractFileObject(
-	raw: Record<string, unknown>,
-	trusted: boolean,
-): OutputFile | null {
-	if (typeof raw.url !== 'string') return null
-	const url = raw.url
-	const contentTypeRaw =
-		typeof raw.content_type === 'string' && raw.content_type.trim().length > 0
-			? raw.content_type.trim()
-			: undefined
-
-	const extraEntries = Object.entries(raw).filter(
-		([k]) => k !== 'url' && k !== 'content_type',
-	)
-	const extra =
-		extraEntries.length > 0 ? Object.fromEntries(extraEntries) : undefined
-
-	if (url.startsWith('data:')) {
-		const parsed = parseDataUri(url)
-		if (!parsed) return null
-		const contentType = contentTypeRaw ?? parsed.contentType
-		return {
-			bytes: parsed.bytes,
-			...(contentType ? { contentType } : {}),
-			...(extra ? { extra } : {}),
-		}
-	}
-
-	if (!isSafePublicHttpsUrl(url)) return null
-
-	const hasFileMetadata =
-		(contentTypeRaw !== undefined &&
-			MIME_PATTERN.test(contentTypeRaw.split(';')[0]?.trim() ?? '')) ||
-		typeof raw.file_size === 'number' ||
-		typeof raw.file_name === 'string'
-
-	if (!trusted && !hasFileMetadata && !hasFileExtension(url)) return null
-
-	return {
-		url,
-		...(contentTypeRaw ? { contentType: contentTypeRaw } : {}),
-		...(extra ? { extra } : {}),
-	}
-}
-
-/**
- * Splits a fal result payload into core's `Delivered` shape:
- * - Drops top-level request metadata (`logs`, `timings`, `metadata`, `metrics`, `request`, `debug`).
- * - Replaces every file object (no MIME allowlist: SVG etc. accepted), `data:` URI,
- *   and media-evidenced `*_url` string with `{ $output: n }` and puts its descriptor
- *   in `files[n]` with any extra vendor fields preserved in `extra`.
- */
-export function extractFalDelivery(payload: unknown): Delivered {
-	const files: OutputFile[] = []
-	const pushFile = (file: OutputFile) => {
-		const index = files.length
-		files.push(file)
-		return { $output: index }
-	}
-
-	const walk = (
-		value: unknown,
-		depth: number,
-		key: string,
-		trusted: boolean,
-	): unknown => {
-		if (depth > MAX_MEDIA_WALK_DEPTH) return value
-		if (typeof value === 'string') {
-			if (value.startsWith('data:')) {
-				const parsed = parseDataUri(value)
-				if (parsed) {
-					return pushFile({
-						bytes: parsed.bytes,
-						...(parsed.contentType ? { contentType: parsed.contentType } : {}),
-					})
-				}
-			}
-			if (
-				URL_FIELD_NAME.test(key) &&
-				isSafePublicHttpsUrl(value) &&
-				hasFileExtension(value)
-			) {
-				return pushFile({ url: value })
-			}
-			return value
-		}
-		if (!value || typeof value !== 'object') return value
-		if (Array.isArray(value)) {
-			return value.map((item) => walk(item, depth + 1, key, trusted))
-		}
-		const record = value as Record<string, unknown>
-		const file = extractFileObject(record, trusted)
-		if (file) return pushFile(file)
-		return Object.fromEntries(
-			Object.entries(record).map(([childKey, child]) => [
-				childKey,
-				IGNORED_METADATA_KEYS.has(childKey)
-					? child
-					: walk(child, depth + 1, childKey, KNOWN_MEDIA_KEYS.has(childKey)),
-			]),
-		)
-	}
-
-	const data = !isRecord(payload)
-		? walk(payload, 0, '', false)
-		: Object.fromEntries(
-				Object.entries(payload).flatMap(([key, child]) =>
-					IGNORED_METADATA_KEYS.has(key)
-						? []
-						: [[key, walk(child, 1, key, KNOWN_MEDIA_KEYS.has(key))]],
-				),
-			)
-
-	const providerUsage =
-		isRecord(payload) &&
-		typeof payload.duration === 'number' &&
-		Number.isFinite(payload.duration)
-			? { duration: payload.duration }
-			: undefined
-
-	return {
-		data,
-		files,
-		...(providerUsage ? { providerUsage } : {}),
-	}
 }
 
 const WAITING_STATUSES: ReadonlySet<string> = new Set([
@@ -1210,34 +681,53 @@ export async function pollQueue(
 // ---- Request history lookup (recovery) -------------------------------------
 
 /**
- * Compares `wireInput` against a remote `json_input` from fal's request history.
- * Normal fields match by exact canonical JSON; `{ $file: sha256 }` placeholders
- * (used in `wire` for base64-only fields so bytes never enter `wire`) match any
- * non-empty string at the same path.
+ * Whether a listed request is the one in `wire`. A base64-only field is
+ * `{ $file: sha256 }` there, so the listed bytes are hashed: another picture
+ * with the same settings is another request.
  */
-function matchesWireInput(wireInput: unknown, remoteInput: unknown): boolean {
-	if (isFileRef(wireInput)) {
-		return typeof remoteInput === 'string' && remoteInput.length > 0
+async function matchesWireInput(
+	wireInput: unknown,
+	remoteInput: unknown,
+): Promise<boolean> {
+	const inlined = new Set<string>()
+	const collect = (value: unknown): void => {
+		if (typeof value === 'string') inlined.add(value)
+		else if (Array.isArray(value)) value.forEach(collect)
+		else if (isRecord(value)) Object.values(value).forEach(collect)
 	}
-	if (Array.isArray(wireInput)) {
-		if (!Array.isArray(remoteInput) || wireInput.length !== remoteInput.length)
-			return false
-		return wireInput.every((item, index) =>
-			matchesWireInput(item, remoteInput[index]),
-		)
+	const pair = (wire: unknown, remote: unknown): void => {
+		if (isFileRef(wire)) collect(remote)
+		else if (Array.isArray(wire) && Array.isArray(remote))
+			wire.forEach((item, index) => pair(item, remote[index]))
+		else if (isRecord(wire) && isRecord(remote))
+			for (const key of Object.keys(wire)) pair(wire[key], remote[key])
 	}
-	if (isRecord(wireInput)) {
-		if (!isRecord(remoteInput)) return false
-		const wireKeys = Object.keys(wireInput).sort()
-		const remoteKeys = Object.keys(remoteInput).sort()
-		if (
-			wireKeys.length !== remoteKeys.length ||
-			wireKeys.some((k, i) => k !== remoteKeys[i])
-		)
-			return false
-		return wireKeys.every((k) => matchesWireInput(wireInput[k], remoteInput[k]))
+	pair(wireInput, remoteInput)
+	const hashes = new Map<string, string>()
+	for (const text of inlined) {
+		const bytes = base64ToBytes(text)
+		if (bytes) hashes.set(text, await sha256Hex(bytes))
 	}
-	return canonical(wireInput) === canonical(remoteInput)
+	const same = (wire: unknown, remote: unknown): boolean => {
+		if (isFileRef(wire))
+			return typeof remote === 'string' && hashes.get(remote) === wire.$file
+		if (Array.isArray(wire))
+			return (
+				Array.isArray(remote) &&
+				wire.length === remote.length &&
+				wire.every((item, index) => same(item, remote[index]))
+			)
+		if (isRecord(wire))
+			return (
+				isRecord(remote) &&
+				Object.keys(wire).length === Object.keys(remote).length &&
+				Object.keys(wire).every(
+					(key) => Object.hasOwn(remote, key) && same(wire[key], remote[key]),
+				)
+			)
+		return canonical(wire) === canonical(remote)
+	}
+	return same(wireInput, remoteInput)
 }
 
 type ListedRequestItem = {
@@ -1293,7 +783,6 @@ export async function lookupRequests(
 		throw new Error(`Invalid fal endpoint: ${endpoint}`)
 
 	const fetchImpl = options.fetch ?? fetch
-	const signal = combineSignal(options.signal, READ_TIMEOUT_MS)
 	const start = new Date(sentAt.getTime() - LOOKUP_CLOCK_SKEW_MS).toISOString()
 	const usePlaceholderMatch = filesOf(wireInput).length > 0
 	const expectedCanonical = usePlaceholderMatch ? null : canonical(wireInput)
@@ -1314,7 +803,7 @@ export async function lookupRequests(
 
 		const response = await fetchImpl(url.toString(), {
 			headers: { Authorization: `Key ${key}` },
-			signal,
+			signal: combineSignal(options.signal, READ_TIMEOUT_MS),
 			redirect: 'error',
 		})
 		if (!response.ok) {
@@ -1341,7 +830,7 @@ export async function lookupRequests(
 			if (isFailedListedRequest(item)) continue
 			if (item.json_input === undefined || item.json_input === null) continue
 			const equal = usePlaceholderMatch
-				? matchesWireInput(wireInput, item.json_input)
+				? await matchesWireInput(wireInput, item.json_input)
 				: canonical(item.json_input) === expectedCanonical
 			if (!equal) continue
 			seenIds.add(item.request_id)

@@ -33,7 +33,6 @@ export type ModelSummary = {
 	description: string
 	task: Task
 	status: 'active' | 'deprecated'
-	tier: 'curated' | 'external'
 }
 
 /** The summary plus the schemas a caller writes its input against. */
