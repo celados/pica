@@ -17,6 +17,8 @@ type SchemaNode = {
 	anyOf?: readonly SchemaNode[]
 	oneOf?: readonly SchemaNode[]
 	allOf?: readonly SchemaNode[]
+	not?: SchemaNode
+	errorMessage?: string
 	required?: readonly string[]
 	dependentRequired?: Record<string, readonly string[]>
 	properties?: Record<string, SchemaNode>
@@ -243,6 +245,18 @@ function checkSingleType(
 	}
 }
 
+function withErrorMessage(
+	schema: SchemaNode,
+	path: string,
+	issues: Issue[],
+): Issue[] {
+	return issues.length > 0 &&
+		schema.errorMessage !== undefined &&
+		issues.every((issue) => issue.path === path)
+		? [{ path, message: schema.errorMessage }]
+		: issues
+}
+
 function checkNode(
 	schema: SchemaNode,
 	value: unknown,
@@ -250,49 +264,58 @@ function checkNode(
 	options: ValidateOptions,
 ): Issue[] {
 	const at = (message: string) => [{ path, message }]
+	const finish = (issues: Issue[]) => withErrorMessage(schema, path, issues)
+	if (schema.not !== undefined) {
+		if (checkNode(schema.not, value, path, options).length === 0)
+			return at(schema.errorMessage ?? 'is not allowed')
+	}
 	if (schema.const !== undefined) {
-		return value === schema.const ? [] : at(`must be ${describe(schema.const)}`)
+		return value === schema.const
+			? []
+			: finish(at(`must be ${describe(schema.const)}`))
 	}
 	if (schema.allOf) {
 		const issues: Issue[] = []
 		for (const part of schema.allOf)
 			issues.push(...checkNode(part, value, path, options))
-		if (issues.length > 0) return issues
+		if (issues.length > 0) return finish(issues)
 	}
 	if (schema.anyOf) {
 		const results = schema.anyOf.map((variant) =>
 			checkNode(variant, value, path, options),
 		)
 		if (!results.some((issues) => issues.length === 0))
-			return at('matches none of the allowed forms')
+			return finish(at('matches none of the allowed forms'))
 	}
 	if (schema.oneOf) {
 		const matching = schema.oneOf.filter(
 			(variant) => checkNode(variant, value, path, options).length === 0,
 		).length
 		if (matching !== 1)
-			return at(
-				matching === 0
-					? 'matches none of the allowed forms'
-					: 'matches more than one of the allowed forms',
+			return finish(
+				at(
+					matching === 0
+						? 'matches none of the allowed forms'
+						: 'matches more than one of the allowed forms',
+				),
 			)
 	}
 	if (schema.enum)
 		return schema.enum.includes(value)
 			? []
-			: at(`must be one of ${schema.enum.map(describe).join(', ')}`)
+			: finish(at(`must be one of ${schema.enum.map(describe).join(', ')}`))
 	if (Array.isArray(schema.type)) {
 		const results = schema.type.map((type) =>
 			checkSingleType(type, schema, value, path, options),
 		)
 		return results.some((issues) => issues.length === 0)
 			? []
-			: at(`must be one of ${schema.type.join(', ')}`)
+			: finish(at(`must be one of ${schema.type.join(', ')}`))
 	}
 	if (typeof schema.type === 'string')
-		return checkSingleType(schema.type, schema, value, path, options)
+		return finish(checkSingleType(schema.type, schema, value, path, options))
 	if (schema.properties && !schema.anyOf && !schema.oneOf)
-		return checkSingleType('object', schema, value, path, options)
+		return finish(checkSingleType('object', schema, value, path, options))
 	return []
 }
 

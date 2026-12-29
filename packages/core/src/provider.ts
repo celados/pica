@@ -154,6 +154,8 @@ export type OutputFile = {
 export type Recovery =
 	/** Submitting the same attempt id again is safe. */
 	| { kind: 'resubmit' }
+	/** Neither: a request whose answer was lost needs a person to look. */
+	| { kind: 'none' }
 	/** The provider can list what it received. */
 	| {
 			kind: 'lookup'

@@ -24,6 +24,7 @@ type Property = {
 	anyOf?: readonly Property[]
 	oneOf?: readonly Property[]
 	allOf?: readonly Property[]
+	not?: Property
 	properties?: Record<string, Property>
 	additionalProperties?: boolean | Property
 	required?: readonly string[]
@@ -91,6 +92,10 @@ function fieldsOf(schema: Property): {
 	return { properties, required: [...required] }
 }
 
+/** Whether a schema forbids every value (`{ not: {} }`), so callers must not pass it. */
+const isNeverSchema = (prop: Property) =>
+	prop.not !== undefined && Object.keys(prop.not).length === 0
+
 /** Ordered entries of an object: required fields first, then optional, preserving vendor order. */
 function orderedEntries(
 	properties: Record<string, Property>,
@@ -108,6 +113,7 @@ function orderedEntries(
 	const opt: [string, Property][] = []
 	for (const key of baseKeys) {
 		const prop = properties[key]!
+		if (isNeverSchema(prop)) continue
 		if (requiredSet.has(key)) req.push([key, prop])
 		else opt.push([key, prop])
 	}

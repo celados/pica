@@ -24,6 +24,7 @@
         "@celados/argc-repl": "^4.1.0",
         "@celados/pica-core": "workspace:*",
         "@celados/pica-fal": "workspace:*",
+        "@celados/pica-higgsfield": "workspace:*",
         "@standard-schema/spec": "^1.1.0",
         "@valibot/to-json-schema": "^1.8.1",
         "valibot": "^1.6.0",
@@ -41,6 +42,14 @@
       "version": "0.1.0",
       "dependencies": {
         "@celados/pica-core": "workspace:*",
+      },
+    },
+    "packages/higgsfield": {
+      "name": "@celados/pica-higgsfield",
+      "version": "0.1.0",
+      "dependencies": {
+        "@celados/pica-core": "workspace:*",
+        "yaml": "^2.9.1",
       },
     },
   },
@@ -66,6 +75,8 @@
     "@celados/pica-core": ["@celados/pica-core@workspace:packages/core"],
 
     "@celados/pica-fal": ["@celados/pica-fal@workspace:packages/fal"],
+
+    "@celados/pica-higgsfield": ["@celados/pica-higgsfield@workspace:packages/higgsfield"],
 
     "@fallow-cli/darwin-arm64": ["@fallow-cli/darwin-arm64@4.1.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-25F7pk3sz8J2w6CLmikfCCp7wbNqmW5Q+wIWUqMcZKj9b7B0mb1dNHA4ZRnQG1e42/ZfwafAnq0oa608fvicSw=="],
 

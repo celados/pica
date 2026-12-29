@@ -49,6 +49,15 @@ await clip.result.video.pull('./public/boat.mp4')
   `file('https://…')` or `file('sha256:…')`.
 - Independent generations: `await Promise.all([...])`.
 
+## Providers
+
+- `fal:<endpoint>` needs a key; `hf:<model>` (Higgsfield) needs an account signed in
+  to `mcpx`. Both, and several accounts of one, are declared in `pica.config.ts`.
+- With several accounts the next one gets a request only when the one before certainly
+  refused it. The result belongs to all of them.
+- A Higgsfield request whose answer is lost cannot be found again by Pica: it stops
+  with `CHECK_BY_HAND` instead of paying twice.
+
 ## Plan before paying
 
 Run `pica plan clip.js` (or `pica plan --code -`) before running a new, edited or
@@ -81,6 +90,7 @@ A request is recorded before it is sent, by model, parameters, file contents and
 | `JOB_FAILED`                       | maybe | Change the input or the model; the script may catch it. |
 | `PENDING`                          | once  | Run the same again.                                     |
 | `UNKNOWN_SUBMIT`                   | maybe | Run the same again: it looks for the request.           |
+| `CHECK_BY_HAND`                    | maybe | Look at the account's history on the provider's site.   |
 | `ACCOUNT_REFUSED`, `KEY_MISSING`   | no    | A person fixes the key or the balance.                  |
 | `PRICE_UNKNOWN`, `BUDGET_EXCEEDED` | no    | Ask the user before changing `pica.config.ts`.          |
 

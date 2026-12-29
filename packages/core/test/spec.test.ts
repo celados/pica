@@ -121,6 +121,20 @@ describe('jsonSchemaToTs', () => {
 			'type Params = {}',
 		)
 	})
+
+	it('omits always-refused { not: {} } properties from rendered TypeScript', () => {
+		const ts = jsonSchemaToTs(
+			{
+				type: 'object',
+				properties: {
+					prompt: { type: 'string' },
+					folder_id: { not: {}, errorMessage: 'not allowed' },
+				},
+			},
+			'Params',
+		)
+		expect(ts).toBe(['type Params = {', '  prompt?: string', '}'].join('\n'))
+	})
 })
 
 describe('renderSpec', () => {

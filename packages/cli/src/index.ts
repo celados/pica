@@ -10,7 +10,7 @@ export default defineArgc({
 	version: packageJson.version,
 	description: 'Generate images, video and audio from code an agent writes',
 	summary: `1. Find a model: \`pica query "SELECT id, name, unit_price, unit FROM models WHERE task = 'text-to-image' ORDER BY popularity_rank LIMIT 10"\` (schema: \`pica query --help\`).
-2. See its live parameters: \`pica peek fal:<endpoint>\`.
+2. See its live parameters: \`pica peek <id>\` (\`fal:<endpoint>\`, \`hf:<model>\`).
 3. Write a script and see what it would reuse and cost: \`pica plan <file.js>\`.
 4. Run it: \`pica repl <file.js>\`.
 

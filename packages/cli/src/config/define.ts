@@ -17,10 +17,16 @@ const FalAccount = v.strictObject({
 	),
 })
 
-const ProviderConfig = v.strictObject({
-	kind: v.literal('fal'),
-	...FalAccount.entries,
+const HiggsfieldAccount = v.strictObject({
+	/** As `mcpx` names it. */
+	account: v.pipe(v.string(), v.regex(/^[\w.@-]+$/u)),
+	usdPerCredit: Usd,
 })
+
+const ProviderConfig = v.variant('kind', [
+	v.strictObject({ kind: v.literal('fal'), ...FalAccount.entries }),
+	v.strictObject({ kind: v.literal('hf'), ...HiggsfieldAccount.entries }),
+])
 
 const Config = v.strictObject({
 	providers: v.pipe(
@@ -68,6 +74,13 @@ function parse<S extends v.GenericSchema>(
 export const fal = (account: v.InferInput<typeof FalAccount>) => ({
 	kind: 'fal' as const,
 	...parse(FalAccount, account),
+})
+
+export const higgsfield = (
+	account: v.InferInput<typeof HiggsfieldAccount>,
+) => ({
+	kind: 'hf' as const,
+	...parse(HiggsfieldAccount, account),
 })
 
 export const definePica = (config: v.InferInput<typeof Config>): PicaConfig =>

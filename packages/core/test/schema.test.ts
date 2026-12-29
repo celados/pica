@@ -90,6 +90,27 @@ describe('validateSchema', () => {
 			{ path: '', message: 'must be one of string, null' },
 		])
 	})
+
+	it('enforces not schemas and custom errorMessage', () => {
+		const restricted = {
+			type: 'object',
+			properties: {
+				count: {
+					const: 1,
+					errorMessage: 'must be 1; use take for multiple draws',
+				},
+				folder_id: {
+					not: {},
+					errorMessage: 'is managed by account settings',
+				},
+			},
+		}
+		expect(validateSchema(restricted, { count: 1 })).toEqual([])
+		expect(validateSchema(restricted, { count: 3, folder_id: 'f-1' })).toEqual([
+			{ path: 'count', message: 'must be 1; use take for multiple draws' },
+			{ path: 'folder_id', message: 'is managed by account settings' },
+		])
+	})
 })
 
 describe('ref guards and closestName', () => {
