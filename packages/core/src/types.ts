@@ -18,9 +18,17 @@ export const TASKS = [
 
 export type Task = (typeof TASKS)[number]
 
+const TASK_SET: ReadonlySet<string> = new Set(TASKS)
+
+/** Maps a provider task/category string into pica's `TASKS` union, with `'other'` fallback. */
+export const normalizeTask = (category: unknown): Task =>
+	typeof category === 'string' && TASK_SET.has(category)
+		? (category as Task)
+		: 'other'
+
 /** Enough to choose a model, not to call it. */
 export type ModelSummary = {
-	/** `pica/openai/gpt-image-2.6-flare` (curated) or `fal/<endpoint>` (external). */
+	/** `fal:<endpoint>` or `pica:<id>`. */
 	id: string
 	description: string
 	task: Task
@@ -30,9 +38,9 @@ export type ModelSummary = {
 
 /** The summary plus the schemas a caller writes its input against. */
 export type Model = ModelSummary & {
-	/** JSON Schema of the input. */
+	/** Native JSON Schema of the input; file fields are `format: file`. */
 	inputSchema: Record<string, unknown>
-	/** JSON Schema of the result; media fields are `format: media-ref`. */
+	/** Native JSON Schema of the result; file fields are `format: file`. */
 	outputSchema?: Record<string, unknown>
 }
 

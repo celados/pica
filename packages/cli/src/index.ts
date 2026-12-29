@@ -9,7 +9,7 @@ export default defineArgc({
 	version: packageJson.version,
 	description: 'Generate images, video and audio from code an agent writes',
 	summary:
-		'Under construction: only the curated catalog is here. `pica peek <model>` prints what a model takes and returns.',
+		'`pica peek fal:<endpoint>…` prints native params and response types for one or more fal models.',
 	docs: ['./docs/*.md'],
 	commands: {
 		peek: () => import('./commands/peek.ts'),

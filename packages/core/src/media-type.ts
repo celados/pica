@@ -7,6 +7,10 @@ const TYPE_BY_EXTENSION: Record<string, string> = {
 	'.webp': 'image/webp',
 	'.gif': 'image/gif',
 	'.avif': 'image/avif',
+	'.svg': 'image/svg+xml',
+	'.bmp': 'image/bmp',
+	'.tif': 'image/tiff',
+	'.tiff': 'image/tiff',
 	'.mp4': 'video/mp4',
 	'.mov': 'video/quicktime',
 	'.webm': 'video/webm',
@@ -14,17 +18,24 @@ const TYPE_BY_EXTENSION: Record<string, string> = {
 	'.wav': 'audio/wav',
 	'.ogg': 'audio/ogg',
 	'.m4a': 'audio/mp4',
+	'.aac': 'audio/aac',
 	'.flac': 'audio/flac',
 	'.weba': 'audio/webm',
 	'.glb': 'model/gltf-binary',
+	'.gltf': 'model/gltf+json',
+	'.obj': 'model/obj',
+	'.usdz': 'model/vnd.usdz+zip',
 	'.pdf': 'application/pdf',
+	'.vtt': 'text/vtt',
+	'.srt': 'application/x-subrip',
+	'.txt': 'text/plain',
+	'.json': 'application/json',
+	'.zip': 'application/zip',
 }
 
 /**
  * The file extensions a media type may be saved under, its canonical one
- * first: a path whose extension is not listed for the type a model produced
- * is a mismatch (`image/png` never lands in `.jpg`). Every pair of
- * `TYPE_BY_EXTENSION` is listed here.
+ * first. Every pair of `TYPE_BY_EXTENSION` is listed here.
  */
 const EXTENSIONS_BY_TYPE: Record<string, readonly string[]> = {
 	'image/png': ['.png'],
@@ -32,6 +43,9 @@ const EXTENSIONS_BY_TYPE: Record<string, readonly string[]> = {
 	'image/webp': ['.webp'],
 	'image/gif': ['.gif'],
 	'image/avif': ['.avif'],
+	'image/svg+xml': ['.svg'],
+	'image/bmp': ['.bmp'],
+	'image/tiff': ['.tiff', '.tif'],
 	'video/mp4': ['.mp4'],
 	'video/quicktime': ['.mov'],
 	'video/webm': ['.webm'],
@@ -39,83 +53,50 @@ const EXTENSIONS_BY_TYPE: Record<string, readonly string[]> = {
 	'audio/wav': ['.wav'],
 	'audio/ogg': ['.ogg'],
 	'audio/mp4': ['.m4a', '.mp4'],
+	'audio/aac': ['.aac'],
 	'audio/flac': ['.flac'],
 	'audio/webm': ['.weba', '.webm'],
 	'model/gltf-binary': ['.glb'],
+	'model/gltf+json': ['.gltf'],
+	'model/obj': ['.obj'],
+	'model/vnd.usdz+zip': ['.usdz'],
 	'application/pdf': ['.pdf'],
+	'text/vtt': ['.vtt'],
+	'application/x-subrip': ['.srt'],
 	'text/plain': ['.txt'],
 	'application/json': ['.json'],
+	'application/zip': ['.zip'],
 }
 
-/** The canonical extension (`.png`) for a content type, or null when pica stores no such type. */
+/** The canonical extension (`.png`) for a content type, or null when unknown. */
 export const extensionOf = (contentType: string): string | null =>
 	EXTENSIONS_BY_TYPE[normalizeMediaType(contentType)]?.[0] ?? null
 
-/** Whether a file extension (`.jpeg`, any case) may hold this content type. */
+/** Whether a file extension (`.jpeg`, any case) matches this content type. */
 export const isExtensionOf = (extension: string, contentType: string) =>
 	EXTENSIONS_BY_TYPE[normalizeMediaType(contentType)]?.includes(
 		extension.toLowerCase(),
 	) ?? false
 
-/** Non-canonical audio MIME aliases providers emit, mapped to standard allowlisted types. */
+/** Non-canonical MIME aliases providers emit, mapped to canonical types. */
 const MEDIA_TYPE_ALIASES: Record<string, string> = {
 	'audio/mp3': 'audio/mpeg',
 	'audio/x-wav': 'audio/wav',
 	'audio/wave': 'audio/wav',
 	'audio/x-flac': 'audio/flac',
 	'audio/x-m4a': 'audio/mp4',
+	'image/jpg': 'image/jpeg',
 }
-
-/**
- * Safe media types accepted by the streaming provider-output ingest Worker
- * (images, video, audio). Excludes HTML, SVG, scripts and generic binaries.
- */
-const INGEST_MEDIA_TYPES = new Set([
-	'image/png',
-	'image/jpeg',
-	'image/webp',
-	'image/gif',
-	'image/avif',
-	'video/mp4',
-	'video/webm',
-	'video/quicktime',
-	'audio/mpeg',
-	'audio/wav',
-	'audio/ogg',
-	'audio/mp4',
-	'audio/flac',
-	'audio/webm',
-])
-
-/**
- * The types storage accepts, as bare lowercase media types: what models take
- * (images, video, audio, 3D, PDF) and plain data. Anything a browser would run
- * on the assets domain (HTML, SVG, scripts, executables) is refused.
- */
-const UPLOAD_TYPES = new Set([
-	...Object.values(TYPE_BY_EXTENSION),
-	...INGEST_MEDIA_TYPES,
-	'text/plain',
-	'application/json',
-])
 
 /** The bare media type of a Content-Type (`image/png; x=y` → `image/png`). */
 export const mediaTypeOf = (contentType: string) =>
 	(contentType.split(';')[0] ?? '').trim().toLowerCase()
 
-/** Canonicalizes a Content-Type and maps safe provider audio aliases (`audio/x-wav` → `audio/wav`). */
+/** Canonicalizes a Content-Type and maps provider MIME aliases (`audio/x-wav` → `audio/wav`). */
 export const normalizeMediaType = (contentType: string) => {
 	const bare = mediaTypeOf(contentType)
 	return MEDIA_TYPE_ALIASES[bare] ?? bare
 }
-
-/** Whether storage accepts this type; compare `mediaTypeOf` values. */
-export const isUploadType = (contentType: string) =>
-	UPLOAD_TYPES.has(normalizeMediaType(contentType))
-
-/** Whether the streaming ingest Worker accepts this media Content-Type. */
-export const isIngestMediaType = (contentType: string) =>
-	INGEST_MEDIA_TYPES.has(mediaTypeOf(contentType))
 
 /**
  * Reads pixel dimensions from a PNG, JPEG, or WebP header when a provider

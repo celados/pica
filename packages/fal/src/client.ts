@@ -1,127 +1,842 @@
+import type {
+	Delivered,
+	OutputFile,
+	Polled,
+	Submitted,
+	Ticket,
+} from '@celados/pica-core/provider'
 import type { Model, ModelSummary } from '@celados/pica-core/types'
 
-import { isExternalModelId, normalizeTask } from '@celados/pica-core/catalog'
-import { isUploadType } from '@celados/pica-core/media-type'
+import { canonical } from '@celados/pica-core/canonical'
+import { filesOf, isFileRef } from '@celados/pica-core/file'
+import { isRecord } from '@celados/pica-core/pointer'
 import { isSafePublicHttpsUrl } from '@celados/pica-core/public-url'
+import { normalizeTask } from '@celados/pica-core/types'
 
-// fal's queue API, webhook, catalog and billing events. Pure HTTP over fetch;
-// no state here. Runs in Bun, Workers and Convex.
-//
-// - Submit: POST queue.fal.run/<endpoint>?fal_webhook=<url>. fal declares no
-//   idempotency key, so a submit is never repeated: a lost answer is
-//   `unknown`, resolved by the webhook (our query parameters arrive byte for
-//   byte) or failed at its bound.
-// - Webhook: Ed25519 over `request_id \n user_id \n timestamp \n
-//   hex(sha256(body))`, against any key of fal's JWKS; a timestamp more than
-//   300 s away is refused. fal retries a non-2xx answer until the result
-//   expires and treats a 3xx as final.
+// fal's queue, storage upload, OpenAPI catalog, request history, webhook and
+// billing protocol. Pure HTTP over fetch; Web APIs only (runs in Bun, Workers
+// and Convex).
 
-const QUEUE = 'https://queue.fal.run'
+export const FAL_QUEUE_BASE = 'https://queue.fal.run'
 const API_BASE = 'https://api.fal.ai/v1'
+const REST_BASE = 'https://rest.fal.ai'
 const OPENAPI_BASE = 'https://fal.ai/api/openapi/queue/openapi.json'
 const JWKS_URL = 'https://rest.fal.ai/.well-known/jwks.json'
 const JWKS_TTL_MS = 24 * 60 * 60 * 1000
 const JWKS_REFRESH_MIN_MS = 60_000
 const TIMESTAMP_SKEW_S = 300
-/** A submit that has not answered by then is `unknown`, never retried. */
-const SUBMIT_TIMEOUT_MS = 30_000
-const READ_TIMEOUT_MS = 30_000
-const CATALOG_TIMEOUT_MS = 10_000
-const SPEC_CACHE_TTL_MS = 5 * 60_000
-const SPEC_CACHE_MAX_ENTRIES = 100
-const MAX_MEDIA_WALK_DEPTH = 10
-const MAX_SCHEMA_REF_DEPTH = 16
 
-/**
- * fal refuses our account or key (401, 403; status 0 when no key is set):
- * every request fails until an operator acts, so it is an alert, never a
- * retry. `detail` is fal's own explanation, e.g. `User is locked. Reason:
- * Exhausted balance.`, clipped.
- */
-export type AccountRefused = {
-	kind: 'account_refused'
-	status: number
-	detail: string
+/** A submit that has not answered by then is `unknown`, never retried. */
+export const SUBMIT_TIMEOUT_MS = 30_000
+const READ_TIMEOUT_MS = 30_000
+const UPLOAD_TIMEOUT_MS = 120_000
+const CATALOG_TIMEOUT_MS = 10_000
+const MAX_MEDIA_WALK_DEPTH = 12
+const MAX_SCHEMA_REF_DEPTH = 16
+const MULTIPART_THRESHOLD = 90 * 1024 * 1024
+const MULTIPART_CHUNK_SIZE = 10 * 1024 * 1024
+const LOOKUP_CLOCK_SKEW_MS = 60_000
+const LOOKUP_PAGE_SIZE = 100
+const LOOKUP_MAX_PAGES = 100
+const ENDPOINT_MAX_LENGTH = 200
+const ENDPOINT_SEGMENT = /^[a-z0-9][a-z0-9._-]*$/iu
+const ENDPOINT_NAMESPACES: ReadonlySet<string> = new Set(['workflows', 'comfy'])
+
+export const FAL_DETAIL_LIMIT = 300
+
+export type FetchLike = (
+	input: string | URL | Request,
+	init?: RequestInit,
+) => Promise<Response>
+
+export type RequestOptions = {
+	fetch?: FetchLike
+	signal?: AbortSignal
 }
 
-const ACCOUNT_STATUSES: readonly number[] = [401, 403]
-export const FAL_DETAIL_LIMIT = 300
+function combineSignal(
+	signal: AbortSignal | undefined,
+	timeoutMs: number,
+): AbortSignal {
+	const timeout = AbortSignal.timeout(timeoutMs)
+	return signal ? AbortSignal.any([signal, timeout]) : timeout
+}
+
+/** Strips the API key from any error text so secrets never enter logs or errors. */
+export function sanitizeError(error: unknown, apiKey?: string): string {
+	const text = error instanceof Error ? error.message : String(error)
+	return apiKey && apiKey.length > 0
+		? text.replaceAll(apiKey, '[REDACTED]')
+		: text
+}
 
 /** What fal said to explain a refusal: its `detail` string when the body has one, else the body. */
 export function detailOf(text: string): string {
 	let detail = text
 	try {
-		const body = JSON.parse(text) as { detail?: unknown }
+		const body = JSON.parse(text) as {
+			detail?: unknown
+			error?: { message?: unknown }
+		}
 		if (typeof body.detail === 'string') detail = body.detail
+		else if (typeof body.error?.message === 'string')
+			detail = body.error.message
 	} catch {
 		// Not JSON: the text is the explanation.
 	}
 	return detail.trim().slice(0, FAL_DETAIL_LIMIT)
 }
 
-/** The refusal an answer is, when fal turned our account or key down. */
-export const accountRefusal = (
-	status: number,
-	text: string,
-): AccountRefused | null =>
-	ACCOUNT_STATUSES.includes(status)
-		? { kind: 'account_refused', status, detail: detailOf(text) }
-		: null
+/** Validates a bare fal endpoint path (`owner/model` or `owner/model/subpath`). */
+export function isValidEndpoint(endpoint: string): boolean {
+	if (
+		endpoint.length === 0 ||
+		endpoint.length > ENDPOINT_MAX_LENGTH ||
+		endpoint.includes('..')
+	)
+		return false
+	const segments = endpoint.split('/')
+	if (segments.length < 2) return false
+	for (const segment of segments) {
+		if (!ENDPOINT_SEGMENT.test(segment)) return false
+	}
+	return true
+}
 
-export type Submitted =
-	| {
-			kind: 'accepted'
-			requestId: string
-			statusUrl: string
-			responseUrl: string
-	  }
-	/** fal answered and refused it: nothing runs, nothing is billed. */
-	| { kind: 'rejected'; status: number; message: string }
-	/** fal is busy (408, 429): nothing runs, and trying again later may work. */
-	| { kind: 'unavailable'; status: number }
-	/** fal refused our account or key: nothing runs. */
-	| AccountRefused
-	/** No answer we can trust: the request may be running. */
-	| { kind: 'unknown'; reason: string }
+/**
+ * The queue app base path for status/result URLs: `owner/alias`, or
+ * `workflows/owner/alias` / `comfy/owner/alias` when namespaced.
+ */
+export function queueBaseOf(endpoint: string): string {
+	const parts = endpoint.split('/')
+	if (parts.length >= 3 && ENDPOINT_NAMESPACES.has(parts[0]!)) {
+		return `${parts[0]}/${parts[1]}/${parts[2]}`
+	}
+	return `${parts[0]}/${parts[1]}`
+}
 
-const headers = (key: string) => ({
-	Authorization: `Key ${key}`,
-	'Content-Type': 'application/json',
-})
+function authHeaders(key: string | undefined): Record<string, string> {
+	return key ? { Authorization: `Key ${key}` } : {}
+}
 
-export async function submit(
-	key: string,
+// ---- File field overrides & OpenAPI schema marking -------------------------
+
+export type FileFieldOverride = {
+	/** Dot-separated field path in the endpoint's input (arrays transparent). */
+	path: string
+	/** `'base64'` fields receive raw base64 inline rather than an uploaded URL. */
+	encoding: 'url' | 'base64'
+}
+
+/**
+ * Known exceptions to fal's `*_url` / `*_urls` file parameter convention,
+ * verified against 360 public fal OpenAPI schemas.
+ */
+export const INPUT_FILE_OVERRIDES: Readonly<
+	Record<string, readonly FileFieldOverride[]>
+> = {
+	'fal-ai/fashn/tryon/v1.6': [
+		{ path: 'garment_image', encoding: 'url' },
+		{ path: 'model_image', encoding: 'url' },
+	],
+	'fal-ai/chatterbox/text-to-speech/multilingual': [
+		{ path: 'voice', encoding: 'url' },
+	],
+	'fal-ai/sync-lipsync/v3': [
+		{ path: 'options.active_speaker_detection.face_image', encoding: 'base64' },
+	],
+}
+
+export function isBase64InputField(endpoint: string, path: string): boolean {
+	const overrides = INPUT_FILE_OVERRIDES[endpoint]
+	if (!overrides) return false
+	return overrides.some(
+		(entry) => entry.path === path && entry.encoding === 'base64',
+	)
+}
+
+function isOverrideInputFile(endpoint: string, path: string): boolean {
+	const overrides = INPUT_FILE_OVERRIDES[endpoint]
+	if (!overrides) return false
+	return overrides.some((entry) => entry.path === path)
+}
+
+const URL_FIELD_NAME = /(?:^|_)(?:url|urls)$/iu
+const OUTPUT_MEDIA_URL_NAME =
+	/(?:^|_)(?:image|images|video|videos|audio|audios|file|files|mask|masks|pdf|pdfs|frame|frames|media|thumbnail|thumbnails|mesh|texture|audio_file|voice)_(?:url|urls)$/iu
+const OUTPUT_MEDIA_DESC =
+	/\b(?:image|video|audio|pdf|document|file|media|thumbnail|data uri)\b/iu
+
+function resolveJsonPointer(
+	root: Record<string, unknown>,
+	ref: string,
+): unknown {
+	if (!ref.startsWith('#/')) return undefined
+	const parts = ref
+		.slice(2)
+		.split('/')
+		.map((part) => part.replace(/~1/gu, '/').replace(/~0/gu, '~'))
+	let current: unknown = root
+	for (const part of parts) {
+		if (!current || typeof current !== 'object' || Array.isArray(current))
+			return undefined
+		current = (current as Record<string, unknown>)[part]
+	}
+	return current
+}
+
+/**
+ * Resolves local `#/...` `$ref` pointers inside a fal OpenAPI schema into a
+ * self-contained JSON Schema object. Also flattens single-entry `allOf`
+ * wrappers that Pydantic emits for enum fields with defaults.
+ */
+function resolveSchemaRefs(
+	node: unknown,
+	root: Record<string, unknown>,
+	seen: ReadonlySet<string> = new Set(),
+	depth = 0,
+): unknown {
+	if (depth > MAX_SCHEMA_REF_DEPTH || !node || typeof node !== 'object')
+		return node
+	if (Array.isArray(node))
+		return node.map((item) => resolveSchemaRefs(item, root, seen, depth + 1))
+
+	const record = node as Record<string, unknown>
+	if (typeof record.$ref === 'string') {
+		const ref = record.$ref
+		const { $ref: _ignored, ...siblings } = record
+		const resolvedSiblings = Object.fromEntries(
+			Object.entries(siblings).map(([k, val]) => [
+				k,
+				resolveSchemaRefs(val, root, seen, depth + 1),
+			]),
+		)
+		if (seen.has(ref)) return { type: 'object', ...resolvedSiblings }
+		const target = resolveJsonPointer(root, ref)
+		if (!target || typeof target !== 'object')
+			return { type: 'object', ...resolvedSiblings }
+		const nextSeen = new Set(seen)
+		nextSeen.add(ref)
+		const resolvedTarget = resolveSchemaRefs(target, root, nextSeen, depth + 1)
+		if (isRecord(resolvedTarget)) {
+			return { ...resolvedTarget, ...resolvedSiblings }
+		}
+		return resolvedTarget
+	}
+
+	const out: Record<string, unknown> = {}
+	for (const [k, val] of Object.entries(record)) {
+		out[k] = resolveSchemaRefs(val, root, seen, depth + 1)
+	}
+	if (
+		Array.isArray(out.allOf) &&
+		out.allOf.length === 1 &&
+		isRecord(out.allOf[0])
+	) {
+		const { allOf, ...rest } = out
+		return { ...allOf[0], ...rest }
+	}
+	return out
+}
+
+function markInputFileSchema(
+	node: unknown,
 	endpoint: string,
-	input: unknown,
-	/** Absent: the caller polls. */
-	webhookUrl?: string,
-): Promise<Submitted> {
-	const url = `${QUEUE}/${endpoint}${webhookUrl === undefined ? '' : `?fal_webhook=${encodeURIComponent(webhookUrl)}`}`
-	let response: Response
+	name: string,
+	path: string,
+	depth = 0,
+): unknown {
+	if (depth > MAX_SCHEMA_REF_DEPTH || !isRecord(node)) return node
+	const isFileName =
+		URL_FIELD_NAME.test(name) || isOverrideInputFile(endpoint, path)
+	if (
+		isFileName &&
+		node.type === 'string' &&
+		node.enum === undefined &&
+		node.const === undefined
+	) {
+		return { ...node, format: 'file' }
+	}
+	const out: Record<string, unknown> = { ...node }
+	if (Array.isArray(out.anyOf))
+		out.anyOf = out.anyOf.map((v) =>
+			markInputFileSchema(v, endpoint, name, path, depth + 1),
+		)
+	if (Array.isArray(out.oneOf))
+		out.oneOf = out.oneOf.map((v) =>
+			markInputFileSchema(v, endpoint, name, path, depth + 1),
+		)
+	if (Array.isArray(out.allOf))
+		out.allOf = out.allOf.map((v) =>
+			markInputFileSchema(v, endpoint, name, path, depth + 1),
+		)
+	if (isRecord(out.items))
+		out.items = markInputFileSchema(out.items, endpoint, name, path, depth + 1)
+	if (isRecord(out.properties)) {
+		out.properties = Object.fromEntries(
+			Object.entries(out.properties).map(([key, child]) => [
+				key,
+				markInputFileSchema(
+					child,
+					endpoint,
+					key,
+					path ? `${path}.${key}` : key,
+					depth + 1,
+				),
+			]),
+		)
+	}
+	return out
+}
+
+function isOutputFileObjectSchema(node: Record<string, unknown>): boolean {
+	if (!isRecord(node.properties)) return false
+	const urlProp = node.properties.url
+	if (!isRecord(urlProp)) return false
+	if (urlProp.type === 'string') return true
+	if (
+		Array.isArray(urlProp.anyOf) &&
+		urlProp.anyOf.some((v) => isRecord(v) && v.type === 'string')
+	)
+		return true
+	return false
+}
+
+function hasOutputUrlMediaEvidence(
+	node: Record<string, unknown>,
+	name: string,
+): boolean {
+	if (!URL_FIELD_NAME.test(name)) return false
+	if (OUTPUT_MEDIA_URL_NAME.test(name)) return true
+	if (
+		typeof node.description === 'string' &&
+		OUTPUT_MEDIA_DESC.test(node.description)
+	)
+		return true
+	if (
+		Array.isArray(node.examples) &&
+		node.examples.some(
+			(ex) =>
+				typeof ex === 'string' &&
+				(ex.startsWith('data:') || hasFileExtension(ex)),
+		)
+	)
+		return true
+	return false
+}
+
+function markOutputFileSchema(node: unknown, name: string, depth = 0): unknown {
+	if (depth > MAX_SCHEMA_REF_DEPTH || !isRecord(node)) return node
+	if (isOutputFileObjectSchema(node)) {
+		return { ...node, format: 'file' }
+	}
+	if (
+		node.type === 'string' &&
+		node.enum === undefined &&
+		node.const === undefined &&
+		hasOutputUrlMediaEvidence(node, name)
+	) {
+		return { ...node, format: 'file' }
+	}
+	const out: Record<string, unknown> = { ...node }
+	if (Array.isArray(out.anyOf))
+		out.anyOf = out.anyOf.map((v) => markOutputFileSchema(v, name, depth + 1))
+	if (Array.isArray(out.oneOf))
+		out.oneOf = out.oneOf.map((v) => markOutputFileSchema(v, name, depth + 1))
+	if (Array.isArray(out.allOf))
+		out.allOf = out.allOf.map((v) => markOutputFileSchema(v, name, depth + 1))
+	if (isRecord(out.items))
+		out.items = markOutputFileSchema(out.items, name, depth + 1)
+	if (isRecord(out.properties)) {
+		out.properties = Object.fromEntries(
+			Object.entries(out.properties).map(([key, child]) => [
+				key,
+				markOutputFileSchema(child, key, depth + 1),
+			]),
+		)
+	}
+	return out
+}
+
+/**
+ * Extracts a `Model` with native schemas (and `format: 'file'` markers) from a
+ * fal OpenAPI document. Pure function; testable offline against schema fixtures.
+ */
+export function parseOpenApiSpec(
+	endpoint: string,
+	doc: Record<string, unknown>,
+): Model | null {
+	const paths = isRecord(doc.paths) ? doc.paths : {}
+
+	const extractPostSchema = (pathItem: unknown): unknown => {
+		const post = isRecord(pathItem) ? pathItem.post : undefined
+		const body = isRecord(post) ? post.requestBody : undefined
+		const content = isRecord(body) ? body.content : undefined
+		const appJson = isRecord(content) ? content['application/json'] : undefined
+		return isRecord(appJson) ? appJson.schema : undefined
+	}
+
+	let rawInput = extractPostSchema(paths[`/${endpoint}`])
+	if (!rawInput) {
+		for (const pathItem of Object.values(paths)) {
+			const candidate = extractPostSchema(pathItem)
+			if (candidate) {
+				rawInput = candidate
+				break
+			}
+		}
+	}
+	if (!isRecord(rawInput)) return null
+
+	const resolvedInput = resolveSchemaRefs(rawInput, doc)
+	if (!isRecord(resolvedInput)) return null
+	const inputSchema = markInputFileSchema(
+		resolvedInput,
+		endpoint,
+		'',
+		'',
+	) as Record<string, unknown>
+
+	const extractResultSchema = (pathItem: unknown): unknown => {
+		const get = isRecord(pathItem) ? pathItem.get : undefined
+		const responses = isRecord(get) ? get.responses : undefined
+		const ok = isRecord(responses) ? responses['200'] : undefined
+		const content = isRecord(ok) ? ok.content : undefined
+		const appJson = isRecord(content) ? content['application/json'] : undefined
+		return isRecord(appJson) ? appJson.schema : undefined
+	}
+
+	const resultPath =
+		paths[`/${endpoint}/requests/{request_id}`] ??
+		Object.entries(paths).find(
+			([path, item]) =>
+				path.endsWith('/requests/{request_id}') && extractResultSchema(item),
+		)?.[1]
+	const rawResult = extractResultSchema(resultPath)
+	const resolvedResult = isRecord(rawResult)
+		? resolveSchemaRefs(rawResult, doc)
+		: null
+	const outputSchema = isRecord(resolvedResult)
+		? (markOutputFileSchema(resolvedResult, '') as Record<string, unknown>)
+		: undefined
+
+	const info = isRecord(doc.info) ? doc.info : {}
+	const meta = isRecord(info['x-fal-metadata']) ? info['x-fal-metadata'] : {}
+	const description =
+		typeof meta.about === 'string' && meta.about.trim()
+			? meta.about.trim()
+			: typeof info.description === 'string' && info.description.trim()
+				? info.description.trim()
+				: endpoint
+
+	return {
+		id: `fal:${endpoint}`,
+		description,
+		task: normalizeTask(meta.category),
+		status: 'active',
+		tier: 'external',
+		inputSchema,
+		...(outputSchema ? { outputSchema } : {}),
+	}
+}
+
+/**
+ * Fetches a fal endpoint's OpenAPI document and extracts its native schemas
+ * with `format: file` marks. Returns `null` when fal reports no such endpoint.
+ */
+export async function fetchSpec(
+	endpoint: string,
+	key?: string,
+	options: RequestOptions = {},
+): Promise<Model | null> {
+	if (!isValidEndpoint(endpoint)) return null
+	const fetchImpl = options.fetch ?? fetch
+	const url = `${OPENAPI_BASE}?endpoint_id=${encodeURIComponent(endpoint)}`
+	const response = await fetchImpl(url, {
+		headers: authHeaders(key),
+		signal: combineSignal(options.signal, CATALOG_TIMEOUT_MS),
+		redirect: 'error',
+	})
+	if (
+		response.status === 400 ||
+		response.status === 404 ||
+		response.status === 422
+	) {
+		await response.text().catch(() => '')
+		return null
+	}
+	if (!response.ok) {
+		await response.text().catch(() => '')
+		throw new Error(`fal openapi HTTP ${response.status}`)
+	}
+	const doc = (await response.json()) as unknown
+	return isRecord(doc) ? parseOpenApiSpec(endpoint, doc) : null
+}
+
+// ---- Catalog search & live pricing -----------------------------------------
+
+export async function searchModels(
+	key: string | undefined,
+	params: {
+		query?: string
+		task?: ModelSummary['task']
+		limit: number
+	},
+	options: RequestOptions = {},
+): Promise<ModelSummary[]> {
+	const fetchImpl = options.fetch ?? fetch
+	const url = new URL(`${API_BASE}/models`)
+	url.searchParams.set('status', 'active')
+	url.searchParams.set('limit', String(Math.min(50, Math.max(1, params.limit))))
+	if (params.query?.trim()) url.searchParams.set('q', params.query.trim())
+	if (params.task && params.task !== 'other')
+		url.searchParams.set('category', params.task)
+
+	const response = await fetchImpl(url.toString(), {
+		headers: authHeaders(key),
+		signal: combineSignal(options.signal, CATALOG_TIMEOUT_MS),
+		redirect: 'error',
+	})
+	if (!response.ok) {
+		await response.text().catch(() => '')
+		throw new Error(`fal catalog HTTP ${response.status}`)
+	}
+	const body = (await response.json()) as {
+		models?: {
+			endpoint_id?: unknown
+			metadata?: {
+				display_name?: unknown
+				category?: unknown
+				description?: unknown
+				status?: unknown
+			}
+		}[]
+	}
+	const items: ModelSummary[] = []
+	for (const entry of body.models ?? []) {
+		if (typeof entry.endpoint_id !== 'string') continue
+		if (!isValidEndpoint(entry.endpoint_id)) continue
+		const meta = entry.metadata ?? {}
+		const task = normalizeTask(meta.category)
+		if (params.task && task !== params.task) continue
+		const description =
+			typeof meta.description === 'string' && meta.description.trim()
+				? meta.description.trim()
+				: typeof meta.display_name === 'string' && meta.display_name.trim()
+					? meta.display_name.trim()
+					: entry.endpoint_id
+		items.push({
+			id: `fal:${entry.endpoint_id}`,
+			description,
+			task,
+			status: meta.status === 'deprecated' ? 'deprecated' : 'active',
+			tier: 'external',
+		})
+		if (items.length >= params.limit) break
+	}
+	return items
+}
+
+export type ExternalPrice = {
+	unitPrice: number
+	unit: string
+	currency: string
+}
+
+/**
+ * Queries fal's live pricing API (`GET /v1/models/pricing?endpoint_id=...`).
+ * Returns `null` when no price exists for the endpoint.
+ */
+export async function fetchPricing(
+	endpoint: string,
+	key: string,
+	options: RequestOptions = {},
+): Promise<ExternalPrice | null> {
+	const fetchImpl = options.fetch ?? fetch
+	const url = `${API_BASE}/models/pricing?endpoint_id=${encodeURIComponent(endpoint)}`
+	const response = await fetchImpl(url, {
+		headers: authHeaders(key),
+		signal: combineSignal(options.signal, CATALOG_TIMEOUT_MS),
+		redirect: 'error',
+	})
+	if (
+		response.status === 400 ||
+		response.status === 404 ||
+		response.status === 422
+	) {
+		await response.text().catch(() => '')
+		return null
+	}
+	if (!response.ok) {
+		await response.text().catch(() => '')
+		throw new Error(`fal pricing HTTP ${response.status}`)
+	}
+	const body = (await response.json()) as {
+		prices?: {
+			endpoint_id?: unknown
+			unit_price?: unknown
+			unit?: unknown
+			currency?: unknown
+		}[]
+	}
+	const prices = Array.isArray(body.prices) ? body.prices : []
+	const match =
+		prices.find((entry) => entry.endpoint_id === endpoint) ??
+		(prices.length === 1 ? prices[0] : undefined)
+	if (
+		!match ||
+		typeof match.unit_price !== 'number' ||
+		!Number.isFinite(match.unit_price) ||
+		match.unit_price < 0
+	)
+		return null
+	return {
+		unitPrice: match.unit_price,
+		unit: typeof match.unit === 'string' ? match.unit : 'job',
+		currency: typeof match.currency === 'string' ? match.currency : 'USD',
+	}
+}
+
+// ---- Temporary storage upload ----------------------------------------------
+
+function extensionFromContentType(contentType: string): string {
+	const bare = (contentType.split(';')[0] ?? '').trim().toLowerCase()
+	const sub = bare.split('/')[1]
+	if (!sub) return 'bin'
+	const clean = sub.split('+')[0]?.replace(/[^a-z0-9]/gu, '') ?? ''
+	return clean || 'bin'
+}
+
+export async function readStreamBytes(
+	stream: ReadableStream<Uint8Array>,
+	signal: AbortSignal,
+): Promise<Uint8Array<ArrayBuffer>> {
+	if (signal.aborted)
+		throw signal.reason ?? new DOMException('Aborted', 'AbortError')
+	const reader = stream.getReader()
+	const chunks: Uint8Array[] = []
+	let total = 0
+	const onAbort = () => {
+		reader.cancel(signal.reason).catch(() => {})
+	}
+	signal.addEventListener('abort', onAbort, { once: true })
 	try {
-		response = await fetch(url, {
-			method: 'POST',
-			headers: headers(key),
-			body: JSON.stringify(input),
-			signal: AbortSignal.timeout(SUBMIT_TIMEOUT_MS),
+		while (true) {
+			if (signal.aborted)
+				throw signal.reason ?? new DOMException('Aborted', 'AbortError')
+			const result = await reader.read()
+			if (result.done) break
+			chunks.push(result.value)
+			total += result.value.byteLength
+		}
+	} finally {
+		signal.removeEventListener('abort', onAbort)
+		reader.releaseLock()
+	}
+	const out = new Uint8Array(new ArrayBuffer(total))
+	let offset = 0
+	for (const chunk of chunks) {
+		out.set(chunk, offset)
+		offset += chunk.byteLength
+	}
+	return out
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+	let binary = ''
+	const chunk = 0x8000
+	for (let i = 0; i < bytes.byteLength; i += chunk) {
+		binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+	}
+	return btoa(binary)
+}
+
+export type UploadOutcome =
+	| { ok: true; url: string }
+	| { ok: false; kind: 'account'; message: string }
+
+/**
+ * Uploads bytes to fal's temporary CDN (`POST /storage/upload/initiate` + `PUT`),
+ * using multipart upload for files over 90 MB. Runs strictly before the submit
+ * gate and honors `signal`.
+ */
+export async function uploadToFalStorage(
+	key: string,
+	args: {
+		sha256: string
+		contentType: string
+		bytes: Uint8Array<ArrayBuffer>
+	},
+	options: RequestOptions = {},
+): Promise<UploadOutcome> {
+	const fetchImpl = options.fetch ?? fetch
+	const signal = combineSignal(options.signal, UPLOAD_TIMEOUT_MS)
+	const contentType = args.contentType || 'application/octet-stream'
+	const fileName = `${args.sha256.slice(0, 16)}.${extensionFromContentType(contentType)}`
+	const multipart = args.bytes.byteLength > MULTIPART_THRESHOLD
+	const initiateUrl = `${REST_BASE}/storage/upload/${multipart ? 'initiate-multipart' : 'initiate'}?storage_type=fal-cdn-v3`
+
+	const initRes = await fetchImpl(initiateUrl, {
+		method: 'POST',
+		headers: {
+			Authorization: `Key ${key}`,
+			'Content-Type': 'application/json',
+			Accept: 'application/json',
+		},
+		body: JSON.stringify({
+			content_type: contentType,
+			file_name: fileName,
+		}),
+		signal,
+		redirect: 'error',
+	})
+	const initText = await initRes.text().catch(() => '')
+	if (initRes.status === 401 || initRes.status === 403) {
+		return {
+			ok: false,
+			kind: 'account',
+			message: sanitizeError(
+				detailOf(initText) || `HTTP ${initRes.status}`,
+				key,
+			),
+		}
+	}
+	if (!initRes.ok) {
+		throw new Error(
+			sanitizeError(
+				`fal upload initiate HTTP ${initRes.status}: ${detailOf(initText)}`,
+				key,
+			),
+		)
+	}
+	const initBody = JSON.parse(initText) as {
+		upload_url?: unknown
+		file_url?: unknown
+	}
+	if (
+		typeof initBody.upload_url !== 'string' ||
+		typeof initBody.file_url !== 'string'
+	) {
+		throw new Error('fal upload initiate returned invalid URLs')
+	}
+
+	if (!multipart) {
+		const putRes = await fetchImpl(initBody.upload_url, {
+			method: 'PUT',
+			headers: { 'Content-Type': contentType },
+			body: args.bytes,
+			signal,
 			redirect: 'error',
 		})
-	} catch (error) {
-		return { kind: 'unknown', reason: String(error) }
+		if (!putRes.ok) {
+			const text = await putRes.text().catch(() => '')
+			throw new Error(
+				sanitizeError(
+					`fal upload PUT HTTP ${putRes.status}: ${detailOf(text)}`,
+					key,
+				),
+			)
+		}
+		return { ok: true, url: initBody.file_url }
 	}
+
+	const parsed = new URL(initBody.upload_url)
+	const parts: { partNumber: number; etag: string }[] = []
+	const totalParts = Math.ceil(args.bytes.byteLength / MULTIPART_CHUNK_SIZE)
+	for (let i = 0; i < totalParts; i += 1) {
+		const partNumber = i + 1
+		const chunk = args.bytes.subarray(
+			i * MULTIPART_CHUNK_SIZE,
+			Math.min((i + 1) * MULTIPART_CHUNK_SIZE, args.bytes.byteLength),
+		)
+		const partUrl = `${parsed.origin}${parsed.pathname}/${partNumber}${parsed.search}`
+		const partRes = await fetchImpl(partUrl, {
+			method: 'PUT',
+			body: chunk,
+			signal,
+			redirect: 'error',
+		})
+		if (!partRes.ok) {
+			const text = await partRes.text().catch(() => '')
+			throw new Error(
+				sanitizeError(
+					`fal multipart PUT part ${partNumber} HTTP ${partRes.status}: ${detailOf(text)}`,
+					key,
+				),
+			)
+		}
+		const partText = await partRes.text().catch(() => '')
+		let etag: string | undefined
+		try {
+			const partBody = JSON.parse(partText) as { etag?: unknown }
+			if (typeof partBody.etag === 'string') etag = partBody.etag
+		} catch {
+			// Fall back to response header.
+		}
+		etag ??= partRes.headers.get('etag') ?? undefined
+		if (!etag)
+			throw new Error(`fal multipart part ${partNumber} returned no etag`)
+		parts.push({ partNumber, etag })
+	}
+
+	const completeUrl = `${parsed.origin}${parsed.pathname}/complete${parsed.search}`
+	const completeRes = await fetchImpl(completeUrl, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ parts }),
+		signal,
+		redirect: 'error',
+	})
+	if (!completeRes.ok) {
+		const text = await completeRes.text().catch(() => '')
+		throw new Error(
+			sanitizeError(
+				`fal multipart complete HTTP ${completeRes.status}: ${detailOf(text)}`,
+				key,
+			),
+		)
+	}
+	return { ok: true, url: initBody.file_url }
+}
+
+// ---- Queue submit & poll ---------------------------------------------------
+
+/** Interprets a queue POST response into core's `Submitted` union. */
+export async function parseSubmitResponse(
+	response: Response,
+	apiKey?: string,
+): Promise<Submitted> {
 	const text = await response.text().catch(() => '')
-	const refused = accountRefusal(response.status, text)
-	if (refused) return refused
-	if ([408, 429].includes(response.status))
-		return { kind: 'unavailable', status: response.status }
-	if (response.status >= 400 && response.status < 500)
+	if (response.status === 401 || response.status === 403) {
+		return {
+			kind: 'account',
+			message: sanitizeError(
+				detailOf(text) || `HTTP ${response.status}`,
+				apiKey,
+			),
+		}
+	}
+	if (response.status === 408 || response.status === 429) {
+		return {
+			kind: 'busy',
+			message: sanitizeError(
+				detailOf(text) || `HTTP ${response.status}`,
+				apiKey,
+			),
+		}
+	}
+	if (response.status >= 400 && response.status < 500) {
 		return {
 			kind: 'rejected',
-			status: response.status,
-			message: text.slice(0, 500),
+			message: sanitizeError(
+				detailOf(text) || `HTTP ${response.status}`,
+				apiKey,
+			),
 		}
-	if (!response.ok)
+	}
+	if (!response.ok) {
 		return { kind: 'unknown', reason: `HTTP ${response.status}` }
+	}
 	try {
 		const body = JSON.parse(text) as {
 			request_id?: unknown
@@ -130,87 +845,534 @@ export async function submit(
 		}
 		if (
 			typeof body.request_id === 'string' &&
+			body.request_id.length > 0 &&
 			typeof body.status_url === 'string' &&
-			typeof body.response_url === 'string'
-		)
+			isSafePublicHttpsUrl(body.status_url) &&
+			typeof body.response_url === 'string' &&
+			isSafePublicHttpsUrl(body.response_url)
+		) {
 			return {
 				kind: 'accepted',
-				requestId: body.request_id,
-				statusUrl: body.status_url,
-				responseUrl: body.response_url,
+				ticket: {
+					id: body.request_id,
+					statusUrl: body.status_url,
+					responseUrl: body.response_url,
+				},
 			}
+		}
 	} catch {
-		// An unreadable 2xx is still an answer we cannot trust.
+		// Unreadable 2xx is still an answer we cannot trust.
 	}
 	return { kind: 'unknown', reason: 'unreadable submit response' }
 }
 
-/** What a status or result read says about a request. */
-export type Polled =
-	| { kind: 'waiting' }
-	| { kind: 'result'; result: FalResult }
-	/** fal turned our account or key down: asking again fails until an operator acts. */
-	| AccountRefused
-	/** The read itself failed (network, 5xx): ask again later. */
-	| { kind: 'no_answer'; reason: string }
-
-/** A finished request, the webhook's `status` and `payload` in one shape. */
-export type FalResult =
-	| { ok: true; payload: unknown }
-	| { ok: false; error: string; payload: unknown }
-
-async function read(key: string, url: string) {
-	return await fetch(url, {
-		headers: { Authorization: `Key ${key}` },
-		signal: AbortSignal.timeout(READ_TIMEOUT_MS),
-		redirect: 'error',
-	})
+/** Direct queue submit helper (for callers outside the gated Provider, e.g. Cloud with webhook). */
+export async function submit(
+	key: string,
+	endpoint: string,
+	input: unknown,
+	options: { webhookUrl?: string; fetch?: FetchLike } = {},
+): Promise<Submitted> {
+	const fetchImpl = options.fetch ?? fetch
+	const url = `${FAL_QUEUE_BASE}/${endpoint}${options.webhookUrl === undefined ? '' : `?fal_webhook=${encodeURIComponent(options.webhookUrl)}`}`
+	let response: Response
+	try {
+		response = await fetchImpl(url, {
+			method: 'POST',
+			headers: {
+				Authorization: `Key ${key}`,
+				'Content-Type': 'application/json',
+			},
+			body: JSON.stringify(input),
+			signal: AbortSignal.timeout(SUBMIT_TIMEOUT_MS),
+			redirect: 'error',
+		})
+	} catch (error) {
+		return { kind: 'unknown', reason: sanitizeError(error, key) }
+	}
+	return await parseSubmitResponse(response, key)
 }
 
-/** The request's state, and its result once it has one. */
-export async function poll(
+/** fal's keys that name media in a result: any `{ url }` under them is a file. */
+const KNOWN_MEDIA_KEYS: ReadonlySet<string> = new Set([
+	'images',
+	'image',
+	'videos',
+	'video',
+	'audios',
+	'audio',
+	'audio_file',
+	'audio_files',
+	'files',
+	'file',
+	'output',
+	'outputs',
+	'layers',
+	'last_frame',
+	'mask',
+	'masks',
+	'mesh',
+	'model_mesh',
+	'texture',
+	'thumbnail',
+])
+
+/** fal's request metadata, dropped from the top level of delivered results. */
+const IGNORED_METADATA_KEYS: ReadonlySet<string> = new Set([
+	'metadata',
+	'timings',
+	'logs',
+	'metrics',
+	'request',
+	'debug',
+])
+
+/** Extensions that clearly name web pages rather than downloadable artifacts. */
+const WEBPAGE_EXTENSIONS: ReadonlySet<string> = new Set([
+	'.html',
+	'.htm',
+	'.php',
+	'.asp',
+	'.aspx',
+	'.jsp',
+])
+
+const FILE_EXT_PATTERN = /\.[a-z0-9]{1,12}$/iu
+const MIME_PATTERN = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/iu
+
+function hasFileExtension(url: string): boolean {
+	try {
+		const path = new URL(url).pathname.toLowerCase()
+		const lastSegment = path.slice(path.lastIndexOf('/') + 1)
+		const match = FILE_EXT_PATTERN.exec(lastSegment)
+		if (!match) return false
+		return !WEBPAGE_EXTENSIONS.has(match[0])
+	} catch {
+		return false
+	}
+}
+
+/** Parses a `data:` URI (base64 or URL-encoded) into raw bytes and optional contentType. */
+export function parseDataUri(
+	value: string,
+): { contentType?: string; bytes: Uint8Array } | null {
+	if (!value.startsWith('data:')) return null
+	const comma = value.indexOf(',')
+	if (comma < 0) return null
+	const header = value.slice(5, comma)
+	const payload = value.slice(comma + 1)
+	const parts = header.split(';').filter((part) => part.length > 0)
+	const isBase64 =
+		parts.length > 0 && parts[parts.length - 1]!.toLowerCase() === 'base64'
+	const metaParts = isBase64 ? parts.slice(0, -1) : parts
+	const first = metaParts[0]?.trim().toLowerCase()
+	const contentType = first && MIME_PATTERN.test(first) ? first : undefined
+
+	try {
+		if (isBase64) {
+			const clean = payload.replace(/\s+/gu, '')
+			const binary = atob(clean)
+			const bytes = new Uint8Array(binary.length)
+			for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+			return contentType ? { contentType, bytes } : { bytes }
+		}
+		const bytes = new TextEncoder().encode(decodeURIComponent(payload))
+		return contentType ? { contentType, bytes } : { bytes }
+	} catch {
+		return null
+	}
+}
+
+function extractFileObject(
+	raw: Record<string, unknown>,
+	trusted: boolean,
+): OutputFile | null {
+	if (typeof raw.url !== 'string') return null
+	const url = raw.url
+	const contentTypeRaw =
+		typeof raw.content_type === 'string' && raw.content_type.trim().length > 0
+			? raw.content_type.trim()
+			: undefined
+
+	const extraEntries = Object.entries(raw).filter(
+		([k]) => k !== 'url' && k !== 'content_type',
+	)
+	const extra =
+		extraEntries.length > 0 ? Object.fromEntries(extraEntries) : undefined
+
+	if (url.startsWith('data:')) {
+		const parsed = parseDataUri(url)
+		if (!parsed) return null
+		const contentType = contentTypeRaw ?? parsed.contentType
+		return {
+			bytes: parsed.bytes,
+			...(contentType ? { contentType } : {}),
+			...(extra ? { extra } : {}),
+		}
+	}
+
+	if (!isSafePublicHttpsUrl(url)) return null
+
+	const hasFileMetadata =
+		(contentTypeRaw !== undefined &&
+			MIME_PATTERN.test(contentTypeRaw.split(';')[0]?.trim() ?? '')) ||
+		typeof raw.file_size === 'number' ||
+		typeof raw.file_name === 'string'
+
+	if (!trusted && !hasFileMetadata && !hasFileExtension(url)) return null
+
+	return {
+		url,
+		...(contentTypeRaw ? { contentType: contentTypeRaw } : {}),
+		...(extra ? { extra } : {}),
+	}
+}
+
+/**
+ * Splits a fal result payload into core's `Delivered` shape:
+ * - Drops top-level request metadata (`logs`, `timings`, `metadata`, `metrics`, `request`, `debug`).
+ * - Replaces every file object (no MIME allowlist: SVG etc. accepted), `data:` URI,
+ *   and media-evidenced `*_url` string with `{ $output: n }` and puts its descriptor
+ *   in `files[n]` with any extra vendor fields preserved in `extra`.
+ */
+export function extractFalDelivery(payload: unknown): Delivered {
+	const files: OutputFile[] = []
+	const pushFile = (file: OutputFile) => {
+		const index = files.length
+		files.push(file)
+		return { $output: index }
+	}
+
+	const walk = (
+		value: unknown,
+		depth: number,
+		key: string,
+		trusted: boolean,
+	): unknown => {
+		if (depth > MAX_MEDIA_WALK_DEPTH) return value
+		if (typeof value === 'string') {
+			if (value.startsWith('data:')) {
+				const parsed = parseDataUri(value)
+				if (parsed) {
+					return pushFile({
+						bytes: parsed.bytes,
+						...(parsed.contentType ? { contentType: parsed.contentType } : {}),
+					})
+				}
+			}
+			if (
+				URL_FIELD_NAME.test(key) &&
+				isSafePublicHttpsUrl(value) &&
+				hasFileExtension(value)
+			) {
+				return pushFile({ url: value })
+			}
+			return value
+		}
+		if (!value || typeof value !== 'object') return value
+		if (Array.isArray(value)) {
+			return value.map((item) => walk(item, depth + 1, key, trusted))
+		}
+		const record = value as Record<string, unknown>
+		const file = extractFileObject(record, trusted)
+		if (file) return pushFile(file)
+		return Object.fromEntries(
+			Object.entries(record).map(([childKey, child]) => [
+				childKey,
+				IGNORED_METADATA_KEYS.has(childKey)
+					? child
+					: walk(child, depth + 1, childKey, KNOWN_MEDIA_KEYS.has(childKey)),
+			]),
+		)
+	}
+
+	const data = !isRecord(payload)
+		? walk(payload, 0, '', false)
+		: Object.fromEntries(
+				Object.entries(payload).flatMap(([key, child]) =>
+					IGNORED_METADATA_KEYS.has(key)
+						? []
+						: [[key, walk(child, 1, key, KNOWN_MEDIA_KEYS.has(key))]],
+				),
+			)
+
+	const providerUsage =
+		isRecord(payload) &&
+		typeof payload.duration === 'number' &&
+		Number.isFinite(payload.duration)
+			? { duration: payload.duration }
+			: undefined
+
+	return {
+		data,
+		files,
+		...(providerUsage ? { providerUsage } : {}),
+	}
+}
+
+const WAITING_STATUSES: ReadonlySet<string> = new Set([
+	'IN_QUEUE',
+	'IN_PROGRESS',
+])
+
+/**
+ * Polls a fal queue request and maps it directly to core's `Polled`:
+ * - Only `IN_QUEUE` / `IN_PROGRESS` are `waiting`.
+ * - Unknown statuses and read-time 401/403 key refusals are `no_answer`.
+ * - Completed results unpack files via `extractFalDelivery`.
+ */
+export async function pollQueue(
 	key: string,
 	statusUrl: string,
 	responseUrl: string,
+	options: RequestOptions = {},
 ): Promise<Polled> {
+	if (!key) return { kind: 'no_answer', reason: 'fal API key is missing' }
+	const fetchImpl = options.fetch ?? fetch
+	const signal = combineSignal(options.signal, READ_TIMEOUT_MS)
+	const readHeaders = { Authorization: `Key ${key}` }
+
 	try {
-		const status = await read(key, statusUrl)
-		if (!status.ok) {
-			const refused = accountRefusal(
-				status.status,
-				await status.text().catch(() => ''),
-			)
-			return (
-				refused ?? { kind: 'no_answer', reason: `status HTTP ${status.status}` }
-			)
-		}
-		const state = ((await status.json()) as { status?: unknown }).status
-		if (state !== 'COMPLETED') return { kind: 'waiting' }
-		const response = await read(key, responseUrl)
-		const text = await response.text()
-		if (response.ok)
-			return { kind: 'result', result: { ok: true, payload: JSON.parse(text) } }
-		const refused = accountRefusal(response.status, text)
-		if (refused) return refused
-		// 422 and the like are the request's result; auth or routing trouble is not.
-		if (
-			response.status >= 400 &&
-			response.status < 500 &&
-			![404, 408, 429].includes(response.status)
-		)
+		const statusRes = await fetchImpl(statusUrl, {
+			headers: readHeaders,
+			signal,
+			redirect: 'error',
+		})
+		if (!statusRes.ok) {
+			const text = await statusRes.text().catch(() => '')
+			const detail = detailOf(text)
 			return {
-				kind: 'result',
-				result: {
-					ok: false,
-					error: `Unexpected status code: ${response.status}`,
-					payload: safeJson(text),
-				},
+				kind: 'no_answer',
+				reason: sanitizeError(
+					detail
+						? `status HTTP ${statusRes.status}: ${detail}`
+						: `status HTTP ${statusRes.status}`,
+					key,
+				),
 			}
-		return { kind: 'no_answer', reason: `result HTTP ${response.status}` }
+		}
+		const statusBody = (await statusRes.json()) as { status?: unknown }
+		const state = statusBody.status
+		if (typeof state === 'string' && WAITING_STATUSES.has(state)) {
+			return { kind: 'waiting' }
+		}
+		if (state !== 'COMPLETED') {
+			return {
+				kind: 'no_answer',
+				reason: `unknown fal status: ${JSON.stringify(state)}`,
+			}
+		}
+
+		const resultRes = await fetchImpl(responseUrl, {
+			headers: readHeaders,
+			signal,
+			redirect: 'error',
+		})
+		const text = await resultRes.text()
+		if (resultRes.ok) {
+			const payload = JSON.parse(text) as unknown
+			return { kind: 'done', ...extractFalDelivery(payload) }
+		}
+		if (
+			resultRes.status === 401 ||
+			resultRes.status === 403 ||
+			resultRes.status === 404 ||
+			resultRes.status === 408 ||
+			resultRes.status === 429 ||
+			resultRes.status >= 500
+		) {
+			const detail = detailOf(text)
+			return {
+				kind: 'no_answer',
+				reason: sanitizeError(
+					detail
+						? `result HTTP ${resultRes.status}: ${detail}`
+						: `result HTTP ${resultRes.status}`,
+					key,
+				),
+			}
+		}
+		if (resultRes.status >= 400 && resultRes.status < 500) {
+			return {
+				kind: 'failed',
+				message: sanitizeError(
+					detailOf(text) || `HTTP ${resultRes.status}`,
+					key,
+				),
+			}
+		}
+		return { kind: 'no_answer', reason: `result HTTP ${resultRes.status}` }
 	} catch (error) {
-		return { kind: 'no_answer', reason: String(error) }
+		return { kind: 'no_answer', reason: sanitizeError(error, key) }
 	}
 }
+
+// ---- Request history lookup (recovery) -------------------------------------
+
+/**
+ * Compares `wireInput` against a remote `json_input` from fal's request history.
+ * Normal fields match by exact canonical JSON; `{ $file: sha256 }` placeholders
+ * (used in `wire` for base64-only fields so bytes never enter `wire`) match any
+ * non-empty string at the same path.
+ */
+function matchesWireInput(wireInput: unknown, remoteInput: unknown): boolean {
+	if (isFileRef(wireInput)) {
+		return typeof remoteInput === 'string' && remoteInput.length > 0
+	}
+	if (Array.isArray(wireInput)) {
+		if (!Array.isArray(remoteInput) || wireInput.length !== remoteInput.length)
+			return false
+		return wireInput.every((item, index) =>
+			matchesWireInput(item, remoteInput[index]),
+		)
+	}
+	if (isRecord(wireInput)) {
+		if (!isRecord(remoteInput)) return false
+		const wireKeys = Object.keys(wireInput).sort()
+		const remoteKeys = Object.keys(remoteInput).sort()
+		if (
+			wireKeys.length !== remoteKeys.length ||
+			wireKeys.some((k, i) => k !== remoteKeys[i])
+		)
+			return false
+		return wireKeys.every((k) => matchesWireInput(wireInput[k], remoteInput[k]))
+	}
+	return canonical(wireInput) === canonical(remoteInput)
+}
+
+type ListedRequestItem = {
+	request_id?: unknown
+	endpoint_id?: unknown
+	sent_at?: unknown
+	started_at?: unknown
+	status_code?: unknown
+	status?: unknown
+	json_input?: unknown
+}
+
+function isFailedListedRequest(item: ListedRequestItem): boolean {
+	if (typeof item.status_code === 'number') {
+		return item.status_code < 200 || item.status_code >= 300
+	}
+	if (
+		item.status === 'error' ||
+		item.status === 'user_error' ||
+		item.status === 'failed'
+	) {
+		return true
+	}
+	return false
+}
+
+function timestampOf(item: ListedRequestItem): number {
+	if (typeof item.sent_at === 'string') {
+		const ts = Date.parse(item.sent_at)
+		if (!Number.isNaN(ts)) return ts
+	}
+	if (typeof item.started_at === 'string') {
+		const ts = Date.parse(item.started_at)
+		if (!Number.isNaN(ts)) return ts
+	}
+	return Number.MAX_SAFE_INTEGER
+}
+
+/**
+ * Lists matching non-failed requests via `GET /v1/models/requests/by-endpoint`
+ * with `expand=payloads`, paginating through the entire window from
+ * `sentAt - 60s` onward, comparing by canonical JSON, ordered oldest first.
+ */
+export async function lookupRequests(
+	key: string,
+	endpoint: string,
+	wireInput: unknown,
+	sentAt: Date,
+	options: RequestOptions = {},
+): Promise<Ticket[]> {
+	if (!key) throw new Error('fal API key is missing')
+	if (!isValidEndpoint(endpoint))
+		throw new Error(`Invalid fal endpoint: ${endpoint}`)
+
+	const fetchImpl = options.fetch ?? fetch
+	const signal = combineSignal(options.signal, READ_TIMEOUT_MS)
+	const start = new Date(sentAt.getTime() - LOOKUP_CLOCK_SKEW_MS).toISOString()
+	const usePlaceholderMatch = filesOf(wireInput).length > 0
+	const expectedCanonical = usePlaceholderMatch ? null : canonical(wireInput)
+	const queueBase = queueBaseOf(endpoint)
+
+	const matched: { ts: number; id: string; ticket: Ticket }[] = []
+	const seenIds = new Set<string>()
+	const seenCursors = new Set<string>()
+	let cursor: string | null = null
+
+	for (let page = 0; page < LOOKUP_MAX_PAGES; page += 1) {
+		const url = new URL(`${API_BASE}/models/requests/by-endpoint`)
+		url.searchParams.set('endpoint_id', endpoint)
+		url.searchParams.set('expand', 'payloads')
+		url.searchParams.set('start', start)
+		url.searchParams.set('limit', String(LOOKUP_PAGE_SIZE))
+		if (cursor !== null) url.searchParams.set('cursor', cursor)
+
+		const response = await fetchImpl(url.toString(), {
+			headers: { Authorization: `Key ${key}` },
+			signal,
+			redirect: 'error',
+		})
+		if (!response.ok) {
+			const text = await response.text().catch(() => '')
+			throw new Error(
+				sanitizeError(
+					`fal lookup HTTP ${response.status}: ${detailOf(text)}`,
+					key,
+				),
+			)
+		}
+		const body = (await response.json()) as {
+			items?: unknown
+			has_more?: unknown
+			next_cursor?: unknown
+		}
+		const items = Array.isArray(body.items) ? body.items : []
+		for (const raw of items) {
+			if (!isRecord(raw)) continue
+			const item = raw as ListedRequestItem
+			if (typeof item.request_id !== 'string' || item.request_id.length === 0)
+				continue
+			if (seenIds.has(item.request_id)) continue
+			if (isFailedListedRequest(item)) continue
+			if (item.json_input === undefined || item.json_input === null) continue
+			const equal = usePlaceholderMatch
+				? matchesWireInput(wireInput, item.json_input)
+				: canonical(item.json_input) === expectedCanonical
+			if (!equal) continue
+			seenIds.add(item.request_id)
+			matched.push({
+				ts: timestampOf(item),
+				id: item.request_id,
+				ticket: {
+					id: item.request_id,
+					statusUrl: `${FAL_QUEUE_BASE}/${queueBase}/requests/${item.request_id}/status`,
+					responseUrl: `${FAL_QUEUE_BASE}/${queueBase}/requests/${item.request_id}`,
+				},
+			})
+		}
+
+		if (
+			body.has_more !== true ||
+			typeof body.next_cursor !== 'string' ||
+			body.next_cursor.length === 0 ||
+			seenCursors.has(body.next_cursor)
+		) {
+			break
+		}
+		seenCursors.add(body.next_cursor)
+		cursor = body.next_cursor
+	}
+
+	matched.sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id))
+	return matched.map((entry) => entry.ticket)
+}
+
+// ---- Billing Events --------------------------------------------------------
 
 /** One line of fal's Billing Events, what fal billed for a request. */
 export type BillingEvent = {
@@ -225,9 +1387,7 @@ export type BillingRead =
 	/** `complete` is false when the page cap was hit before fal ran out. */
 	| { kind: 'events'; events: BillingEvent[]; complete: boolean }
 	| { kind: 'no_answer'; reason: string }
-	/** fal turned our key down: no Attempt can be reconciled until an operator acts. */
-	| AccountRefused
-	/** A client error that will repeat for this batch (not auth, not rate limit). */
+	| { kind: 'account'; status: number; detail: string }
 	| { kind: 'rejected'; status: number; message: string }
 
 const BILLING_PAGE_SIZE = 100
@@ -258,14 +1418,16 @@ export function billingEventsOf(body: unknown): BillingEvent[] {
 
 /**
  * What fal billed for these requests (`GET /v1/models/billing-events`, repeated
- * `request_id` parameters, at most 50). fal answers nothing without `start`, so
- * the caller passes a time before the oldest request.
+ * `request_id` parameters, at most 50).
  */
 export async function billingEvents(
 	key: string,
 	requestIds: readonly string[],
 	start: Date,
+	options: RequestOptions = {},
 ): Promise<BillingRead> {
+	const fetchImpl = options.fetch ?? fetch
+	const signal = combineSignal(options.signal, READ_TIMEOUT_MS)
 	const events: BillingEvent[] = []
 	let cursor: string | null = null
 	try {
@@ -276,18 +1438,27 @@ export async function billingEvents(
 			url.searchParams.set('limit', String(BILLING_PAGE_SIZE))
 			for (const id of requestIds) url.searchParams.append('request_id', id)
 			if (cursor) url.searchParams.set('cursor', cursor)
-			const response = await read(key, url.toString())
+			const response = await fetchImpl(url.toString(), {
+				headers: { Authorization: `Key ${key}` },
+				signal,
+				redirect: 'error',
+			})
 			if (!response.ok) {
 				const text = await response.text().catch(() => '')
-				const refused = accountRefusal(response.status, text)
-				if (refused) return refused
+				if (response.status === 401 || response.status === 403) {
+					return {
+						kind: 'account',
+						status: response.status,
+						detail: sanitizeError(detailOf(text), key),
+					}
+				}
 				return response.status >= 400 &&
 					response.status < 500 &&
 					response.status !== 429
 					? {
 							kind: 'rejected',
 							status: response.status,
-							message: text.slice(0, 300),
+							message: sanitizeError(detailOf(text), key),
 						}
 					: { kind: 'no_answer', reason: `HTTP ${response.status}` }
 			}
@@ -302,186 +1473,19 @@ export async function billingEvents(
 		}
 		return { kind: 'events', events, complete: false }
 	} catch (error) {
-		return { kind: 'no_answer', reason: String(error) }
+		return { kind: 'no_answer', reason: sanitizeError(error, key) }
 	}
 }
-
-function safeJson(text: string): unknown {
-	try {
-		return JSON.parse(text)
-	} catch {
-		return text.slice(0, 500)
-	}
-}
-
-/**
- * What fal says of a file it returned (`{ url, content_type?, width?, height? }`),
- * kept by URL as hints for ingest: its type when the download says none, and
- * the size the metering reads when the bytes cannot be probed.
- */
-export type FalFile = {
-	url: string
-	contentType: string | null
-	width?: number
-	height?: number
-}
-
-function parsePositiveInt(value: unknown): number | undefined {
-	return typeof value === 'number' && Number.isInteger(value) && value > 0
-		? value
-		: undefined
-}
-
-/** A fal file object with a public https URL, or null. */
-function falFileOf(raw: unknown): FalFile | null {
-	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-	const { url, content_type, width, height } = raw as {
-		url?: unknown
-		content_type?: unknown
-		width?: unknown
-		height?: unknown
-	}
-	if (typeof url !== 'string' || !isSafePublicHttpsUrl(url)) return null
-	const parsedWidth = parsePositiveInt(width)
-	const parsedHeight = parsePositiveInt(height)
-	return {
-		url,
-		contentType: typeof content_type === 'string' ? content_type : null,
-		...(parsedWidth !== undefined && parsedHeight !== undefined
-			? { width: parsedWidth, height: parsedHeight }
-			: {}),
-	}
-}
-
-/** A fal file object as its URL (what a route maps a media field to); anything else as it is. */
-export const urlOfFile = (value: unknown): unknown =>
-	falFileOf(value)?.url ?? value
-
-/** fal's keys that name the media of a result: any `{ url }` under them is a file. */
-const KNOWN_MEDIA_KEYS: ReadonlySet<string> = new Set([
-	'images',
-	'image',
-	'videos',
-	'video',
-	'audios',
-	'audio',
-	'audio_file',
-	'audio_files',
-	'files',
-	'file',
-	'output',
-	'outputs',
-])
-
-/** fal's request metadata, never part of a result. */
-const IGNORED_METADATA_KEYS: ReadonlySet<string> = new Set([
-	'metadata',
-	'timings',
-	'logs',
-	'metrics',
-	'request',
-	'debug',
-])
-
-const ALLOWED_MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([
-	'.png',
-	'.jpg',
-	'.jpeg',
-	'.webp',
-	'.gif',
-	'.avif',
-	'.mp4',
-	'.webm',
-	'.mov',
-	'.mp3',
-	'.wav',
-	'.ogg',
-	'.m4a',
-	'.flac',
-])
-
-function hasAllowedMediaExtension(url: string): boolean {
-	try {
-		const path = new URL(url).pathname.toLowerCase()
-		const dot = path.lastIndexOf('.')
-		return dot >= 0 && ALLOWED_MEDIA_EXTENSIONS.has(path.slice(dot))
-	} catch {
-		return false
-	}
-}
-
-function hasExplicitMediaEvidence(file: FalFile): boolean {
-	if (file.contentType !== null && isUploadType(file.contentType)) return true
-	return hasAllowedMediaExtension(file.url)
-}
-
-/**
- * fal's payload with each file object folded to its URL and fal's request
- * metadata (`logs`, `timings`, …) left out; every other field as fal sent it.
- * `files` holds what fal said of each file folded, by URL (the first one seen
- * wins): the media of an external model's draft, and the hints ingest reads
- * for every model. One walk decides what a file is.
- *
- * A `{ url }` under a known media key (`images`, `video`, …) is a file; one
- * elsewhere only with evidence (a stored `content_type` or a media file
- * extension). Metadata subtrees deeper down, and anything past the walk's
- * depth, are kept as they are, unfolded.
- */
-export function foldFalFiles(payload: unknown): {
-	draft: unknown
-	files: Map<string, FalFile>
-} {
-	const files = new Map<string, FalFile>()
-	const fold = (value: unknown, depth: number, trusted: boolean): unknown => {
-		if (depth > MAX_MEDIA_WALK_DEPTH || !value || typeof value !== 'object')
-			return value
-		if (Array.isArray(value))
-			return value.map((item) => fold(item, depth + 1, trusted))
-		const file = falFileOf(value)
-		if (file && (trusted || hasExplicitMediaEvidence(file))) {
-			if (!files.has(file.url)) files.set(file.url, file)
-			return file.url
-		}
-		return Object.fromEntries(
-			Object.entries(value).map(([key, child]) => [
-				key,
-				IGNORED_METADATA_KEYS.has(key)
-					? child
-					: fold(child, depth + 1, KNOWN_MEDIA_KEYS.has(key)),
-			]),
-		)
-	}
-	const draft =
-		!payload || typeof payload !== 'object' || Array.isArray(payload)
-			? fold(payload, 0, false)
-			: Object.fromEntries(
-					Object.entries(payload).flatMap(([key, child]) =>
-						IGNORED_METADATA_KEYS.has(key)
-							? []
-							: [[key, fold(child, 1, KNOWN_MEDIA_KEYS.has(key))]],
-					),
-				)
-	return { draft, files }
-}
-
-/**
- * Whether a failed result is the request's own fault (fal refused the input,
- * billed $0): such a task fails for good. Anything else is ours and retryable.
- */
-export const isInputRefusal = (error: string) =>
-	/Unexpected status code: 4\d\d/u.test(error)
 
 // ---- Webhook signature ------------------------------------------------------
 
 let jwks: { keys: CryptoKey[]; at: number } | null = null
 
-async function publicKeys(refresh: boolean) {
+async function publicKeys(refresh: boolean, fetchImpl: FetchLike) {
 	const age = jwks ? Date.now() - jwks.at : Infinity
-	// A refresh (for a rotated key) at most once a minute, so forged
-	// deliveries cannot make every request fetch the JWKS.
 	if (jwks && age < (refresh ? JWKS_REFRESH_MIN_MS : JWKS_TTL_MS))
 		return jwks.keys
-	const response = await fetch(JWKS_URL, {
+	const response = await fetchImpl(JWKS_URL, {
 		signal: AbortSignal.timeout(READ_TIMEOUT_MS),
 	})
 	if (!response.ok) throw new Error(`fal JWKS HTTP ${response.status}`)
@@ -522,14 +1526,14 @@ const hex = (bytes: ArrayBuffer) =>
 		.join('')
 
 /**
- * Whether a webhook delivery is fal's: its signature over the request id, user
- * id, timestamp and body hash checks against fal's keys, and the timestamp is
- * recent. A key rotation is picked up by one JWKS refresh.
+ * Whether a webhook delivery is fal's: Ed25519 signature over request id,
+ * user id, timestamp and SHA-256 of body against fal's JWKS.
  */
 export async function verifyWebhook(
 	request: Pick<Request, 'headers'>,
 	body: Uint8Array<ArrayBuffer>,
 	now = Date.now(),
+	fetchImpl: FetchLike = fetch,
 ): Promise<boolean> {
 	const get = (name: string) => request.headers.get(`x-fal-webhook-${name}`)
 	const requestId = get('request-id')
@@ -543,349 +1547,9 @@ export async function verifyWebhook(
 		[requestId, userId, timestamp, digest].join('\n'),
 	)
 	for (const refresh of [false, true]) {
-		for (const key of await publicKeys(refresh))
+		for (const key of await publicKeys(refresh, fetchImpl))
 			if (await crypto.subtle.verify('Ed25519', key, signature, message))
 				return true
 	}
 	return false
-}
-
-// ---- External catalog, OpenAPI specs & live pricing -------------------------
-
-function authHeaders(key: string | undefined): Record<string, string> {
-	return key ? { Authorization: `Key ${key}` } : {}
-}
-
-/**
- * Searches fal's external catalog (`GET /v1/models`) and maps entries to pica's
- * `ModelSummary` shape under the `fal/<endpoint>` namespace.
- */
-export async function searchModels(
-	key: string | undefined,
-	params: {
-		query?: string | undefined
-		task?: ModelSummary['task'] | undefined
-		limit: number
-	},
-): Promise<ModelSummary[]> {
-	const url = new URL(`${API_BASE}/models`)
-	url.searchParams.set('status', 'active')
-	url.searchParams.set('limit', String(Math.min(50, Math.max(1, params.limit))))
-	if (params.query?.trim()) url.searchParams.set('q', params.query.trim())
-	if (params.task && params.task !== 'other')
-		url.searchParams.set('category', params.task)
-
-	const response = await fetch(url.toString(), {
-		headers: authHeaders(key),
-		signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
-		redirect: 'error',
-	})
-	if (!response.ok) {
-		await response.text().catch(() => '')
-		throw new Error(`fal catalog HTTP ${response.status}`)
-	}
-	const body = (await response.json()) as {
-		models?: {
-			endpoint_id?: unknown
-			metadata?: {
-				display_name?: unknown
-				category?: unknown
-				description?: unknown
-				status?: unknown
-			}
-		}[]
-	}
-	const items: ModelSummary[] = []
-	for (const entry of body.models ?? []) {
-		if (typeof entry.endpoint_id !== 'string') continue
-		const id = `fal/${entry.endpoint_id}`
-		if (!isExternalModelId(id)) continue
-		const meta = entry.metadata ?? {}
-		const task = normalizeTask(meta.category)
-		if (params.task && task !== params.task) continue
-		const description =
-			typeof meta.description === 'string' && meta.description.trim()
-				? meta.description.trim()
-				: typeof meta.display_name === 'string' && meta.display_name.trim()
-					? meta.display_name.trim()
-					: entry.endpoint_id
-		items.push({
-			id,
-			description,
-			task,
-			status: meta.status === 'deprecated' ? 'deprecated' : 'active',
-			tier: 'external',
-		})
-		if (items.length >= params.limit) break
-	}
-	return items
-}
-
-function resolveJsonPointer(
-	root: Record<string, unknown>,
-	ref: string,
-): unknown {
-	if (!ref.startsWith('#/')) return undefined
-	const parts = ref
-		.slice(2)
-		.split('/')
-		.map((part) => part.replace(/~1/gu, '/').replace(/~0/gu, '~'))
-	let current: unknown = root
-	for (const part of parts) {
-		if (!current || typeof current !== 'object' || Array.isArray(current))
-			return undefined
-		current = (current as Record<string, unknown>)[part]
-	}
-	return current
-}
-
-/**
- * Resolves local `#/...` `$ref` pointers inside a fal OpenAPI schema into a
- * self-contained JSON Schema object so clients (`jsonSchemaToTs`) can render it
- * without needing the enclosing OpenAPI document. Also flattens single-entry
- * `allOf` wrappers that Pydantic emits for enum fields with defaults.
- */
-function resolveSchemaRefs(
-	node: unknown,
-	root: Record<string, unknown>,
-	seen: ReadonlySet<string> = new Set(),
-	depth = 0,
-): unknown {
-	if (depth > MAX_SCHEMA_REF_DEPTH || !node || typeof node !== 'object')
-		return node
-	if (Array.isArray(node))
-		return node.map((item) => resolveSchemaRefs(item, root, seen, depth + 1))
-
-	const record = node as Record<string, unknown>
-	if (typeof record.$ref === 'string') {
-		const ref = record.$ref
-		const { $ref: _ignored, ...siblings } = record
-		const resolvedSiblings = Object.fromEntries(
-			Object.entries(siblings).map(([k, val]) => [
-				k,
-				resolveSchemaRefs(val, root, seen, depth + 1),
-			]),
-		)
-		if (seen.has(ref)) return { type: 'object', ...resolvedSiblings }
-		const target = resolveJsonPointer(root, ref)
-		if (!target || typeof target !== 'object')
-			return { type: 'object', ...resolvedSiblings }
-		const nextSeen = new Set(seen)
-		nextSeen.add(ref)
-		const resolvedTarget = resolveSchemaRefs(target, root, nextSeen, depth + 1)
-		if (
-			resolvedTarget &&
-			typeof resolvedTarget === 'object' &&
-			!Array.isArray(resolvedTarget)
-		) {
-			return {
-				...(resolvedTarget as Record<string, unknown>),
-				...resolvedSiblings,
-			}
-		}
-		return resolvedTarget
-	}
-
-	const out: Record<string, unknown> = {}
-	for (const [k, val] of Object.entries(record)) {
-		out[k] = resolveSchemaRefs(val, root, seen, depth + 1)
-	}
-	if (
-		Array.isArray(out.allOf) &&
-		out.allOf.length === 1 &&
-		out.allOf[0] &&
-		typeof out.allOf[0] === 'object' &&
-		!Array.isArray(out.allOf[0])
-	) {
-		const { allOf, ...rest } = out
-		return { ...(allOf[0] as Record<string, unknown>), ...rest }
-	}
-	return out
-}
-
-const specCache = new Map<string, { model: Model; expiresAt: number }>()
-
-/**
- * Fetches an external fal endpoint's queue OpenAPI document and extracts its
- * input JSON Schema (with local `$ref`s resolved). Returns `null` when fal
- * reports the endpoint does not exist.
- */
-export async function fetchSpec(
-	endpoint: string,
-	key?: string | undefined,
-): Promise<Model | null> {
-	const now = Date.now()
-	const cached = specCache.get(endpoint)
-	if (cached && cached.expiresAt > now) return cached.model
-
-	const url = `${OPENAPI_BASE}?endpoint_id=${encodeURIComponent(endpoint)}`
-	const response = await fetch(url, {
-		headers: authHeaders(key),
-		signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
-		redirect: 'error',
-	})
-	if (
-		response.status === 400 ||
-		response.status === 404 ||
-		response.status === 422
-	) {
-		await response.text().catch(() => '')
-		return null
-	}
-	if (!response.ok) {
-		await response.text().catch(() => '')
-		throw new Error(`fal openapi HTTP ${response.status}`)
-	}
-	const doc = (await response.json()) as Record<string, unknown>
-	const paths =
-		doc.paths && typeof doc.paths === 'object' && !Array.isArray(doc.paths)
-			? (doc.paths as Record<string, unknown>)
-			: {}
-
-	const extractPostSchema = (pathItem: unknown): unknown => {
-		const post = (pathItem as { post?: unknown } | null)?.post
-		const body = (post as { requestBody?: unknown } | null)?.requestBody
-		const content = (body as { content?: unknown } | null)?.content
-		const appJson = (
-			content as Record<string, { schema?: unknown }> | undefined
-		)?.['application/json']
-		return appJson?.schema
-	}
-
-	let rawSchema = extractPostSchema(paths[`/${endpoint}`])
-	if (!rawSchema) {
-		for (const pathItem of Object.values(paths)) {
-			const candidate = extractPostSchema(pathItem)
-			if (candidate) {
-				rawSchema = candidate
-				break
-			}
-		}
-	}
-	if (!rawSchema || typeof rawSchema !== 'object') return null
-
-	const resolved = resolveSchemaRefs(rawSchema, doc)
-	if (!resolved || typeof resolved !== 'object' || Array.isArray(resolved))
-		return null
-
-	// The result: the queue's `GET …/requests/{request_id}` answer.
-	const extractResultSchema = (pathItem: unknown): unknown => {
-		const get = (pathItem as { get?: unknown } | null)?.get
-		const responses = (get as { responses?: unknown } | null)?.responses
-		const ok = (responses as Record<string, unknown> | undefined)?.['200']
-		const content = (ok as { content?: unknown } | null)?.content
-		return (content as Record<string, { schema?: unknown }> | undefined)?.[
-			'application/json'
-		]?.schema
-	}
-	const resultPath =
-		paths[`/${endpoint}/requests/{request_id}`] ??
-		Object.entries(paths).find(
-			([path, item]) =>
-				path.endsWith('/requests/{request_id}') && extractResultSchema(item),
-		)?.[1]
-	const rawResult = extractResultSchema(resultPath)
-	const resolvedResult =
-		rawResult && typeof rawResult === 'object'
-			? resolveSchemaRefs(rawResult, doc)
-			: null
-
-	const info = (doc.info ?? {}) as {
-		description?: unknown
-		'x-fal-metadata'?: {
-			category?: unknown
-			about?: unknown
-		}
-	}
-	const meta = info['x-fal-metadata']
-	const description =
-		typeof meta?.about === 'string' && meta.about.trim()
-			? meta.about.trim()
-			: typeof info.description === 'string' && info.description.trim()
-				? info.description.trim()
-				: endpoint
-
-	const model: Model = {
-		id: `fal/${endpoint}`,
-		description,
-		task: normalizeTask(meta?.category),
-		status: 'active',
-		tier: 'external',
-		inputSchema: resolved as Record<string, unknown>,
-		...(resolvedResult &&
-		typeof resolvedResult === 'object' &&
-		!Array.isArray(resolvedResult)
-			? {
-					outputSchema: {
-						...(resolvedResult as Record<string, unknown>),
-						description:
-							"fal's result schema; pica folds each file object to assets://<key> and leaves out logs, timings and other request metadata",
-					},
-				}
-			: {}),
-	}
-	if (specCache.size >= SPEC_CACHE_MAX_ENTRIES) {
-		const oldest = specCache.keys().next().value
-		if (oldest !== undefined) specCache.delete(oldest)
-	}
-	specCache.set(endpoint, { model, expiresAt: now + SPEC_CACHE_TTL_MS })
-	return model
-}
-
-export type ExternalPrice = {
-	unitPrice: number
-	unit: string
-	currency: string
-}
-
-/**
- * Queries fal's live pricing API (`GET /v1/models/pricing?endpoint_id=...`).
- * Requires `FAL_KEY`. Returns `null` when no price exists for the endpoint.
- */
-export async function fetchPricing(
-	endpoint: string,
-	key: string,
-): Promise<ExternalPrice | null> {
-	const url = `${API_BASE}/models/pricing?endpoint_id=${encodeURIComponent(endpoint)}`
-	const response = await fetch(url, {
-		headers: authHeaders(key),
-		signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
-		redirect: 'error',
-	})
-	if (
-		response.status === 400 ||
-		response.status === 404 ||
-		response.status === 422
-	) {
-		await response.text().catch(() => '')
-		return null
-	}
-	if (!response.ok) {
-		await response.text().catch(() => '')
-		throw new Error(`fal pricing HTTP ${response.status}`)
-	}
-	const body = (await response.json()) as {
-		prices?: {
-			endpoint_id?: unknown
-			unit_price?: unknown
-			unit?: unknown
-			currency?: unknown
-		}[]
-	}
-	const prices = Array.isArray(body.prices) ? body.prices : []
-	const match =
-		prices.find((entry) => entry.endpoint_id === endpoint) ??
-		(prices.length === 1 ? prices[0] : undefined)
-	if (
-		!match ||
-		typeof match.unit_price !== 'number' ||
-		!Number.isFinite(match.unit_price) ||
-		match.unit_price < 0
-	)
-		return null
-	return {
-		unitPrice: match.unit_price,
-		unit: typeof match.unit === 'string' ? match.unit : 'job',
-		currency: typeof match.currency === 'string' ? match.currency : 'USD',
-	}
 }

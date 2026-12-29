@@ -1,110 +1,91 @@
-import { assetKeyOf, validateOutput } from './catalog.ts'
 import { isRecord, parsePointer, pointerOf } from './pointer.ts'
+import { isOutputRef, validateSchema } from './schema.ts'
 
 /**
  * A result document:
- * finding its media by JSON Pointer, in an order every implementation agrees
- * on, rewriting them, and naming them as files. Framework-free; the backend,
- * the mock and the CLI share it.
- *
- * Order: a curated model's result is walked by its output schema, objects in
- * `properties` declaration order, depth first, arrays by index; any other
- * result (an external `fal/…` model's) by key in lexicographic order.
+ * finding its file references by JSON Pointer in a deterministic order,
+ * rewriting them, and naming them as files. Web APIs only.
  */
 
-/** One media string in a document, at its RFC 6901 JSON Pointer. */
-export type MediaAt = { pointer: string; value: string }
+/** One value in a document, at its RFC 6901 JSON Pointer. */
+export type MediaAt<T = unknown> = { pointer: string; value: T }
 
 /** Deeper than any result a model returns; a guard against hostile nesting. */
 const MAX_DEPTH = 64
 
-/** How to find media: by a curated output schema, or by a test on each string. */
+/** How to find files: by a native output schema (`format: file`), or by a predicate. */
 type MediaRule =
-	| { schema: Record<string, unknown>; phase: 'draft' | 'result' }
-	| { isMedia: (value: string) => boolean }
+	| { schema: Record<string, unknown> }
+	| { isMedia: (value: unknown) => boolean }
 
-/** The branch of a `oneOf`/`anyOf` the value takes, if any. */
-function branchOf(
-	variants: readonly Record<string, unknown>[],
-	value: unknown,
-	phase: 'draft' | 'result',
-) {
-	return variants.find(
-		(variant) => validateOutput(variant, value, phase).length === 0,
-	)
-}
-
-/** Every media string in a document, in the deterministic order (see the header). */
+/** Every matched file in a document, in deterministic order. */
 export function mediaOf(doc: unknown, rule: MediaRule): MediaAt[] {
 	const found: MediaAt[] = []
 	const bySchema = (
 		schema: Record<string, unknown>,
 		value: unknown,
 		path: (string | number)[],
-		phase: 'draft' | 'result',
 	): void => {
 		if (path.length > MAX_DEPTH) return
 		const variants = (schema.oneOf ?? schema.anyOf) as
 			| Record<string, unknown>[]
 			| undefined
 		if (variants) {
-			const branch = branchOf(variants, value, phase)
-			if (branch) bySchema(branch, value, path, phase)
+			const branch = variants.find(
+				(variant) => validateSchema(variant, value).length === 0,
+			)
+			if (branch) bySchema(branch, value, path)
 			return
 		}
-		if (schema.format === 'media-ref' && typeof value === 'string') {
+		if (schema.format === 'file') {
 			found.push({ pointer: pointerOf(path), value })
 			return
 		}
 		const items = schema.items as Record<string, unknown> | undefined
 		if (schema.type === 'array' && items && Array.isArray(value)) {
-			value.forEach((item, index) =>
-				bySchema(items, item, [...path, index], phase),
-			)
+			value.forEach((item, index) => bySchema(items, item, [...path, index]))
 			return
 		}
 		const properties = schema.properties as
 			| Record<string, Record<string, unknown>>
 			| undefined
-		if (schema.type === 'object' && properties && isRecord(value))
+		if (properties && isRecord(value))
 			for (const key of Object.keys(properties))
 				if (Object.hasOwn(value, key))
-					bySchema(properties[key]!, value[key], [...path, key], phase)
+					bySchema(properties[key]!, value[key], [...path, key])
 	}
 	const byValue = (
-		isMedia: (value: string) => boolean,
+		isMedia: (value: unknown) => boolean,
 		value: unknown,
 		path: (string | number)[],
 	): void => {
 		if (path.length > MAX_DEPTH) return
-		if (typeof value === 'string') {
-			if (isMedia(value)) found.push({ pointer: pointerOf(path), value })
-		} else if (Array.isArray(value))
+		if (isMedia(value)) {
+			found.push({ pointer: pointerOf(path), value })
+			return
+		}
+		if (Array.isArray(value))
 			value.forEach((item, index) => byValue(isMedia, item, [...path, index]))
 		else if (isRecord(value))
 			for (const key of Object.keys(value).sort())
 				byValue(isMedia, value[key], [...path, key])
 	}
-	if ('schema' in rule) bySchema(rule.schema, doc, [], rule.phase)
+	if ('schema' in rule) bySchema(rule.schema, doc, [])
 	else byValue(rule.isMedia, doc, [])
 	return found
 }
 
 /**
- * The document with the strings at the given pointers replaced (by a string,
- * or by any value: the CLI's result.yaml puts a file's facts there);
- * everything else is copied as it is. A pointer that names no string changes
- * nothing.
+ * The document with the values at the given pointers replaced; everything else
+ * is copied as it is.
  */
 export function replaceAt(
 	doc: unknown,
 	replacements: ReadonlyMap<string, unknown>,
 ): unknown {
 	const visit = (value: unknown, path: (string | number)[]): unknown => {
-		if (typeof value === 'string') {
-			const pointer = pointerOf(path)
-			return replacements.has(pointer) ? replacements.get(pointer) : value
-		}
+		const pointer = pointerOf(path)
+		if (replacements.has(pointer)) return replacements.get(pointer)
 		if (Array.isArray(value))
 			return value.map((item, index) => visit(item, [...path, index]))
 		if (isRecord(value))
@@ -120,24 +101,16 @@ export function replaceAt(
 }
 
 /**
- * A result's `outputs`: the Asset keys (bare, without `assets://`) of every media
- * in its result, in the deterministic order. `schema` is the curated model's
- * `outputSchemaOf(entry, input)`; absent (an external model), every
- * `assets://` string counts.
+ * Every `{ $output: n }` placeholder in a delivered result, in deterministic
+ * key order, with its pointer and index in `Delivered.files`.
  */
 export const outputsOf = (
 	result: unknown,
-	schema?: Record<string, unknown>,
-): string[] =>
-	mediaOf(
-		result,
-		schema
-			? { schema, phase: 'result' }
-			: { isMedia: (value) => assetKeyOf(value) !== null },
-	).flatMap((media) => {
-		const key = assetKeyOf(media.value)
-		return key === null ? [] : [key]
-	})
+): { pointer: string; index: number }[] =>
+	mediaOf(result, { isMedia: isOutputRef }).map((entry) => ({
+		pointer: entry.pointer,
+		index: (entry.value as { $output: number }).$output,
+	}))
 
 /** File stems longer than this are cut and suffixed with a short hash. */
 const MAX_STEM = 100
@@ -171,7 +144,7 @@ function rawStemOf(pointer: string) {
  * A file name stem (no extension) for each media pointer of a result:
  * `/images/0` → `images-0`, `/layers/2/image` → `layers-2-image`. Characters
  * outside `[A-Za-z0-9_]` become `_`, so a stem is never `.`/`..` and holds no
- * separator; `result` (the result.yaml beside them) becomes `result_`; a stem
+ * separator; `result` (the result.json beside them) becomes `result_`; a stem
  * past 100 characters is cut and tagged with a hash of its pointer; stems
  * that collide after cleaning are each tagged with their pointer's hash.
  */
