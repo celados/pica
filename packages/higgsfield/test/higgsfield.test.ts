@@ -127,7 +127,7 @@ describe('describe and schema rules', () => {
 			'role: "image_references" | "video_references" | "mask"',
 		)
 		expect(imgTs).toContain('rawUrl: File')
-		expect(imgTs).toContain('minUrl?: File | null')
+		expect(imgTs).toContain('minUrl?: string | null')
 		// Refused account/session fields must not clutter rendered Params.
 		expect(imgTs).not.toContain('folder_id')
 		expect(imgTs).not.toContain('use_unlim')
@@ -170,7 +170,7 @@ describe('describe and schema rules', () => {
 		))!
 		const audioTs = renderSpec(audio)
 		expect(audioTs).toContain('prompt: string')
-		expect(audioTs).toContain('waveformUrl?: File | null')
+		expect(audioTs).toContain('waveformUrl?: string | null')
 		expect(audioTs).toContain('durationSec?: number | null')
 
 		// 3D: required medias + media URL field marked `format: file`.
@@ -453,10 +453,13 @@ describe('submit', () => {
 				return {
 					kind: 'ok',
 					value: {
-						upload_url: `https://upload.example.test/put/${uploadCount}`,
-						media_id: id,
-						url: `https://cdn.example.test/uploads/${id}.png`,
-						type: 'image',
+						uploads: [
+							{
+								upload_url: `https://upload.example.test/put/${uploadCount}`,
+								media_id: id,
+								url: `https://cdn.example.test/uploads/${id}.png`,
+							},
+						],
 					},
 				}
 			}
@@ -464,17 +467,14 @@ describe('submit', () => {
 				const id = String(input.media_id)
 				return {
 					kind: 'ok',
-					value: {
-						media_id: id,
-						url: `https://cdn.example.test/uploads/${id}.png`,
-					},
+					value: { results: [{ media_id: id, status: 'uploaded' }] },
 				}
 			}
 			if (tool === 'generate_image') {
 				syncAtGenerate = sendCalled && !microtaskRan
 				return {
 					kind: 'ok',
-					value: { job_id: JOB_UUID_1, status: 'queued' },
+					value: { results: [{ id: JOB_UUID_1, status: 'pending' }] },
 				}
 			}
 			return null
@@ -584,7 +584,10 @@ describe('submit', () => {
 		const { call } = fixtureCall((tool) => {
 			if (tool === 'generate_image') {
 				generateCalls += 1
-				return { kind: 'ok', value: { job_id: JOB_UUID_1 } }
+				return {
+					kind: 'ok',
+					value: { results: [{ id: JOB_UUID_1, status: 'pending' }] },
+				}
 			}
 			return null
 		})
@@ -695,7 +698,7 @@ describe('submit', () => {
 
 		resolveGenerate({
 			kind: 'ok',
-			value: { wait_args: { jobs: [{ index: 0, job_id: JOB_UUID_1 }] } },
+			value: { results: [{ id: JOB_UUID_1, status: 'pending' }] },
 		})
 
 		const outcome = await pending
@@ -710,17 +713,40 @@ describe('submit', () => {
 			'accepted' | 'account' | 'busy' | 'rejected' | 'unknown',
 		][] = [
 			[
-				'direct job_id',
-				{ kind: 'ok', value: { job_id: JOB_UUID_1 } },
 				'accepted',
-			],
-			[
-				'nested generation.id',
 				{
 					kind: 'ok',
-					value: { generation: { id: JOB_UUID_1, status: 'queued' } },
+					value: { results: [{ id: JOB_UUID_1, status: 'pending' }] },
 				},
 				'accepted',
+			],
+			// The next two texts are the vendor's own, recorded 2026-12-30.
+			[
+				'a media id of another account',
+				{
+					kind: 'tool_error',
+					message:
+						'[account a] Error starting generation: gpt_image_2_5 backend request failed (404): Media input not found. Pass a media_id returned by media_upload/media_import_url after it is confirmed\nRequest ID: 71de753f',
+				},
+				'rejected',
+			],
+			[
+				'an unknown model',
+				{
+					kind: 'tool_error',
+					message:
+						'[account a] Invalid request: unknown model "no_such_model". Use models_explore(action:\'list\') to see available models.',
+				},
+				'rejected',
+			],
+			[
+				'their backend broke, whatever the text says',
+				{
+					kind: 'tool_error',
+					message:
+						'Error starting generation: soul_2 backend request failed (503): too many requests',
+				},
+				'unknown',
 			],
 			[
 				'out of credits tool error',
@@ -875,9 +901,12 @@ describe('submit', () => {
 				return {
 					kind: 'ok',
 					value: {
-						upload_url: 'https://upload.example.test/put/3d-1',
-						media_id: MEDIA_UUID_A,
-						type: 'image',
+						uploads: [
+							{
+								upload_url: 'https://upload.example.test/put/3d-1',
+								media_id: MEDIA_UUID_A,
+							},
+						],
 					},
 				}
 			}
@@ -885,7 +914,10 @@ describe('submit', () => {
 				return { kind: 'ok', value: { media_id: input.media_id } }
 			}
 			if (tool === 'generate_3d') {
-				return { kind: 'ok', value: { job_id: JOB_UUID_1 } }
+				return {
+					kind: 'ok',
+					value: { results: [{ id: JOB_UUID_1, status: 'pending' }] },
+				}
 			}
 			return null
 		})
@@ -946,7 +978,7 @@ describe('poll, delivery and recover', () => {
 	const ticket: Ticket = { id: JOB_UUID_1 }
 
 	test('unpacks completed image, video and audio results without touching input URLs in params, and computes real credit cost', async () => {
-		// Image: rawUrl is $output:0, minUrl is $output:1, input media URL in params stays untouched.
+		// Image: rawUrl is the file, minUrl stays an address, input media URL in params stays untouched.
 		const imgProvider = createHiggsfieldProvider({
 			account: 'acct-a',
 			call: async () => ({ kind: 'ok', value: STATUSES.imageCompleted }),
@@ -961,14 +993,12 @@ describe('poll, delivery and recover', () => {
 		if (imgPolled.kind === 'done') {
 			expect(imgPolled.files).toEqual([
 				{ url: 'https://cdn.example.test/user_example/hf_sample_image.png' },
-				{
-					url: 'https://cdn.example.test/user_example/hf_sample_image_min.webp',
-				},
 			])
 			const data = imgPolled.data as Record<string, unknown>
 			expect(data.results).toEqual({
 				rawUrl: { $output: 0 },
-				minUrl: { $output: 1 },
+				minUrl:
+					'https://cdn.example.test/user_example/hf_sample_image_min.webp',
 			})
 			// Input URL inside params is NOT extracted as an output file.
 			expect(JSON.stringify(data.params)).toContain(
@@ -997,7 +1027,7 @@ describe('poll, delivery and recover', () => {
 			expect(vidPolled.costNanoUsd).toBe(2_520_000_000)
 		}
 
-		// Audio: rawUrl ($output:0), waveformUrl ($output:1), durationSec kept, voice preview URLs in params untouched.
+		// Audio: rawUrl is the file, waveformUrl and durationSec kept as they are, voice preview URLs in params untouched.
 		const audProvider = createHiggsfieldProvider({
 			account: 'acct-a',
 			call: async () => ({ kind: 'ok', value: STATUSES.audioCompleted }),
@@ -1012,12 +1042,11 @@ describe('poll, delivery and recover', () => {
 		if (audPolled.kind === 'done') {
 			expect(audPolled.files).toEqual([
 				{ url: 'https://cdn.example.test/user_example/hf_sample_audio.wav' },
-				{ url: 'https://cdn.example.test/waveform/hf_sample_audio.json' },
 			])
 			const data = audPolled.data as Record<string, unknown>
 			expect(data.results).toEqual({
 				rawUrl: { $output: 0 },
-				waveformUrl: { $output: 1 },
+				waveformUrl: 'https://cdn.example.test/waveform/hf_sample_audio.json',
 				durationSec: 6.56,
 			})
 			expect(audPolled.costNanoUsd).toBe(800_000)

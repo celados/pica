@@ -6,7 +6,6 @@ import type {
 	ProviderRequest,
 	SubmitTurn,
 	Submitted,
-	Ticket,
 	Wire,
 } from '@celados/pica-core/provider'
 import type { Model } from '@celados/pica-core/types'
@@ -19,7 +18,7 @@ import { isSafePublicHttpsUrl } from '@celados/pica-core/public-url'
 
 import type { CallOutcome, HiggsfieldCall } from './transport.ts'
 
-import { extractHiggsfieldDelivery, parseJobStatus } from './delivery.ts'
+import { parseJobStatus } from './delivery.ts'
 import {
 	isHiggsfieldOutputType,
 	isValidHiggsfieldModel,
@@ -81,10 +80,10 @@ const ACCOUNT_ERROR_RE =
 	/insufficient\s+credit|not enough credit|out of credit|credits?\s+(?:exhausted|shortfall|balance|required|limit)|billing|payment\s+required|show_plans_and_credits|unauthorized|unauthenticated|sign\s+in|reauth|login\s+required|account\s+(?:locked|suspended|disabled)|workspace\s+credit\s+limit/iu
 
 const BUSY_ERROR_RE =
-	/rate\s*limit|too many requests|concurrent|concurrency|parallel\s+(?:limit|jobs?|generations?)|queue\s+(?:full|limit)|try\s+again\s+later|\b429\b|overloaded|temporarily\s+unavailable/iu
+	/rate\s*limit|too many requests|concurrent|concurrency|parallel\s+(?:limit|jobs?|generations?)|queue\s+(?:full|limit)/iu
 
 const REJECTED_ERROR_RE =
-	/invalid\s+(?:request|param|input|argument|value|model|aspect|duration|media)|unknown\s+model|not\s+in\s+allowed\s+options|missing\s+required|unsupported|validation\s+(?:error|failed)|no\s+job\s+submitted|cannot\s+be\s+combined|mutually\s+exclusive|must\s+be\b|bad\s+request|\b400\b|\b422\b|content\s+policy|safety\s+system|\bnsfw\b|prohibited/iu
+	/invalid\s+(?:request|param|input|argument|value|model|aspect|duration|media)|unknown\s+model|not\s+in\s+allowed\s+options|missing\s+required|unsupported|validation\s+(?:error|failed)|no\s+job\s+submitted|cannot\s+be\s+combined|mutually\s+exclusive|must\s+be\b|bad\s+request|content\s+policy|safety\s+system|\bnsfw\b|prohibited/iu
 
 const MODEL_NOT_FOUND_RE = /model\s+not\s+found|unknown\s+model|not\s+found/iu
 
@@ -178,18 +177,9 @@ function estimateCreditsOf(value: unknown): number | null {
 	return null
 }
 
-function confirmTypeOf(
+function mediaKindOf(
 	contentType: string,
-	serverType: unknown,
 ): 'image' | 'video' | 'audio' | 'file' {
-	if (
-		serverType === 'image' ||
-		serverType === 'video' ||
-		serverType === 'audio' ||
-		serverType === 'file'
-	) {
-		return serverType
-	}
 	const mime = normalizeMediaType(contentType)
 	if (mime.startsWith('image/')) return 'image'
 	if (mime.startsWith('video/')) return 'video'
@@ -197,79 +187,25 @@ function confirmTypeOf(
 	return 'file'
 }
 
-function parseMediaUploadResponse(value: unknown): {
-	uploadUrl: string
-	mediaId: string
-	url?: string
-	type?: unknown
-} {
-	const root = isRecord(value) ? value : null
-	const first =
-		root && Array.isArray(root.uploads) && isRecord(root.uploads[0])
-			? root.uploads[0]
-			: root && Array.isArray(root.files) && isRecord(root.files[0])
-				? root.files[0]
-				: root
-	if (!first) throw new Error('media_upload returned an invalid payload')
+type UploadSlot = { uploadUrl: string; mediaId: string; url?: string }
 
-	const uploadUrl =
-		typeof first.upload_url === 'string'
-			? first.upload_url
-			: typeof first.uploadUrl === 'string'
-				? first.uploadUrl
-				: null
-	const mediaId =
-		typeof first.media_id === 'string'
-			? first.media_id
-			: typeof first.id === 'string'
-				? first.id
-				: null
-	const url =
-		typeof first.url === 'string'
-			? first.url
-			: typeof first.file_url === 'string'
-				? first.file_url
-				: typeof first.public_url === 'string'
-					? first.public_url
-					: undefined
-
-	if (!uploadUrl || !isSafePublicHttpsUrl(uploadUrl)) {
-		throw new Error('media_upload did not return a safe HTTPS upload_url')
-	}
-	if (!mediaId) {
-		throw new Error('media_upload did not return a media_id')
-	}
+/** `media_upload` answers `{ uploads: [{ upload_url, media_id, url, … }] }`. */
+function uploadSlotOf(value: unknown): UploadSlot {
+	const slot =
+		isRecord(value) && Array.isArray(value.uploads) ? value.uploads[0] : null
+	if (
+		!isRecord(slot) ||
+		typeof slot.upload_url !== 'string' ||
+		!isSafePublicHttpsUrl(slot.upload_url) ||
+		typeof slot.media_id !== 'string'
+	)
+		throw new Error('media_upload did not return an upload_url and a media_id')
 	return {
-		uploadUrl,
-		mediaId,
-		...(url && isSafePublicHttpsUrl(url) ? { url } : {}),
-		type: first.type,
-	}
-}
-
-function parseMediaConfirmResponse(
-	value: unknown,
-	fallbackMediaId: string,
-	fallbackUrl?: string,
-): { mediaId: string; url?: string } {
-	const root = isRecord(value) ? value : null
-	const first =
-		root && Array.isArray(root.confirmed) && isRecord(root.confirmed[0])
-			? root.confirmed[0]
-			: root && Array.isArray(root.medias) && isRecord(root.medias[0])
-				? root.medias[0]
-				: root
-	const mediaId =
-		(first && typeof first.media_id === 'string' && first.media_id) ||
-		(first && typeof first.id === 'string' && first.id) ||
-		fallbackMediaId
-	const rawUrl =
-		(first && typeof first.url === 'string' && first.url) ||
-		(first && typeof first.file_url === 'string' && first.file_url) ||
-		fallbackUrl
-	return {
-		mediaId,
-		...(rawUrl && isSafePublicHttpsUrl(rawUrl) ? { url: rawUrl } : {}),
+		uploadUrl: slot.upload_url,
+		mediaId: slot.media_id,
+		...(typeof slot.url === 'string' && isSafePublicHttpsUrl(slot.url)
+			? { url: slot.url }
+			: {}),
 	}
 }
 
@@ -367,7 +303,7 @@ async function resolveInputFiles(args: {
 			throw new Error(`Higgsfield media_upload failed: ${initOutcome.message}`)
 		}
 
-		const init = parseMediaUploadResponse(initOutcome.value)
+		const init = uploadSlotOf(initOutcome.value)
 		abortIfNeeded(turn.signal)
 
 		const stream = await file.open()
@@ -394,7 +330,7 @@ async function resolveInputFiles(args: {
 		const confirmOutcome = await call(
 			'media_confirm',
 			{
-				type: confirmTypeOf(file.contentType, init.type),
+				type: mediaKindOf(file.contentType),
 				media_id: init.mediaId,
 			},
 			turn.signal,
@@ -417,13 +353,12 @@ async function resolveInputFiles(args: {
 			)
 		}
 
-		const confirmed = parseMediaConfirmResponse(
-			confirmOutcome.value,
-			init.mediaId,
-			init.url,
-		)
-		uploaded.set(sha256, confirmed)
-		return { ok: true, media: confirmed }
+		const media: UploadedMedia = {
+			mediaId: init.mediaId,
+			...(init.url ? { url: init.url } : {}),
+		}
+		uploaded.set(sha256, media)
+		return { ok: true, media }
 	}
 
 	const urlForFile = async (
@@ -525,54 +460,35 @@ async function resolveInputFiles(args: {
 	return { ok: true, input: resolved }
 }
 
-function extractJobId(value: unknown): string | null {
-	if (!isRecord(value)) return null
-	const direct = [value.job_id, value.jobId, value.id]
-	for (const candidate of direct) {
-		if (typeof candidate === 'string' && UUID_PATTERN.test(candidate.trim())) {
-			return candidate.trim()
-		}
-	}
-	for (const nestedKey of ['generation', 'job']) {
-		const nested = value[nestedKey]
-		if (isRecord(nested)) {
-			const id = extractJobId(nested)
-			if (id) return id
-		}
-	}
-	if (isRecord(value.wait_args) && Array.isArray(value.wait_args.jobs)) {
-		const first = value.wait_args.jobs[0]
-		if (isRecord(first)) {
-			const id = extractJobId(first)
-			if (id) return id
-		}
-	}
-	if (Array.isArray(value.jobs) && isRecord(value.jobs[0])) {
-		const id = extractJobId(value.jobs[0])
-		if (id) return id
-	}
-	if (
-		Array.isArray(value.job_ids) &&
-		typeof value.job_ids[0] === 'string' &&
-		UUID_PATTERN.test(value.job_ids[0].trim())
-	) {
-		return value.job_ids[0].trim()
-	}
-	return null
+/** `generate_*` answers `{ results: [{ id, status: 'pending', … }] }`, one per output. */
+function jobIdOf(value: Record<string, unknown>): string | null {
+	const first = Array.isArray(value.results) ? value.results[0] : null
+	return isRecord(first) &&
+		typeof first.id === 'string' &&
+		UUID_PATTERN.test(first.id)
+		? first.id
+		: null
 }
 
+/** `… backend request failed (404): …`: the vendor's own HTTP status. */
+const BACKEND_STATUS_RE = /backend request failed \((\d{3})\)/iu
+
 function classifyToolError(message: string): Submitted {
+	const status = Number(BACKEND_STATUS_RE.exec(message)?.[1])
+	// Their own server failing may have happened after it took the job.
+	if (status >= 500) return { kind: 'unknown', reason: message }
+	if (status === 401 || status === 402 || status === 403)
+		return { kind: 'account', message }
 	if (ACCOUNT_ERROR_RE.test(message)) return { kind: 'account', message }
-	if (BUSY_ERROR_RE.test(message)) return { kind: 'busy', message }
-	if (REJECTED_ERROR_RE.test(message)) return { kind: 'rejected', message }
+	if (status === 429 || BUSY_ERROR_RE.test(message))
+		return { kind: 'busy', message }
+	if (status >= 400 || REJECTED_ERROR_RE.test(message))
+		return { kind: 'rejected', message }
 	// Unrecognized tool error after the gate: could have submitted, never retry.
 	return { kind: 'unknown', reason: message }
 }
 
-function parseSubmitOutcome(
-	outcome: CallOutcome,
-	usdPerCredit: number,
-): Submitted {
+function parseSubmitOutcome(outcome: CallOutcome): Submitted {
 	switch (outcome.kind) {
 		case 'not_run':
 			switch (outcome.reason) {
@@ -603,25 +519,8 @@ function parseSubmitOutcome(
 							'Higgsfield returned unlim_choice instead of submitting a job.',
 					}
 				}
-				const jobId = extractJobId(val)
-				if (jobId) {
-					const generation = isRecord(val.generation) ? val.generation : null
-					if (
-						generation &&
-						typeof generation.status === 'string' &&
-						generation.status.toLowerCase() === 'completed'
-					) {
-						const delivered = extractHiggsfieldDelivery(
-							generation,
-							usdPerCredit,
-						)
-						if (delivered.files.length > 0) {
-							return { kind: 'done', ...delivered }
-						}
-					}
-					const ticket: Ticket = { id: jobId }
-					return { kind: 'accepted', ticket }
-				}
+				const jobId = jobIdOf(val)
+				if (jobId) return { kind: 'accepted', ticket: { id: jobId } }
 				// Billing/recovery refusal returned as structured data without a job id.
 				if (
 					val.recovery_tool === 'show_plans_and_credits' ||
@@ -841,7 +740,7 @@ export function createHiggsfieldProvider(
 		} catch (error) {
 			return { kind: 'unknown', reason: messageOf(error) }
 		}
-		return parseSubmitOutcome(outcome, usdPerCredit)
+		return parseSubmitOutcome(outcome)
 	}
 
 	const poll: Provider['poll'] = async (_wire, ticket, signal) => {

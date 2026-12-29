@@ -39,6 +39,9 @@ const COMPLETED_STATUSES: ReadonlySet<string> = new Set([
 const URL_KEY = /(?:^|_)url$|Url$/u
 const MAX_WALK_DEPTH = 8
 
+/** Made for their web page from the result itself: kept as addresses, not delivered. */
+const PREVIEW_KEYS: ReadonlySet<string> = new Set(['minUrl', 'waveformUrl'])
+
 function extractResultsNode(
 	node: unknown,
 	files: OutputFile[],
@@ -47,7 +50,11 @@ function extractResultsNode(
 ): unknown {
 	if (depth > MAX_WALK_DEPTH) return node
 	if (typeof node === 'string') {
-		if (URL_KEY.test(key) && isSafePublicHttpsUrl(node)) {
+		if (
+			URL_KEY.test(key) &&
+			!PREVIEW_KEYS.has(key) &&
+			isSafePublicHttpsUrl(node)
+		) {
 			const index = files.length
 			files.push({ url: node })
 			return { $output: index }

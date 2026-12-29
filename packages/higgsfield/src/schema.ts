@@ -314,8 +314,8 @@ function outputSchemaFor(
 	}
 	if (outputType === 'audio') {
 		resultsProperties.waveformUrl = {
-			anyOf: [{ type: 'string', format: 'file' }, { type: 'null' }],
-			description: 'Waveform peaks JSON.',
+			anyOf: [{ type: 'string' }, { type: 'null' }],
+			description: 'Address of the waveform peaks (JSON), not downloaded.',
 		}
 		resultsProperties.durationSec = {
 			anyOf: [{ type: 'number' }, { type: 'null' }],
@@ -323,8 +323,8 @@ function outputSchemaFor(
 		}
 	} else {
 		resultsProperties.minUrl = {
-			anyOf: [{ type: 'string', format: 'file' }, { type: 'null' }],
-			description: 'Compressed preview thumbnail.',
+			anyOf: [{ type: 'string' }, { type: 'null' }],
+			description: 'Address of a small preview, not downloaded.',
 		}
 	}
 
