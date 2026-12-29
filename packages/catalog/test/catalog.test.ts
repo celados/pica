@@ -176,6 +176,54 @@ describe('assertCatalogKey prefix guard', () => {
 	})
 })
 
+describe('R2 conditional writes', () => {
+	// R2 as measured on 2026-12-30: JSON is gzipped for any client that accepts
+	// it, the ETag of that answer is weak, and `If-Match` compares strongly.
+	function fakeR2(compress: (accept: string | null) => boolean): FetchLike {
+		const etag = '"bd16ea34"'
+		return async (_url, init) => {
+			const headers = new Headers(init?.headers)
+			if (init?.method === 'PUT') {
+				return new Response(null, {
+					status: headers.get('if-match') === etag ? 200 : 412,
+					headers: { ETag: '"next"' },
+				})
+			}
+			return Response.json(manifest, {
+				headers: {
+					ETag: compress(headers.get('accept-encoding')) ? `W/${etag}` : etag,
+				},
+			})
+		}
+	}
+	const { manifestBytes } = packCatalogPackage({
+		version: 1,
+		generatedAt: '2026-12-30T00:00:00.000Z',
+		models: [],
+	})
+	const manifest: unknown = JSON.parse(new TextDecoder().decode(manifestBytes))
+	const storeOn = (fetch: FetchLike) =>
+		new R2CatalogStore({
+			endpoint: 'https://r2.invalid',
+			bucket: 'celados-static',
+			accessKeyId: 'ak',
+			secretAccessKey: 'sk',
+			fetch,
+		})
+
+	test('the ETag read from the manifest is accepted by the write that follows', async () => {
+		const store = storeOn(fakeR2((accept) => accept !== 'identity'))
+		const read = await store.getManifest()
+		const put = await store.putManifestConditional(manifestBytes, read!.etag)
+		expect(put.ok).toBe(true)
+	})
+
+	test('a weak ETag fails the read instead of posing as a lost race', async () => {
+		const store = storeOn(fakeR2(() => true))
+		await expect(store.getManifest()).rejects.toThrow(/weak ETag/u)
+	})
+})
+
 describe('assertNoAccountData pre-upload scrub', () => {
 	const cleanModel = higgsfieldModelToCatalog({
 		modelId: 'nano_banana_3',

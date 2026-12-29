@@ -39,6 +39,25 @@ export function assertCatalogKey(key: string): string {
 export const packageKeyFor = (sha256: string): string =>
 	assertCatalogKey(`${CATALOG_V1_PREFIX}${sha256}.json.zst`)
 
+/**
+ * Headers for a read whose ETag later guards a conditional write. R2 gzips JSON
+ * on request and then answers with a weak ETag, which `If-Match` never matches:
+ * every write would look like a lost race.
+ */
+export const EXACT_READ_HEADERS = { 'Accept-Encoding': 'identity' } as const
+
+/** The ETag of such a read; throws unless a conditional write can use it. */
+export function strongEtag(response: Response, what: string): string {
+	const etag = response.headers.get('etag')?.trim() ?? ''
+	if (!etag) throw new Error(`${what}: missing ETag header`)
+	if (etag.startsWith('W/')) {
+		throw new Error(
+			`${what}: weak ETag ${etag} cannot guard a conditional write; the response was compressed on the way`,
+		)
+	}
+	return etag
+}
+
 type StoredManifest = {
 	manifest: CatalogManifest
 	etag: string
@@ -131,6 +150,7 @@ export class R2CatalogStore implements CatalogStore {
 		})
 		const response = await this.#fetch(url, {
 			method: 'GET',
+			headers: EXACT_READ_HEADERS,
 			signal: combineSignal(signal, REQUEST_TIMEOUT_MS),
 			redirect: 'error',
 		})
@@ -147,10 +167,7 @@ export class R2CatalogStore implements CatalogStore {
 				),
 			)
 		}
-		const etag = response.headers.get('etag')?.trim() ?? ''
-		if (!etag) {
-			throw new Error(`R2 GET ${key}: missing ETag header`)
-		}
+		const etag = strongEtag(response, `R2 GET ${key}`)
 		const parsed = parseCatalogManifest(await response.json())
 		return { manifest: parsed, etag }
 	}
