@@ -54,6 +54,7 @@ const TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
 		'makes',
 		'unit_price',
 		'unit',
+		'default_credits',
 		'quotable',
 		'popularity_rank',
 		'released_at',
@@ -123,8 +124,10 @@ const TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
 
 /** Semantic column aliases agents commonly guess instead of the real names. */
 const COLUMN_ALIASES: Readonly<Record<string, readonly string[]>> = {
-	price: ['unit_price'],
-	cost: ['unit_price', 'cost_usd'],
+	price: ['unit_price', 'default_credits'],
+	cost: ['unit_price', 'default_credits', 'cost_usd'],
+	credits: ['default_credits'],
+	credit: ['default_credits'],
 	date: ['released_at', 'updated_at'],
 	created: ['released_at', 'created_at'],
 	popularity: ['popularity_rank'],
@@ -167,6 +170,7 @@ CREATE TABLE models (
 	makes TEXT NOT NULL,
 	unit_price REAL,
 	unit TEXT,
+	default_credits REAL,
 	quotable INTEGER NOT NULL,
 	popularity_rank INTEGER,
 	released_at TEXT,
@@ -207,6 +211,7 @@ export const CATALOG_INDEXES = `
 CREATE INDEX idx_models_task ON models(task);
 CREATE INDEX idx_models_provider ON models(provider);
 CREATE INDEX idx_models_price ON models(unit_price);
+CREATE INDEX idx_models_credits ON models(default_credits);
 CREATE INDEX idx_models_released ON models(released_at);
 CREATE INDEX idx_models_popularity ON models(popularity_rank);
 CREATE INDEX idx_models_quotable ON models(quotable);
@@ -217,26 +222,27 @@ CREATE INDEX idx_examples_model ON examples(model);
 `
 
 /** Human-readable schema printed by `pica query --help`. */
-export const CATALOG_VIEWS = `-- Model catalog (snapshot shipped with the CLI; loaded only when named)
+export const CATALOG_VIEWS = `-- Model catalog (fal + hf snapshot shipped with the CLI; loaded only when named)
 CREATE TABLE models (
-	id TEXT,              -- 'fal:<endpoint>' (pass directly to pica peek / generate)
-	provider TEXT,        -- 'fal'
+	id TEXT,              -- 'fal:<endpoint>' or 'hf:<model>' (pass directly to pica peek / generate)
+	provider TEXT,        -- 'fal' | 'hf'
 	name TEXT,            -- display name
 	description TEXT,
 	task TEXT,            -- text-to-image | image-to-image | text-to-video | image-to-video | video-to-video | audio-to-video | text-to-audio | text-to-speech | audio-to-audio | speech-to-text | image-to-3d | text-to-3d | vision | other
-	category TEXT,        -- vendor category before normalization (e.g. 'video-to-audio', '3d-to-3d')
+	category TEXT,        -- vendor category/output type before normalization (e.g. 'video-to-audio', 'video')
 	takes TEXT,           -- comma-separated input media (for finding only): text,image,video,audio,3d,document,file
 	makes TEXT,           -- comma-separated output media (for finding only): text,image,video,audio,3d,file
-	unit_price REAL,      -- USD per unit (null when not published)
-	unit TEXT,            -- billing unit: image(s) | megapixel(s) | second(s) | video(s) | request(s) | generation(s) | 1000 characters | units | ...
-	quotable INTEGER,     -- 1: pica can quote before sending (incl. built-in tiered rate cards); 0: needs budget.allowUnpriced
-	popularity_rank INTEGER, -- 1 = most popular in provider listing; null if unknown
-	released_at TEXT,     -- ISO 8601 release date
-	updated_at TEXT,      -- ISO 8601 last update date
+	unit_price REAL,      -- USD per unit (fal; null when unpublished or credit-priced)
+	unit TEXT,            -- billing unit for unit_price: image(s) | megapixel(s) | second(s) | video(s) | request(s) | ...
+	default_credits REAL, -- credits for one default non-unlim request (hf, via estimate_*_cost; null when USD-priced or unquotable)
+	quotable INTEGER,     -- 1: pica can quote before sending without budget.allowUnpriced; 0: needs allowUnpriced
+	popularity_rank INTEGER, -- 1 = most popular in provider listing; null when vendor says nothing
+	released_at TEXT,     -- ISO 8601 release date (null when unpublished)
+	updated_at TEXT,      -- ISO 8601 last update date (null when unpublished)
 	tags TEXT,            -- comma-separated lowercase tags
-	family TEXT,          -- model family/group key (e.g. 'nano-banana-3')
+	family TEXT,          -- model family or maker (e.g. 'nano-banana-3', 'Kling', 'Meshy')
 	kind TEXT,            -- 'inference' | 'training'
-	license TEXT          -- 'commercial' | 'research' | 'private'
+	license TEXT          -- 'commercial' | 'research' | 'private' (null when unpublished)
 );
 CREATE TABLE model_fields (
 	model TEXT,           -- joins models.id

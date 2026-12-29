@@ -139,6 +139,7 @@ export function falModelToCatalog(args: {
 		makes,
 		unitPrice,
 		unit,
+		defaultCredits: null,
 		quotable,
 		popularityRank: entry.popularityRank,
 		releasedAt: entry.releasedAt,

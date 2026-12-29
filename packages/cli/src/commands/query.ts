@@ -17,26 +17,24 @@ ${CATALOG_VIEWS}
 
 ${VIEWS}`,
 		examples: [
-			`# Image-to-video under $0.05 a request, newest first
+			`# Compare quotable image-to-video models across fal (USD) and hf (default credits)
 pica query --sql - <<'SQL'
-SELECT id, name, unit_price, unit, released_at
+SELECT id, provider, name, unit_price, unit, default_credits
 FROM models
-WHERE task = 'image-to-video'
-  AND unit IN ('video', 'videos', 'request', 'requests', 'generation', 'generations')
-  AND unit_price <= 0.05
-ORDER BY released_at DESC
+WHERE takes LIKE '%image%' AND makes LIKE '%video%' AND quotable = 1
+  AND ((provider = 'fal' AND unit IN ('video', 'videos', 'request', 'requests', 'generation', 'generations') AND unit_price <= 0.05)
+    OR (provider = 'hf' AND default_credits <= 15))
+ORDER BY provider, unit_price, default_credits
 LIMIT 20
 SQL`,
-			`# Which image models take a mask
+			`# Image models that take a mask (fal file field or hf medias role)
 pica query --sql - <<'SQL'
-SELECT m.id, m.name, f.path, f.description
+SELECT m.id, m.name, f.path, f.enum_values
 FROM models m
 JOIN model_fields f ON f.model = m.id
-WHERE m.makes LIKE '%image%'
-  AND f.dir = 'params'
-  AND f.is_file = 1
-  AND f.path LIKE '%mask%'
-ORDER BY m.popularity_rank
+WHERE m.makes LIKE '%image%' AND f.dir = 'params'
+  AND (f.path LIKE '%mask%' OR f.enum_values LIKE '%mask%')
+ORDER BY m.provider, m.popularity_rank
 LIMIT 20
 SQL`,
 			`# Full-text search over model names, descriptions, tags and vendor examples
