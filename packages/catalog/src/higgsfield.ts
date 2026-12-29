@@ -33,6 +33,12 @@ const ESTIMATE_TOOL: Readonly<Record<HiggsfieldOutputType, string>> = {
 
 const LIST_PAGE_LIMIT = 100
 const MAX_LIST_PAGES = 50
+// Higgsfield runs every 6 hours (4 slots per UTC day). Re-estimating one
+// quarter of unchanged models per run refreshes every model's default credits
+// once a day even when its schema never moves, without hammering estimate_* on
+// every run.
+const ESTIMATE_SLOTS_PER_DAY = 4
+const HOURS_PER_ESTIMATE_SLOT = 24 / ESTIMATE_SLOTS_PER_DAY
 
 const ROLE_IMAGE_RE =
 	/(?:^|_)(?:image|images|mask|frame|photo|avatar|face|portrait|still)(?:$|_)/iu
@@ -72,10 +78,12 @@ type CollectHiggsfieldIncrementalOptions = {
 	signal?: AbortSignal
 	concurrency?: number
 	paceMs?: number
-	/** Whether to probe `estimate_*_cost` for new/changed models. Defaults to true. */
+	/** Whether to probe `estimate_*_cost` for new/changed/due models. Defaults to true. */
 	estimateCosts?: boolean
-	/** When true, also re-probes `estimate_*_cost` for unchanged models. Defaults to false. */
+	/** When true, also re-probes `estimate_*_cost` for all unchanged models. Defaults to false. */
 	reestimateAll?: boolean
+	/** Picks this 6-hour slot's daily share of unchanged models to re-estimate. */
+	now?: () => Date
 	onProgress?: (event: {
 		phase: 'list' | 'get' | 'estimate'
 		done: number
@@ -402,8 +410,10 @@ async function listHiggsfieldModelsPartial(
  * - Reuses full inline schemas returned by `models_explore(list)` (falling back
  *   to `models_explore(get)` only when a list entry lacks schema fields and is
  *   not already cached).
- * - Calls `estimate_*_cost` only for new models, models without `inputSchema`,
- *   or models whose parsed schema changed (unless `reestimateAll` is set).
+ * - Calls `estimate_*_cost` for new/schema-changed models AND for this 6-hour
+ *   slot's quarter of unchanged models (or all when `reestimateAll` is set),
+ *   so price changes that happen without a schema change are picked up once a
+ *   day.
  * - Never erases a known price or schema, and never drops unseen models unless
  *   the list reached its final page across all 4 output types.
  */
@@ -509,12 +519,28 @@ export async function collectHiggsfieldCatalogIncremental(
 		)
 	}
 
-	// Probe `estimate_*_cost` only for new/changed models (or all if requested).
+	// Probe `estimate_*_cost` for new/changed models plus this 6-hour slot's
+	// quarter of unchanged models (or all when `reestimateAll` is set).
+	// Prices can move without a schema change, so every unchanged model is
+	// re-estimated once a day across the 4 UTC slots (00/06/12/18).
 	const creditsByModel = new Map<string, number>()
 	if (estimateCosts) {
-		const toEstimate = [...parsedItems.entries()]
-			.filter(([, entry]) => reestimateAll || entry.changed)
-			.map(([id]) => id)
+		const slot = Math.floor(
+			(options.now?.() ?? new Date()).getUTCHours() / HOURS_PER_ESTIMATE_SLOT,
+		)
+		const changedIds: string[] = []
+		const unchangedIds: string[] = []
+		for (const [id, entry] of parsedItems) {
+			if (entry.changed) changedIds.push(id)
+			else unchangedIds.push(id)
+		}
+		unchangedIds.sort()
+		const dueUnchanged = reestimateAll
+			? unchangedIds
+			: unchangedIds.filter(
+					(_, index) => index % ESTIMATE_SLOTS_PER_DAY === slot,
+				)
+		const toEstimate = [...changedIds, ...dueUnchanged]
 		let estDone = 0
 
 		await runPaced(

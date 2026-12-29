@@ -68,6 +68,9 @@ type BuildCliArgs = {
 	vendors: CatalogVendor[]
 	dryRun: boolean
 	force: boolean
+	reestimateAll: boolean
+	hfLogin: boolean
+	hfRefresh: boolean
 	outDir?: string
 	seedDir?: string
 	publishDir?: string
@@ -77,6 +80,9 @@ type BuildCliArgs = {
 export function parseBuildArgs(argv: readonly string[]): BuildCliArgs {
 	let dryRun = false
 	let force = false
+	let reestimateAll = false
+	let hfLogin = false
+	let hfRefresh = false
 	let outDir: string | undefined
 	let seedDir: string | undefined
 	let publishDir: string | undefined
@@ -90,6 +96,18 @@ export function parseBuildArgs(argv: readonly string[]): BuildCliArgs {
 		}
 		if (arg === '--force') {
 			force = true
+			continue
+		}
+		if (arg === '--reestimate-all') {
+			reestimateAll = true
+			continue
+		}
+		if (arg === '--hf-login') {
+			hfLogin = true
+			continue
+		}
+		if (arg === '--hf-refresh') {
+			hfRefresh = true
 			continue
 		}
 		if (arg === '--only' || arg.startsWith('--only=')) {
@@ -130,7 +148,7 @@ export function parseBuildArgs(argv: readonly string[]): BuildCliArgs {
 			continue
 		}
 		throw new Error(
-			`Unknown argument "${arg}". Usage: bun run packages/catalog/src/main.ts [--only fal|hf] [--dry-run] [--force] [--seed <dir>] [--out <dir>] [--publish-dir <dir>]`,
+			`Unknown argument "${arg}". Usage: bun run packages/catalog/src/main.ts [--only fal|hf] [--dry-run] [--force] [--reestimate-all] [--seed <dir>] [--out <dir>] [--publish-dir <dir>] [--hf-login] [--hf-refresh]`,
 		)
 	}
 
@@ -138,6 +156,9 @@ export function parseBuildArgs(argv: readonly string[]): BuildCliArgs {
 		vendors: selected.length > 0 ? selected : ['fal'],
 		dryRun,
 		force,
+		reestimateAll,
+		hfLogin,
+		hfRefresh,
 		...(outDir ? { outDir } : {}),
 		...(seedDir ? { seedDir } : {}),
 		...(publishDir ? { publishDir } : {}),
@@ -426,6 +447,7 @@ type PublishCatalogOptions = {
 	forbiddenValues?: readonly string[]
 	dryRun?: boolean
 	force?: boolean
+	reestimateAll?: boolean
 	outDir?: string
 	concurrency?: number
 	paceMs?: number
@@ -551,6 +573,8 @@ export async function publishCatalog(
 			signal: options.signal,
 			concurrency: options.concurrency,
 			paceMs: options.paceMs,
+			reestimateAll: options.reestimateAll,
+			now,
 			onProgress: (ev) => {
 				if (ev.phase === 'list') {
 					log(`  [hf list] ${ev.done} models`)

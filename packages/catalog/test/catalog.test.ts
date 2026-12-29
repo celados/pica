@@ -14,7 +14,12 @@ import { join } from 'node:path'
 
 import falFixtures from '../../fal/test/fixtures/openapi-samples.json' with { type: 'json' }
 import hfFixtures from '../../higgsfield/test/fixtures/higgsfield-samples.json' with { type: 'json' }
-import { alertFor, failuresInARow } from '../src/alert.ts'
+import {
+	alertFor,
+	buildAlertPayload,
+	failuresInARow,
+	readAlertConfig,
+} from '../src/alert.ts'
 import {
 	checkOverwriteSafety,
 	diffCatalogModels,
@@ -674,6 +679,8 @@ describe('incremental builder, races, cut-short lists, and pruning', () => {
 			previous: [prevNano],
 			call: mockCall,
 			paceMs: 0,
+			// Slot 1 (06:00 UTC) so unchanged index 0 (`nano_banana_3`) is not due this run.
+			now: () => new Date('2026-12-30T06:00:00Z'),
 		})
 
 		expect(res.listComplete).toBe(true)
@@ -694,6 +701,90 @@ describe('incremental builder, races, cut-short lists, and pruning', () => {
 		expect(
 			res.models.find((m) => m.id === 'hf:seedance_2_6')?.defaultCredits,
 		).toBe(35)
+	})
+
+	test('Higgsfield re-estimates unchanged models on a daily rhythm (1/4 per 6h run) and preserves credits on error', async () => {
+		const rawIds = [
+			'model_a',
+			'model_b',
+			'model_c',
+			'model_d',
+			'model_e',
+			'model_f',
+			'model_g',
+			'model_h',
+		]
+		const rawItems = rawIds.map((id) => ({
+			...hfModels.nano_banana_3!,
+			id,
+			name: id,
+		}))
+		const previous = rawItems.map((raw) =>
+			higgsfieldModelToCatalog({
+				modelId: raw.id,
+				raw,
+				defaultCredits: 1,
+			})!,
+		)
+
+		let failEstimates = false
+		const estimatedPerRun: string[][] = []
+		let currentEstimated: string[] = []
+		const mockCall: HiggsfieldCall = async (
+			tool,
+			input,
+		): Promise<CallOutcome> => {
+			if (tool === 'models_explore' && input.action === 'list') {
+				if (input.type === 'image') {
+					return { kind: 'ok', value: { items: rawItems, has_more: false } }
+				}
+				return { kind: 'ok', value: { items: [], has_more: false } }
+			}
+			if (tool === 'estimate_image_cost') {
+				const model = String(
+					(input.params as Record<string, unknown> | undefined)?.model ?? '',
+				)
+				currentEstimated.push(model)
+				if (failEstimates) {
+					return { kind: 'uncertain', message: 'temporary estimate outage' }
+				}
+				// Simulate a price move without any schema change.
+				return { kind: 'ok', value: { cost: { credits_exact: 2.5 } } }
+			}
+			return { kind: 'tool_error', message: `unexpected ${tool}` }
+		}
+
+		// Across the four 6-hour slots (00, 06, 12, 18 UTC), every unchanged model
+		// is re-estimated exactly once and picks up the new credit price.
+		let rolling = previous
+		for (const hour of [0, 6, 12, 18]) {
+			currentEstimated = []
+			const res = await collectHiggsfieldCatalogIncremental({
+				previous: rolling,
+				call: mockCall,
+				paceMs: 0,
+				now: () => new Date(Date.UTC(2026, 11, 30, hour)),
+			})
+			expect(currentEstimated).toHaveLength(2)
+			estimatedPerRun.push([...currentEstimated])
+			rolling = res.models
+		}
+		expect(estimatedPerRun.flat().sort()).toEqual(rawIds)
+		expect(rolling.every((m) => m.defaultCredits === 2.5)).toBe(true)
+
+		// Failed estimates never erase previously known defaultCredits.
+		failEstimates = true
+		currentEstimated = []
+		const failedRun = await collectHiggsfieldCatalogIncremental({
+			previous: rolling,
+			call: mockCall,
+			paceMs: 0,
+			reestimateAll: true,
+			now: () => new Date(Date.UTC(2026, 11, 30, 0)),
+		})
+		expect(currentEstimated.sort()).toEqual(rawIds)
+		expect(failedRun.failures).toHaveLength(rawIds.length)
+		expect(failedRun.models.every((m) => m.defaultCredits === 2.5)).toBe(true)
 	})
 
 	test('publishes nothing when only generatedAt changes, and recovers from lost ETag race without dropping either vendor', async () => {
@@ -962,7 +1053,19 @@ describe('incremental builder, races, cut-short lists, and pruning', () => {
 			vendors: ['fal'],
 			dryRun: true,
 			force: false,
+			reestimateAll: false,
+			hfLogin: false,
+			hfRefresh: false,
 		})
+		expect(
+			parseBuildArgs(['--only', 'hf', '--dry-run', '--reestimate-all']),
+		).toMatchObject({
+			vendors: ['hf'],
+			dryRun: true,
+			reestimateAll: true,
+		})
+		expect(parseBuildArgs(['--hf-login'])).toMatchObject({ hfLogin: true })
+		expect(parseBuildArgs(['--hf-refresh'])).toMatchObject({ hfRefresh: true })
 		expect(parseBuildArgs(['--publish-dir=/tmp/seed'])).toMatchObject({
 			publishDir: '/tmp/seed',
 		})
@@ -1027,5 +1130,84 @@ describe('alerts of the hourly run', () => {
 		expect(alertFor({ ok: true, failedBefore: 3, runNumber: 1 })).toBe(
 			'recovered',
 		)
+	})
+
+	test('supports separate alert series for fal and Higgsfield with independent keys, workflows, cadence, and next hint', () => {
+		const falCfg = readAlertConfig({})
+		expect(falCfg).toEqual({
+			workflow: 'catalog.yml',
+			key: 'pica-catalog',
+			label: 'Pica model catalog',
+			remindEveryRuns: 24,
+		})
+
+		const hfCfg = readAlertConfig({
+			ALERT_WORKFLOW: 'catalog-hf.yml',
+			ALERT_KEY: 'pica-catalog-hf',
+			ALERT_LABEL: 'Pica Higgsfield catalog',
+			ALERT_REMIND_EVERY_RUNS: '4',
+			ALERT_NEXT: 'bun run packages/catalog/src/main.ts --hf-login',
+		})
+		expect(hfCfg).toEqual({
+			workflow: 'catalog-hf.yml',
+			key: 'pica-catalog-hf',
+			label: 'Pica Higgsfield catalog',
+			remindEveryRuns: 4,
+			next: 'bun run packages/catalog/src/main.ts --hf-login',
+		})
+
+		// Every 4 runs (daily on 6h schedule) reminds once a day across a week (28 runs).
+		const hfWeek = Array.from({ length: 28 }, (_, i) =>
+			alertFor({
+				ok: false,
+				failedBefore: 99,
+				runNumber: 100 + i,
+				remindEveryRuns: hfCfg.remindEveryRuns,
+			}),
+		)
+		expect(hfWeek.filter(Boolean)).toHaveLength(7)
+
+		const hfFailPayload = buildAlertPayload({
+			config: hfCfg,
+			alert: 'failing',
+			failedBefore: 2,
+			runId: '42',
+			runAttempt: '1',
+			runUrl: 'https://github.com/celados/pica/actions/runs/42',
+		})
+		expect(hfFailPayload).toMatchObject({
+			kind: 'pica.catalog_stale',
+			key: 'pica-catalog-hf',
+			title: 'Pica Higgsfield catalog: 3 failed runs in a row',
+			facts: { run_id: '42', workflow: 'catalog-hf.yml' },
+			next: 'bun run packages/catalog/src/main.ts --hf-login',
+		})
+		expect(hfFailPayload.resolved).toBeUndefined()
+
+		const hfRecoveredPayload = buildAlertPayload({
+			config: hfCfg,
+			alert: 'recovered',
+			failedBefore: 3,
+			runId: '43',
+			runAttempt: '1',
+			runUrl: 'https://github.com/celados/pica/actions/runs/43',
+		})
+		expect(hfRecoveredPayload).toMatchObject({
+			kind: 'pica.catalog_stale',
+			key: 'pica-catalog-hf',
+			resolved: true,
+		})
+		expect(hfRecoveredPayload.next).toBeUndefined()
+
+		const falFailPayload = buildAlertPayload({
+			config: falCfg,
+			alert: 'failing',
+			failedBefore: 2,
+			runId: '99',
+			runAttempt: '1',
+			runUrl: 'https://github.com/celados/pica/actions/runs/99',
+		})
+		expect(falFailPayload.key).toBe('pica-catalog')
+		expect(falFailPayload.next).toBeUndefined()
 	})
 })

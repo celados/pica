@@ -370,7 +370,7 @@ type Job<Response> = {
 - 目录表（含 `spec(id)`）与账本表按 SQL 实际引用惰性加载：只查账本时不打开目录也不联网；查目录时返回附 `snapshot_at`。
 - `pica query --help` 直接列出全部视图、列说明、`spec(id)` 与检索示例；常见报错（未知列、未知表、FTS5 语法）附直接可改写的提示。
 
-目录不再随 CLI 打包，而是由独立私有包 `packages/catalog`（不进 CLI bundle）在 CI 预构建并发布到 Cloudflare R2（`https://static.celados.com/pica/catalog/v1/`）：
+目录不再随 CLI 打包，而是由独立私有包 `packages/catalog`（不进 CLI bundle）在 CI 预构建并发布到 Cloudflare R2（`https://static.celados.com/pica/catalog/v1/`）：`fal` 每小时刷新，`hf` 每 6 小时经专用账号的 MCP over HTTP 客户端刷新（OAuth 令牌以 AES-GCM 加密存在独立私有 R2 桶，先读后刷新再条件写回，CLI 自身继续走 `mcpx`）：
 
 - **契约与版本**：单份高压缩 zstd JSON（`<sha256>.json.zst`，不可变，含全量 `inputSchema`/`outputSchema`），末尾用条件 PUT（`If-Match`）更新 `latest.json`（`no-cache`，`{ format: 1, sha256, size, generatedAt, url, models }`）。格式号在路径中：向 v1 增加可选字段保持兼容，旧 CLI 忽略未知字段；破坏性变更发往 `v2/`，旧 `v1/` 保留不动，旧 CLI 仍可在逐渐变旧的数据上继续工作，并在 `snapshot_at` 看到时效。边界解析器与类型在 `packages/core/src/catalog.ts`，损坏或格式不符的包会被拒绝并保留本机旧版。
 - **本机缓存**：放在可随时删除的 `$XDG_CACHE_HOME/pica`。首次使用目录时同步下载并向 stderr 打印一行提示（离线则明确报错说明原因）；之后直接读本机 SQLite 缓存。文件名带 CLI 自己的表版本号，新 CLI 升级表结构时直接从本地已有的 `package.json.zst` 重建表，无需重新下载。距上次检查超过 1 小时后，由同一二进制的后台分离进程静默检查 `latest.json`，哈希变化时下载校验、在旧库旁建好新库后原子重命名替换（单机单实例、遇杀可接管、失败退避、可用 `PICA_NO_REFRESH=1`/`PICA_OFFLINE=1` 关闭，读进程永不被阻塞也不见半份文件）。
