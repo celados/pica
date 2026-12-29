@@ -2,9 +2,11 @@ import type { MediaMeta, Outcome, Quote, RateCard } from './pricing.ts'
 import type { Model } from './types.ts'
 
 /**
- * Who runs a request and who is paid for it. `fal(your key)` calls fal
- * directly; Pica Cloud is one more provider behind the same type. Everything a
- * provider needs to know is here, so no caller asks which one it holds.
+ * Who runs a request and who is paid for it: `fal(your key)` calls fal
+ * directly, Pica Cloud is one more provider behind the same type. A provider is
+ * the whole adapter for its vendor. How bytes reach it, whether it answers at
+ * once or later, and which parts of a result are files are settled inside, so
+ * no caller asks which provider it holds.
  */
 export type Provider = {
 	/**
@@ -21,38 +23,17 @@ export type Provider = {
 	 * there is no such model.
 	 */
 	describe(model: string, signal: AbortSignal): Promise<Model | null>
-	/** Makes local bytes readable by the provider: its own temporary upload. */
-	stage(media: MediaBytes, signal: AbortSignal): Promise<string>
-	/**
-	 * The exact request `submit` will send, and its price. Costs nothing. The
-	 * caller stores it before sending: a lost answer is matched against it, and a
-	 * later CLI may map the same input differently.
-	 */
+	/** The request and its price, from facts alone: uploads nothing, costs nothing. */
 	prepare(request: ProviderRequest, signal: AbortSignal): Promise<Prepared>
 	/**
-	 * Sends at most once; a lost answer is `unknown`, never retried here.
-	 * `attemptId` is the idempotency key for a provider that takes one: the same
-	 * id replays its first answer, a failure included.
+	 * Gets the files to the vendor, passes the gate, and sends once. Whatever
+	 * goes wrong before the gate cost nothing; after it, no clear answer is
+	 * `unknown`. Never sends twice.
 	 */
-	submit(
-		prepared: PreparedRequest,
-		attemptId: string,
-		signal: AbortSignal,
-	): Promise<Submitted>
-	poll(
-		prepared: PreparedRequest,
-		ticket: Ticket,
-		signal: AbortSignal,
-	): Promise<Polled>
+	submit(prepared: PreparedRequest, turn: SubmitTurn): Promise<Submitted>
+	poll(wire: Wire, ticket: Ticket, signal: AbortSignal): Promise<Polled>
 	/** How an `unknown` submit is settled. */
 	recover: Recovery
-}
-
-export type MediaBytes = {
-	sha256: string
-	contentType: string
-	size: number
-	open(): Promise<ReadableStream<Uint8Array>>
 }
 
 export type ProviderRequest = {
@@ -60,24 +41,59 @@ export type ProviderRequest = {
 	model: string
 	/**
 	 * Which draw of the same input. A vendor ignores it; a provider that shares
-	 * results between machines needs it to work out the task's identity.
+	 * results between machines needs it to work out the job's identity.
 	 */
 	take: number
 	/** The caller's input as written, each file as `{ $file: <sha256> }`. */
 	input: Record<string, unknown>
-	/** Every file the input names, by hash. */
-	files: Record<string, MediaMeta & { url: string }>
+	/** What is known of every file the input names, by hash. */
+	files: Record<string, FileFacts>
 }
 
-/** Plain JSON only its provider reads, versioned by it, and stored as is. */
+export type FileFacts = MediaMeta & {
+	sha256: string
+	contentType: string
+	size: number
+}
+
+/** A file on its way to the vendor. */
+export type InputFile = FileFacts & {
+	open(): Promise<ReadableStream<Uint8Array>>
+	/** A URL the vendor can read, when the storage can sign one. */
+	sign?: (ttlSeconds: number) => Promise<string>
+}
+
+/** Plain JSON only its provider reads. */
 export type PreparedRequest = Record<string, unknown>
 
 export type Prepared = {
 	request: PreparedRequest
-	quote: Quote
-	/** Frozen on the attempt: what its cost is measured by. */
-	rateCard: RateCard
+	/** Null when the price cannot be told: the caller must have allowed it. */
+	price: { quote: Quote; rateCard: RateCard } | null
 }
+
+export type SubmitTurn = {
+	/**
+	 * The idempotency key for a provider that takes one: the same id replays its
+	 * first answer, a failure included.
+	 */
+	attemptId: string
+	files: Record<string, InputFile>
+	/**
+	 * The gate. Call it once, with nothing awaited between it and the paid
+	 * request. It stores what is about to be sent and throws when this attempt
+	 * may no longer send: dismissed, taken over, or its turn ended.
+	 */
+	send(wire: Wire): void
+	/** Aborts the work before the gate; a request already sent is not cut short. */
+	signal: AbortSignal
+}
+
+/**
+ * What was really sent, as its provider needs it to read the result and to
+ * recognize the request in a list. Stored as JSON: no secret and no file bytes.
+ */
+export type Wire = Record<string, unknown>
 
 /**
  * What the provider answered with, stored as JSON and opaque but for `id`: the
@@ -87,6 +103,8 @@ export type Ticket = { id: string } & Record<string, string>
 
 export type Submitted =
 	| { kind: 'accepted'; ticket: Ticket }
+	/** Answered at once: a synchronous vendor, or a result the cloud already had. */
+	| ({ kind: 'done' } & Delivered)
 	/**
 	 * Certainly not accepted, so not charged. `rejected`: the request is at
 	 * fault, sending it again fails the same way. `busy`: safe to send again.
@@ -105,12 +123,23 @@ export type Polled =
 	 * again with the same ticket.
 	 */
 	| { kind: 'no_answer'; reason: string }
-	/** `draft`: the model's result as the vendor returned it. */
-	| {
-			kind: 'done'
-			draft: unknown
-			providerUsage: Outcome['providerUsage']
-	  }
+	| ({ kind: 'done' } & Delivered)
+
+export type Delivered = {
+	/** The vendor's result, each file replaced by `{ $output: <index in files> }`. */
+	data: unknown
+	files: OutputFile[]
+	providerUsage?: Outcome['providerUsage']
+	/** What it really cost, when the provider says so; else it is measured. */
+	costNanoUsd?: number
+}
+
+export type OutputFile = {
+	/** As the vendor named it; the bytes have the last word. */
+	contentType?: string
+	/** What else the vendor said of the file, kept on it. */
+	extra?: Record<string, unknown>
+} & ({ url: string } | { bytes: Uint8Array })
 
 export type Recovery =
 	/** Submitting the same attempt id again is safe. */
@@ -124,9 +153,5 @@ export type Recovery =
 			 * takes the first no attempt has claimed; a failure is not
 			 * interchangeable. An empty list never proves the request was not received.
 			 */
-			lookup(
-				prepared: PreparedRequest,
-				sentAt: Date,
-				signal: AbortSignal,
-			): Promise<Ticket[]>
+			lookup(wire: Wire, sentAt: Date, signal: AbortSignal): Promise<Ticket[]>
 	  }

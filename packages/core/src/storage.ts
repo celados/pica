@@ -4,10 +4,7 @@
  * no-op.
  */
 export type Storage = {
-	/**
-	 * What the bytes are shared by, recorded on every task, one spelling per
-	 * place: `fs:<real path>`, `r2:<account>/<bucket>/<prefix>`.
-	 */
+	/** One spelling per place: `fs:<real path>`, `r2:<account>/<bucket>/<prefix>`. */
 	id: string
 	/** True only for complete bytes: a write cut short is never visible. */
 	has(sha256: string): Promise<boolean>
@@ -23,7 +20,7 @@ export type Storage = {
 		sha256: string,
 		signal: AbortSignal,
 	): Promise<ReadableStream<Uint8Array> | null>
-	/** A URL a provider can read; without one the provider stages the bytes itself. */
+	/** A URL a provider can read; without one the provider uploads the bytes itself. */
 	url:
 		| {
 				kind: 'signed'

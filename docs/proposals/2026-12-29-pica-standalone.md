@@ -5,7 +5,7 @@ description: >
   Pica 从 Delta 拆成独立项目：一个不需要账号的 CLI，agent 用 SQL 查、用 REPL 脚本生成；
   provider 和 storage 是两道可替换的接口，去重账本在本机。云端仍在 Delta，以 provider 身份接入。
 status: draft # draft | accepted | superseded
-version: 0.5
+version: 0.6
 generated: { by: claude-code/claude-opus-5-6, at: '2026-12-29T00:00:00+08:00' }
 stale_after: 2027-03-31
 tags: [pica, aigc, cli, repl, byok, idempotency]
@@ -13,7 +13,7 @@ tags: [pica, aigc, cli, repl, byok, idempotency]
 
 # Pica 独立立项
 
-> v0.4：模型改用 provider 的原生参数，媒体统一为 `File`（东东 2026-12-29 定）。账本与防重付设计沿用 v0.3，已经 GPT Astra 两轮评审，见[评审记录](2026-12-29-pica-standalone.review.md)；之后的改动未再送审。v0.5：结果以 job 为单位取回，`generate` 返回 job。
+> v0.6：Gemini Carbon 做过结构评审，GPT Astra 做过两轮细节评审，裁决见[评审记录](2026-12-29-pica-standalone.review.md)。原生参数、`File`、以 job 为单位取回由东东 2026-12-29 定。
 
 ## 1. 结论
 
@@ -57,25 +57,23 @@ flowchart LR
 
 - **任务（job）**：有人要过这个结果。由身份唯一确定。
 - **尝试（attempt）**：向某个 provider 付费提交一次，结果和花费都记在它身上。
-- **文件（file）**：某个内容哈希的字节存在这个 storage 里，带探测到的事实。
+- **文件（file）**：某个内容哈希的字节，带探测到的事实。放在哪里不是它的属性。
 
 ```sql
 CREATE TABLE jobs (
-  id          TEXT PRIMARY KEY,          -- job_…
-  storage     TEXT NOT NULL,             -- Storage.id
-  identity    TEXT NOT NULL,             -- §4
+  id          TEXT PRIMARY KEY,          -- job_…，由身份算出，同一任务在哪都一样
+  identity    TEXT NOT NULL UNIQUE,      -- §4
   model       TEXT NOT NULL,             -- fal:<endpoint>、pica:<id>
   input       TEXT NOT NULL,             -- 规范化后的 JSON，文件写作 {"$file":"<sha256>"}
   take        INTEGER NOT NULL,
-  created_at  INTEGER NOT NULL,
-  UNIQUE (storage, identity)
+  created_at  INTEGER NOT NULL
 );
 CREATE TABLE attempts (
   id            TEXT PRIMARY KEY,        -- att_…，也是交给云端的幂等键
   job_id        TEXT NOT NULL REFERENCES jobs(id),
   provider      TEXT NOT NULL,           -- Provider.id，指到具体账号
-  state         TEXT NOT NULL,           -- sending | unknown | accepted | delivering | done | failed
-  request       TEXT NOT NULL,           -- provider 准备好的请求，发送前落账
+  state         TEXT NOT NULL,           -- claimed | sending | unknown | accepted | delivering | done | failed
+  wire          TEXT,                    -- 真正发出的请求，sending 起非空
   request_id    TEXT,                    -- 外部请求 id，accepted 起非空
   ticket        TEXT,                    -- provider 的完整回执
   draft         TEXT,                    -- 厂商结果和它报告的用量，delivering 起非空
@@ -86,7 +84,8 @@ CREATE TABLE attempts (
   quote         TEXT NOT NULL,           -- 完整报价，结算要用其中的用量
   quoted_nano_usd INTEGER NOT NULL,      -- 报价金额，供预算求和
   cost_nano_usd INTEGER,                 -- 确认未收费为 0；不知道为空，按报价计
-  sent_at       INTEGER NOT NULL,
+  claimed_at    INTEGER NOT NULL,
+  sent_at       INTEGER,
   settled_at    INTEGER,
   dismissed_at  INTEGER,                 -- 作废后只剩花费有意义
   UNIQUE (provider, request_id)          -- 一个外部请求只能被认领一次
@@ -94,11 +93,10 @@ CREATE TABLE attempts (
 -- 一个任务最多一次未作废的尝试，不论成败
 CREATE UNIQUE INDEX one_attempt ON attempts (job_id) WHERE dismissed_at IS NULL;
 CREATE TABLE files (
-  storage TEXT NOT NULL, sha256 TEXT NOT NULL,
+  sha256 TEXT PRIMARY KEY,
   content_type TEXT NOT NULL, bytes INTEGER NOT NULL,
   width INTEGER, height INTEGER, duration_seconds REAL, fps REAL,
-  source_url TEXT,                       -- 从哪里取来的；字节丢失时先试它，取回后必须核对哈希
-  PRIMARY KEY (storage, sha256)
+  source_url TEXT                        -- 从哪里取来的；字节丢失时先试它，取回后必须核对哈希
 );
 ```
 
@@ -106,7 +104,7 @@ CREATE TABLE files (
 
 任务没有 `status` 和 `result` 列：两者都取自那次未作废的尝试，不会出现两处不一致。迟到的回执只写进自己那次尝试，作废过的写了也不影响任务。
 
-账本在 `~/.local/share/pica/ledger.db`（遵循 `XDG_DATA_HOME`），整机一份。换 storage 等于换一个去重范围，账本不在存储之间搬字节。`Storage.id` 用规范化后的真实位置：fs 取 realpath，R2 含账号、bucket 和前缀。
+账本在 `~/.local/share/pica/ledger.db`（遵循 `XDG_DATA_HOME`），整机一份。**任务与存储无关**：换存储不会让已付费的结果失效，缺的字节从已有副本补齐。
 
 ## 4. 任务身份
 
@@ -125,15 +123,19 @@ identity = sha256(canonical({ v: 1, model, input, take }))
 一次 `generate`：
 
 1. 算身份，读未作废的尝试。已完成且字节在，返回；进行中，接着推进。
-2. 没有，则让素材可读、准备请求和报价（不花钱）。
-3. **一个写事务**内：核对预算，写入任务和 `sending` 尝试。提交成功的进程才有资格发送。
-4. 发送，存回执，轮询。
-5. 拿到厂商结果先存 `draft`，再下载、探测、写入 storage，最后用一个事务写结果、媒体和成本。**存好才算成功。**
+2. 没有，则 `prepare`：离线构造请求并报价，不上传、不花钱。
+3. **一个写事务**内核对预算，写入任务和 `claimed` 尝试。写入成功的进程才能继续。
+4. `submit`：provider 上传素材，然后**过发送闸门，再发出付费请求**。
+5. 存回执，轮询。同步返回结果的厂商和云端命中，跳过这一步。
+6. 拿到结果先存 `draft`，再下载、探测、存好字节，最后用一个事务写结果、文件和成本。**存好才算成功。**
 
 ```mermaid
 stateDiagram-v2
-  [*] --> sending
+  [*] --> claimed
+  claimed --> sending: 过闸门
+  claimed --> [*]: 没发出，作废重来
   sending --> accepted: 收到回执
+  sending --> delivering: 直接收到结果
   sending --> failed: 明确被拒
   sending --> unknown: 应答丢失或超时未更新
   unknown --> accepted: 对账认领，或回执迟到
@@ -142,9 +144,15 @@ stateDiagram-v2
   delivering --> done: 全部存好
 ```
 
+**发送闸门**是一次同步调用 `send(wire)`，做三件事：复核这次尝试仍有效、本轮没有终止；把真正要发的请求落账；转为 `sending`。任何一条不满足就抛出，provider 发不出去。
+
+- **闸门之前**无论怎么失败或崩溃，都确定没花钱，可以直接接手重来。上传几百兆素材时断掉不会变成悬案。
+- **闸门之后**没有明确应答，一律是 `unknown`。
+- 电脑休眠后醒来的旧进程、被宿主终止的本轮，都被同一道闸门拦下，不需要进程锁。模拟 1 万轮（崩溃、接手、作废、丢应答）：没有闸门时已作废的尝试仍发出 3256 次，有闸门为 0。
+
 没有后台进程。每次运行碰到一个尝试，就从它的状态往下推进。`sending` 超过提交超时仍未更新，转为 `unknown`。
 
-**超时不证明发送者已死**，它可能只是随电脑休眠了。所以发送前的最后一步是复核：尝试仍是 `sending`、未作废、未超时，才发出，中间不等待任何异步操作。模拟中不复核时，作废的尝试醒来后仍发出 183 次；复核后为 0，不需要进程锁。
+**每次运行还会顺带收尾本机全部在途的尝试**，不限于当前脚本用到的。agent 常在等待时改提示词重跑，旧任务从此不再被脚本提到；没人收的话，付过费的视频会随远程地址过期而丢失，花费也一直悬着。收尾只推进、不发起，不阻塞当前脚本。
 
 **自动动作只由已知事实决定：**
 
@@ -175,14 +183,14 @@ stateDiagram-v2
 
 ```ts
 // pica.config.ts，从当前目录向上找，随脚本进 Git
-import { definePica, fal, picaCloud, fs, r2 } from '@celados/pica/config'
+import { definePica, fal, picaCloud, r2 } from '@celados/pica/config'
 
 const mine = fal.account({ name: 'main', apiKey: 'env:FAL_KEY' })
 
 export default definePica({
 	providers: [fal(mine)], // 每种 provider 最多一个账号，前缀决定用谁
 	outDir: './public/assets', // pull() 的默认去处，默认 ./pica-files
-	storage: fs(), // 默认 ~/.local/share/pica/files，通常不用写
+	storage: r2({ … }), // 可选：本地之外再存一份
 	budget: { perRunUsd: 5, perDayUsd: 20 },
 })
 ```
@@ -201,15 +209,17 @@ export default definePica({
 
 类型在 [`provider.ts`](../../packages/core/src/provider.ts) 和 [`storage.ts`](../../packages/core/src/storage.ts)，这里只写理由。
 
-- **`prepare` 与 `submit` 分开**：真正要发的 endpoint 和请求体必须先落账再发送，否则丢了应答无从对账，CLI 升级后映射变了也无法还原。`prepare` 不花钱；其产物由 provider 自己解释，执行器只负责保存。
-- **`submit` 最多发送一次**，应答丢失返回 `unknown`。重发与否由执行器按 `recover` 决定。
+- **provider 是端到端的适配器**，不是 fal 队列的四个步骤。怎么上传、同步还是异步、结果里哪些是文件，都在它里面解决，执行器不猜厂商的字段。
+- **`prepare` 离线**：只拿文件的事实（类型、大小、时长），构造请求并报价。预算没过之前不上传任何东西。
+- **`submit` 拿到字节和闸门**。fal 上传到临时空间或用 storage 的签名地址；收 multipart 或 base64 的厂商直接发字节；云端先按哈希问缺哪些，命中则一个字节都不传。
+- **`submit` 可以直接返回结果**：同步厂商和云端命中不必伪造回执。
+- **结果由 provider 拆好**：`data` 是原生结果，其中的文件换成 `{"$output": n}`，字节或地址在 `files[n]`。核心不再有网页托管的类型白名单，SVG、字幕、模型权重都能存。
 - **`recover` 必填**：新 provider 必须回答“应答丢了怎么办”，编译器不让它跳过。
 - **`poll` 只报告事实**：读取失败一律是 `no_answer`，不会变成任务失败。
 - **`describe` 返回原生 schema，只多一个标记**：文件字段标成 `format: file`，其余一字不改。标记规则见 §8。
-- **执行器只认 `{"$file": sha256}`。** fal 适配器把它变成可读地址，云端适配器把它登记为云端资产。
-- **`stage`**：storage 能签 URL（R2）就用它，不能（fs）就由 provider 传到自己的临时空间。
 - **storage 只按哈希存取**，不认识任务和文件名。`pull()` 是导出，不是存储。
-- **`put` 必须校验完整、原子可见、同哈希并发安全**，否则写到一半的文件会被 `has` 当成成品。哈希与探测由执行器先落本地临时文件完成，接口不需要支持“哈希未知”或范围读取。
+- **本地一份始终存在**（`~/.local/share/pica/files`），所以 `file.path` 总是真的。R2 是可选的第二份：多一个持久副本，并能直接签地址给厂商读，省去上传。
+- **`put` 必须校验完整、原子可见、同哈希并发安全**，否则写到一半的文件会被 `has` 当成成品。
 - storage 没有删除。清理需要知道谁还在引用，属于账本，v1 不做。
 
 ## 8. Agent 界面
@@ -219,9 +229,9 @@ export default definePica({
 ```text
 pica query --sql -      只读 SQL：找模型、字段、示例提示词、任务、历史、文件、花费
 pica peek <provider:model>  原生参数和返回值的 TypeScript
-pica plan --code -      试运行：复用哪些、新建哪些、大约多少钱
-pica repl --code -      执行
-pica job.wait <job>…    不靠脚本，把已提交的任务等完并存好
+pica plan <file.js>     试运行：复用哪些、新建哪些、大约多少钱
+pica repl <file.js>     执行；短片段可用 --code -
+pica job.wait [job]…    等完并存好；不写 job 则收尾本机全部在途任务
 pica job.pull <job>…    等完，再把整个任务的文件导出到项目
 pica job.retry <attempt>  作废这次尝试，允许再付一次
 pica config.{init,check}
@@ -257,13 +267,20 @@ type Response = {
 }
 ```
 
-- **必填在前**，其余按厂商给的顺序；说明、默认值、取值范围写在行尾；头部带单价。
+- **头部是可以照抄的调用**：`generate('fal:…', params: Params, { take? }): Promise<Job<Response>>`，加上单价。只看 `Response` 会让人漏写 `.result`。
+- **必填在前**，其余按厂商给的顺序；说明、默认值、取值范围写在行尾。
 - **整份输出，不做 tap 那种按深度展开。** 用现有渲染器跑 360 个模型全部成功，中位数 1.6 KB，九成在 3.4 KB 内，只有 8 个超过 8 KB。
 - **返回值里可空的字段保留 `| null`。** 现有渲染器会丢掉它，参数里无妨，返回值里会让脚本漏判，第 1 步修正。
 - **提交前按同一份 schema 在本地校验参数**：字段写错报 `INVALID_PARAMS`，指出位置、最接近的正确名字和对应的 `peek` 命令，不花钱。
 - **`sync_mode: true` 会让 fal 直接返回 data URI**，同样收成 `File`。
 
 ### 任务
+
+```ts
+generate(model, params, options?: { take?: number }): Promise<Job<Response>>
+```
+
+`params` 只放厂商的参数；`take` 是我们的，放第三个参数，不会和厂商同名字段冲突。
 
 **`generate` 返回 job**，不直接返回结果。取回、花费、追溯都以任务为单位，原生返回值里也没有地方放它们：
 
@@ -281,6 +298,7 @@ type Job<Response> = {
 - **只要一个文件，或要指定文件名**：`clip.result.video.pull('./out/hero.mp4')`。
 - **取以前的任务**：命令行用 `pica job.pull job_…`；脚本里用 `job('job_…')`，得到同样的 job，可以接着当输入。没做完就接着等，但绝不触发新的生成。
 - 重复 pull 无害：内容相同就跳过。
+- **两处容易写错，当场提示**：把整个 job 当文件传，报错并指出该用 `job.result.<字段>`；同一轮用完全相同的参数调两次，提醒想要另一张要写 `{ take: 1 }`。
 
 ### 文件
 
@@ -302,7 +320,7 @@ type Job<Response> = {
 
 依据：360 个 fal 模型的公开 schema（取自列表前 600 个，2026-12-29），按名称、说明和标记筛出约 510 个文件参数，3 个不合命名规律；346 个的返回值里有文件，其余几乎都只返回文字或数据。
 
-没有公布返回结构的模型，`peek` 写明未知，`plan` 走到用它结果的地方就停。
+没有公布返回结构的模型，`peek` 写明未知，`plan` 同样停在用到它结果的地方。
 
 ### 执行规则
 
@@ -312,15 +330,18 @@ type Job<Response> = {
 - **脚本只能捕获已经定案的失败**（`rejected`、`failed`），因为重跑时它们不变，换备用模型的分支也就稳定。`PENDING`、`unknown`、账号错误、预算用尽都由宿主直接终止本轮，脚本接不住。否则一个 `try/catch` 就会让备用模型被白付一次。
 - **终止时不丢回执**：先关闭发送资格，还在准备的调用不会再发出；已发出的提交用自己的限时信号，不随本轮取消，宿主等它存好回执再退出。argc 现在的 `stop()` 会取消全部并只等 250 毫秒，不能直接拿来用。
 - **没有时钟和随机数**：它们会让提示词每次不同，配合“超时就重跑”等于反复付费。在运行环境里移除，lint 只负责把报错说清楚。
-- **脚本契约：重跑时输入要相同。** `pull` 不得覆盖本轮读过的文件；要固定素材，用 SQL 查到旧文件的 `path`，写 `file(path)`。
+- **脚本契约：重跑时输入要相同。** `pull` 不得覆盖本轮读过的文件；要固定旧素材，写 `file('sha256:…')`，不写本机绝对路径。
+- **重跑的是同一个文件，不是重新写一遍。** agent 重新输出脚本时多一个空格，提示词就变了，会再付一次。所以 `repl` 直接收脚本文件；从 stdin 传入的，本轮未完成时先存成文件，提示里给出可以原样执行的 `Next: pica repl <文件>`。
 - **调用次数上限**调高到不妨碍正常批量。真超限时提示拆分脚本，不提示重跑，因为重跑同样会超限。
 
-**`plan` 是第二个 REPL 挂载点**，换一个宿主：命中账本的返回真结果，未命中的按输出 schema 返回占位结果，让脚本走完。它可以下载素材、查实时价格，不提交、不上传、不写文件。每一项标明：
+**`plan` 是第二个 REPL 挂载点**，换一个宿主。它可以下载素材、查实时价格，不提交、不上传、不写文件。规则只有两条：
 
-- `known`：输入已确定，报价即提交时的报价。
-- `estimated`：依赖占位结果，写出假设（例如“按 1 个图层计”）。
+1. **遇到第一个没做过的任务之前**，每一步标 `hit`（复用）或 `known`（报价即提交时的报价）；**它的结果一旦交还给脚本，之后的都标 `estimated`**。不追踪哪个值来自哪里，JS 里也追踪不了。
+2. **没做过的任务，结果里只有文件给占位**：可以传给下一步，个数取自参数或默认值。下游计价要用到它的时长、尺寸时，标为“取决于上游”。脚本去读其他还不存在的值（文字、坐标）时，`plan` 就停在那里，报出已经算清的步骤和停下的字段。
 
-**`plan` 不承诺总价上限。** 图层数量、按结果分支、失败后换模型都要跑了才知道。预算按报价累计来拦，报价为 `estimate` 的模型仍可能超出（§6）。
+不编造假的文字和数字：假值会让循环次数算错、让 `JSON.parse` 报假错误。最常见的“图生视频”只传文件，能一路报到底。
+
+**`plan` 不承诺总价上限**：按结果分支、失败后换模型都要跑了才知道。预算按报价累计来拦，报价为 `estimate` 的模型仍可能超出（§6）。
 
 单个请求的报价也分三档：`exact`、`upper`（可证明的上限）、`estimate`。来源是 fal 的实时单价；按 token、百万像素等计费、单价本身算不出总价的，由 `packages/fal` 的计价补充按 endpoint 给公式，没有公式就是报不出价（§6）。没有写明张数的图片模型属于 `estimate`，现有代码误标为 `exact`，第 1 步修正。
 
@@ -329,10 +350,11 @@ type Job<Response> = {
 - 目录：`models`、`model_fields`（`dir`、`path`、`type`、`required`、`is_file`）、`examples`（厂商自带的示例提示词，抽查中 259 个有提示词的模型里 241 个有）、`rates`。
 - 账本：`jobs`（提示词单独成列）、`attempts`、`files`（含本地 `path`）、`spend`。
 - 模型说明、示例和历史提示词可全文检索。
+- `pica query --help` 直接列出全部视图和列，附检索示例，agent 不必先查表结构。
 
 目录是一份随版本发布的快照，由 CI 定期生成：fal 的列表接口有频率限制，不适合每台机器自己全量拉。`peek` 和 `generate` 始终用实时 schema。
 
-视图是明确挑选的列，不含 `request`、`ticket`、`draft` 和 `source_url`，因为里面可能有仍然有效的签名地址。
+视图是明确挑选的列，不含 `wire`、`ticket`、`draft` 和 `source_url`，因为里面可能有仍然有效的签名地址。
 
 ## 9. 云端叠加与应用
 
@@ -350,9 +372,9 @@ type Job<Response> = {
    - 账本与执行器，配假 provider。
    - `File` 与 `{"$file"}`，SVG 放开；`peek` 渲染原生 schema，本地校验参数；fal 实现 `describe`、`prepare` 和文件标记；修正报价标记；不认识的 fal 状态算读取异常而不是等待。
    - 移出精选目录和映射（`catalog.ts` 的模型表、`routes.ts`），Delta 自带的那份继续用；其中的计价公式改写成按 endpoint 的计价补充。`pica peek` 改为 `fal:…`。
-   - argc-repl 补两个通用能力：宿主终止本轮、移除时钟与随机数。引擎内部已有不可捕获的 `stop()`（`CALL_LIMIT` 在用），要开放给宿主，并把“停收新调用”与“取消在途调用”分开。
+   - argc-repl 补一个通用能力：宿主终止本轮。引擎内部已有不可捕获的 `stop()`（`CALL_LIMIT` 在用），要开放给宿主，并把“停收新调用”与“取消在途调用”分开。时钟和随机数由 Pica 自己的 prelude 移除，不用改 argc。
    - 验收：oracle 测试在任意交错的崩溃、丢应答、并发、作废和重跑下，下面的不变量全部成立。
-2. **一次真实生成**：`fal:` 模型、fs 存储、`repl`、`pull`、`job.*`、预算、只含账本的 `query`。
+2. **一次真实生成**：`fal:` 模型、`repl`、`pull`、`job.*`、顺带收尾、预算、只含账本的 `query`。
    - 先花几分钱实测 §11 的待验证项。
    - 验收：图生视频两步脚本，中途杀掉进程再跑，fal 侧只有两个请求；两个进程同时跑同一脚本，同样只有两个请求。
 3. **找得到，换得了**：目录快照与完整 `query`、`plan`、`config.*`、R2。
@@ -373,7 +395,7 @@ type Job<Response> = {
 - 一个外部请求最多被一次尝试认领。
 - 迟到、重复或作废后的回执，不改变任务当前结果，也不减少已记的花费。
 - 每个未完成的状态，都有自动推进或明确的命令出口。
-- 宿主终止本轮后，没有新的提交开始；作废的尝试也不会再发出。
+- 没过发送闸门的请求不会发出；宿主终止本轮后、尝试作废后，闸门都不放行。
 
 ## 11. 已验证与待验证
 
@@ -387,7 +409,7 @@ type Job<Response> = {
 只读过 fal 文档，第 2 步开头实测：
 
 - 列表多久能看到新请求，排队中的是否可见，账号关闭请求存储时是否还有请求体。
-- 结果地址和 `stage` 上传地址的有效期，是否撑得过长队列。
+- 结果地址和素材上传地址的有效期，是否撑得过长队列。
 - 失败的请求再读结果时返回什么，5xx 是否确实不收费。
 - 常用模型里有多少报不出价；fal 账单接口能否用普通 key 查到单次实际花费，能的话用它结算。
 
