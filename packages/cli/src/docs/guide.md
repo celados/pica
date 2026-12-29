@@ -6,6 +6,29 @@ description: Generate with a script that can be run again, find past work with S
 
 # guide.md
 
+## Find a model
+
+A catalog snapshot ships with the CLI (`models`, `model_fields`, `examples`,
+`models_fts`). Query it offline with `pica query`, then inspect the live
+parameters with `pica peek <id>` before running a script.
+
+```sh
+# Popular image-to-video models pica can quote before sending
+pica query "SELECT id, name, unit_price, unit FROM models WHERE task = 'image-to-video' AND quotable = 1 ORDER BY popularity_rank LIMIT 10"
+
+# Full-text search over names, descriptions, tags and vendor examples
+pica query "SELECT m.id, m.name, m.task, m.unit_price, m.unit FROM models_fts f JOIN models m ON m.id = f.id WHERE models_fts MATCH 'upscale' ORDER BY f.rank LIMIT 10"
+
+# Check which fields a model accepts (e.g. a mask)
+pica query "SELECT m.id, f.path, f.type FROM models m JOIN model_fields f ON f.model = m.id WHERE m.makes LIKE '%image%' AND f.dir = 'params' AND f.path LIKE '%mask%' ORDER BY m.popularity_rank LIMIT 10"
+```
+
+- Every catalog result reports `snapshot_at`. `pica peek` and `generate` always
+  use live schemas and prices.
+- `takes` / `makes` list media in and out for finding only; vendor parameters
+  are never renamed.
+- Full schema and copyable examples: `pica query --help`.
+
 ## A script
 
 ```js
@@ -25,6 +48,19 @@ await clip.result.video.pull('./public/boat.mp4')
 - A file goes in as `job.result.<field>`, `file('./photo.png')`,
   `file('https://…')` or `file('sha256:…')`.
 - Independent generations: `await Promise.all([...])`.
+
+## Plan before paying
+
+Run `pica plan clip.js` (or `pica plan --code -`) before running a new, edited or
+multi-step script—especially with video models or batches. It checks parameters,
+shows every `generate()` in order (`hit`, `running`, `known` or `estimated`) with
+its quote and bound, and checks the total against `perRunUsd` and what is left of
+`perDayUsd`. It never submits, uploads, writes to the ledger or writes `pull` files.
+
+- After the first job that is not done yet, later steps are `estimated` and receive
+  file placeholders only (counts from params or defaults).
+- If the script reads text, numbers or an unknown array length that does not exist
+  yet, `plan` exits 0 with what it planned so far and names the field that stopped it.
 
 ## Running it again
 

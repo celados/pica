@@ -65,19 +65,50 @@ function combineSignal(
 async function readPatiently(
 	url: string,
 	headers: Record<string, string>,
-	options: RequestOptions,
+	options: RequestOptions & {
+		timeoutMs?: number
+		maxWaitMs?: number
+		retryTransient?: boolean
+	} = {},
 ): Promise<Response> {
 	const fetchImpl = options.fetch ?? fetch
+	const timeoutMs = options.timeoutMs ?? CATALOG_TIMEOUT_MS
+	const maxWaitMs = options.maxWaitMs ?? 4_000
+	const retryTransient = options.retryTransient === true
 	for (let wait = 500; ; wait *= 2) {
-		const response = await fetchImpl(url, {
-			headers,
-			signal: combineSignal(options.signal, CATALOG_TIMEOUT_MS),
-			redirect: 'error',
-		})
-		if (response.status !== 429 || wait > 4_000) return response
+		let response: Response
+		try {
+			response = await fetchImpl(url, {
+				headers,
+				signal: combineSignal(options.signal, timeoutMs),
+				redirect: 'error',
+			})
+		} catch (error) {
+			if (!retryTransient || wait > maxWaitMs || options.signal?.aborted) {
+				throw error
+			}
+			await new Promise((done) =>
+				setTimeout(done, wait * (0.5 + Math.random())),
+			)
+			options.signal?.throwIfAborted()
+			continue
+		}
+		const retryable =
+			response.status === 429 ||
+			(retryTransient &&
+				(response.status === 502 ||
+					response.status === 503 ||
+					response.status === 504))
+		if (!retryable || wait > maxWaitMs) return response
+		const retryAfterHeader = response.headers.get('retry-after')
+		const retryAfterSec = retryAfterHeader ? Number(retryAfterHeader) : NaN
 		await response.text().catch(() => '')
+		const delayMs =
+			Number.isFinite(retryAfterSec) && retryAfterSec > 0
+				? Math.min(30_000, retryAfterSec * 1000)
+				: wait * (0.5 + Math.random())
 		// Runs that were turned away together must not come back together.
-		await new Promise((done) => setTimeout(done, wait * (0.5 + Math.random())))
+		await new Promise((done) => setTimeout(done, delayMs))
 		options.signal?.throwIfAborted()
 	}
 }
@@ -140,17 +171,22 @@ function authHeaders(key: string | undefined): Record<string, string> {
 }
 
 /**
- * Fetches a fal endpoint's OpenAPI document and extracts its native schemas
- * with `format: file` marks. Returns `null` when fal reports no such endpoint.
+ * Fetches a fal endpoint's raw OpenAPI document. Returns `null` when fal
+ * reports no such endpoint.
  */
-export async function fetchSpec(
+export async function fetchOpenApiDoc(
 	endpoint: string,
 	key?: string,
 	options: RequestOptions = {},
-): Promise<Model | null> {
+): Promise<Record<string, unknown> | null> {
 	if (!isValidEndpoint(endpoint)) return null
 	const url = `${OPENAPI_BASE}?endpoint_id=${encodeURIComponent(endpoint)}`
-	const response = await readPatiently(url, authHeaders(key), options)
+	const response = await readPatiently(url, authHeaders(key), {
+		...options,
+		timeoutMs: 15_000,
+		maxWaitMs: 8_000,
+		retryTransient: true,
+	})
 	if (
 		response.status === 400 ||
 		response.status === 404 ||
@@ -164,7 +200,20 @@ export async function fetchSpec(
 		throw new Error(`fal openapi HTTP ${response.status}`)
 	}
 	const doc = (await response.json()) as unknown
-	return isRecord(doc) ? parseOpenApiSpec(endpoint, doc) : null
+	return isRecord(doc) ? doc : null
+}
+
+/**
+ * Fetches a fal endpoint's OpenAPI document and extracts its native schemas
+ * with `format: file` marks. Returns `null` when fal reports no such endpoint.
+ */
+export async function fetchSpec(
+	endpoint: string,
+	key?: string,
+	options: RequestOptions = {},
+): Promise<Model | null> {
+	const doc = await fetchOpenApiDoc(endpoint, key, options)
+	return doc ? parseOpenApiSpec(endpoint, doc) : null
 }
 
 // ---- Catalog search & live pricing -----------------------------------------
@@ -283,6 +332,223 @@ export async function fetchPricing(
 		unit: typeof match.unit === 'string' ? match.unit : 'job',
 		currency: typeof match.currency === 'string' ? match.currency : 'USD',
 	}
+}
+
+export type FalCatalogEntry = {
+	endpointId: string
+	displayName: string
+	category: string | null
+	description: string
+	tags: readonly string[]
+	releasedAt: string | null
+	updatedAt: string | null
+	family: string | null
+	kind: string | null
+	license: string | null
+	popularityRank: number
+}
+
+const CATALOG_LIST_PAGE_SIZE = 100
+const CATALOG_LIST_MAX_PAGES = 200
+const OPENAPI_BATCH_MAX = 10
+const PRICING_BATCH_MAX = 50
+
+function trimOrNull(value: unknown): string | null {
+	return typeof value === 'string' && value.trim().length > 0
+		? value.trim()
+		: null
+}
+
+/**
+ * Lists every active fal model across all pages (`GET /v1/models?status=active`),
+ * preserving fal's default popularity rank (1-based). Free read.
+ */
+export async function listActiveModels(
+	key: string | undefined,
+	options: RequestOptions & {
+		paceMs?: number
+		onPage?: (info: { page: number; count: number }) => void
+	} = {},
+): Promise<FalCatalogEntry[]> {
+	const entries: FalCatalogEntry[] = []
+	const seenIds = new Set<string>()
+	const seenCursors = new Set<string>()
+	let cursor: string | null = null
+	const paceMs = options.paceMs ?? 150
+
+	for (let page = 1; page <= CATALOG_LIST_MAX_PAGES; page += 1) {
+		const url = new URL(`${API_BASE}/models`)
+		url.searchParams.set('status', 'active')
+		url.searchParams.set('limit', String(CATALOG_LIST_PAGE_SIZE))
+		if (cursor !== null) url.searchParams.set('cursor', cursor)
+
+		const response = await readPatiently(url.toString(), authHeaders(key), {
+			...options,
+			timeoutMs: 20_000,
+			maxWaitMs: 16_000,
+			retryTransient: true,
+		})
+		if (!response.ok) {
+			const text = await response.text().catch(() => '')
+			throw new Error(
+				sanitizeError(
+					`fal catalog list HTTP ${response.status}: ${detailOf(text)}`,
+					key,
+				),
+			)
+		}
+		const body = (await response.json()) as {
+			models?: unknown
+			has_more?: unknown
+			next_cursor?: unknown
+		}
+		const rawModels = Array.isArray(body.models) ? body.models : []
+		for (const raw of rawModels) {
+			if (!isRecord(raw) || typeof raw.endpoint_id !== 'string') continue
+			const endpointId = raw.endpoint_id
+			if (!isValidEndpoint(endpointId) || seenIds.has(endpointId)) continue
+			seenIds.add(endpointId)
+
+			const meta = isRecord(raw.metadata) ? raw.metadata : {}
+			if (meta.status === 'deprecated') continue
+			const group = isRecord(meta.group) ? meta.group : null
+			const tags = Array.isArray(meta.tags)
+				? meta.tags
+						.filter((t): t is string => typeof t === 'string')
+						.map((t) => t.trim())
+						.filter(Boolean)
+				: []
+			const displayName = trimOrNull(meta.display_name) ?? endpointId
+			const description = trimOrNull(meta.description) ?? displayName
+
+			entries.push({
+				endpointId,
+				displayName,
+				category: trimOrNull(meta.category),
+				description,
+				tags,
+				releasedAt: trimOrNull(meta.date),
+				updatedAt: trimOrNull(meta.updated_at),
+				family: trimOrNull(group?.key),
+				kind: trimOrNull(meta.kind),
+				license: trimOrNull(meta.license_type),
+				popularityRank: entries.length + 1,
+			})
+		}
+
+		options.onPage?.({ page, count: entries.length })
+
+		if (
+			body.has_more !== true ||
+			typeof body.next_cursor !== 'string' ||
+			body.next_cursor.length === 0 ||
+			seenCursors.has(body.next_cursor)
+		) {
+			break
+		}
+		seenCursors.add(body.next_cursor)
+		cursor = body.next_cursor
+		if (paceMs > 0) {
+			await new Promise((done) => setTimeout(done, paceMs))
+			options.signal?.throwIfAborted()
+		}
+	}
+
+	return entries
+}
+
+/**
+ * Fetches OpenAPI documents for up to 10 endpoints in one request via
+ * `GET /v1/models?endpoint_id=...&expand=openapi-3.0`. Free read.
+ */
+export async function fetchOpenApiBatch(
+	endpoints: readonly string[],
+	key: string | undefined,
+	options: RequestOptions = {},
+): Promise<Map<string, Record<string, unknown>>> {
+	const batch = endpoints.slice(0, OPENAPI_BATCH_MAX)
+	const out = new Map<string, Record<string, unknown>>()
+	if (batch.length === 0) return out
+
+	const url = new URL(`${API_BASE}/models`)
+	for (const endpoint of batch) url.searchParams.append('endpoint_id', endpoint)
+	url.searchParams.set('expand', 'openapi-3.0')
+
+	const response = await readPatiently(url.toString(), authHeaders(key), {
+		...options,
+		timeoutMs: 25_000,
+		maxWaitMs: 16_000,
+		retryTransient: true,
+	})
+	if (!response.ok) {
+		const text = await response.text().catch(() => '')
+		throw new Error(
+			sanitizeError(
+				`fal openapi batch HTTP ${response.status}: ${detailOf(text)}`,
+				key,
+			),
+		)
+	}
+	const body = (await response.json()) as { models?: unknown }
+	const rawModels = Array.isArray(body.models) ? body.models : []
+	for (const raw of rawModels) {
+		if (!isRecord(raw) || typeof raw.endpoint_id !== 'string') continue
+		if (isRecord(raw.openapi)) {
+			out.set(raw.endpoint_id, raw.openapi)
+		}
+	}
+	return out
+}
+
+/**
+ * Fetches live unit prices for up to 50 endpoints in one request via
+ * `GET /v1/models/pricing?endpoint_id=...`. Free read (requires API key).
+ */
+export async function fetchPricingBatch(
+	endpoints: readonly string[],
+	key: string,
+	options: RequestOptions = {},
+): Promise<Map<string, ExternalPrice>> {
+	const batch = endpoints.slice(0, PRICING_BATCH_MAX)
+	const out = new Map<string, ExternalPrice>()
+	if (batch.length === 0) return out
+
+	const url = new URL(`${API_BASE}/models/pricing`)
+	for (const endpoint of batch) url.searchParams.append('endpoint_id', endpoint)
+
+	const response = await readPatiently(url.toString(), authHeaders(key), {
+		...options,
+		timeoutMs: 20_000,
+		maxWaitMs: 16_000,
+		retryTransient: true,
+	})
+	if (!response.ok) {
+		const text = await response.text().catch(() => '')
+		throw new Error(
+			sanitizeError(
+				`fal pricing batch HTTP ${response.status}: ${detailOf(text)}`,
+				key,
+			),
+		)
+	}
+	const body = (await response.json()) as { prices?: unknown }
+	const prices = Array.isArray(body.prices) ? body.prices : []
+	for (const raw of prices) {
+		if (!isRecord(raw) || typeof raw.endpoint_id !== 'string') continue
+		if (
+			typeof raw.unit_price !== 'number' ||
+			!Number.isFinite(raw.unit_price) ||
+			raw.unit_price < 0
+		) {
+			continue
+		}
+		out.set(raw.endpoint_id, {
+			unitPrice: raw.unit_price,
+			unit: typeof raw.unit === 'string' ? raw.unit : 'job',
+			currency: typeof raw.currency === 'string' ? raw.currency : 'USD',
+		})
+	}
+	return out
 }
 
 // ---- Temporary storage upload ----------------------------------------------

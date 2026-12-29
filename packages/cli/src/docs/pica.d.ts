@@ -1,5 +1,5 @@
 /**
- * @file The whole API of a `pica repl` script: `generate`, `file` and `job`.
+ * @file The whole API of a `pica repl` and `pica plan` script: `generate`, `file` and `job`.
  * There are no imports, no network, no clock and no random numbers: a script
  * is run again until its jobs are done, and must ask for the same ones.
  */
