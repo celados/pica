@@ -1,210 +1,125 @@
-import type { CatalogSnapshot } from '@celados/pica-core/catalog'
+import type { Model } from '@celados/pica-core/types'
 
 import { domainError } from '@celados/argc'
+import { isRecord } from '@celados/pica-core/pointer'
+import { renderSpecs } from '@celados/pica-core/spec'
+import { normalizeTask } from '@celados/pica-core/types'
+import { formatExternalPrice } from '@celados/pica-fal/pricing'
 import { Database } from 'bun:sqlite'
-import {
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	renameSync,
-	writeFileSync,
-} from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { pathToFileURL } from 'node:url'
 
 import type { LocalFiles } from '../files/local.ts'
 import type { Ledger } from '../ledger/ledger.ts'
 
-import { openViews, populateViews } from '../ledger/views.ts'
+import { openViews } from '../ledger/views.ts'
 import {
-	CATALOG_DDL,
-	CATALOG_INDEXES,
+	checkCatalogForMissing,
+	ensureCatalogDb,
+	maybeSpawnBackgroundRefresh,
+	type EnsureCatalogOptions,
+} from './cache.ts'
+import {
 	inspectSqlTables,
 	isReadOnlyStatement,
 	queryErrorHint,
 } from './schema.ts'
 
-/**
- * Deterministic gzip: clears header mtime (bytes 4..7) and OS byte (byte 9)
- * so identical payload bytes always produce identical `.gz` files across runs
- * and platforms.
- */
-export function deterministicGzip(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
-	const copy = new Uint8Array(bytes)
-	const out = new Uint8Array(Bun.gzipSync(copy, { level: 9 }))
-	if (out.byteLength >= 10 && out[0] === 0x1f && out[1] === 0x8b) {
-		out[4] = 0
-		out[5] = 0
-		out[6] = 0
-		out[7] = 0
-		out[8] = 0
-		out[9] = 0xff
-	}
-	return out
+/** Maximum number of distinct `spec(id)` declarations rendered in one query output. */
+export const MAX_SPEC_DECLARATIONS = 10
+
+export type CatalogModelRecord = {
+	model: Model
+	category: string | null
+	unitPrice: number | null
+	unit: string | null
+	defaultCredits: number | null
+	generatedAt: string | null
 }
 
-/** Reads a gzipped JSON `CatalogSnapshot` from disk. */
-export function readSnapshotFile(path: string): CatalogSnapshot {
-	const compressed = readFileSync(path)
-	const json = new TextDecoder().decode(Bun.gunzipSync(compressed))
-	const parsed = JSON.parse(json) as CatalogSnapshot
-	if (
-		!parsed ||
-		parsed.version !== 1 ||
-		typeof parsed.generatedAt !== 'string' ||
-		!Array.isArray(parsed.models)
-	) {
-		throw new Error(`Invalid catalog snapshot format at ${path}`)
+type SpecRow = {
+	id: string
+	description: string
+	task: string
+	category: string | null
+	unit_price: number | null
+	unit: string | null
+	default_credits: number | null
+	input_schema: string | null
+	output_schema: string | null
+}
+
+function parseJsonSchema(text: string | null): Record<string, unknown> | null {
+	if (!text) return null
+	try {
+		const parsed: unknown = JSON.parse(text)
+		return isRecord(parsed) ? parsed : null
+	} catch {
+		return null
+	}
+}
+
+function priceLabelOf(args: {
+	unitPrice: number | null
+	unit: string | null
+	defaultCredits: number | null
+}): string | null {
+	if (args.unitPrice !== null && args.unit !== null) {
+		return formatExternalPrice({
+			unitPrice: args.unitPrice,
+			unit: args.unit,
+			currency: 'USD',
+		})
+	}
+	if (args.defaultCredits !== null) {
+		return `${args.defaultCredits} credits`
+	}
+	return null
+}
+
+/**
+ * Renders one catalog model to its TypeScript declaration using `renderSpecs`
+ * and the catalog's price. Shared by `spec(id)` in SQL and `pica peek`.
+ */
+export function renderCatalogSpec(entry: CatalogModelRecord): string {
+	const price = priceLabelOf(entry)
+	const prices = new Map<string, string | null>([[entry.model.id, price]])
+	return renderSpecs([entry.model], { prices })
+}
+
+function rowToCatalogRecord(
+	row: SpecRow,
+	generatedAt: string | null,
+): CatalogModelRecord | null {
+	const inputSchema = parseJsonSchema(row.input_schema)
+	if (!inputSchema) return null
+	const outputSchema = parseJsonSchema(row.output_schema)
+	const model: Model = {
+		id: row.id,
+		description: row.description,
+		task: normalizeTask(row.task),
+		status: 'active',
+		inputSchema,
+		...(outputSchema ? { outputSchema } : {}),
 	}
 	return {
-		...parsed,
-		models: parsed.models.map((model) => ({
-			...model,
-			defaultCredits: model.defaultCredits ?? null,
-		})),
+		model,
+		category: row.category,
+		unitPrice: row.unit_price,
+		unit: row.unit,
+		defaultCredits: row.default_credits,
+		generatedAt,
 	}
 }
 
-/** Atomically writes a gzipped JSON `CatalogSnapshot` to disk. */
-export function writeSnapshotFile(
-	path: string,
-	snapshot: CatalogSnapshot,
-): number {
-	mkdirSync(dirname(path), { recursive: true })
-	const json = JSON.stringify(snapshot)
-	const gz = deterministicGzip(new TextEncoder().encode(json))
-	const tmp = `${path}.tmp-${process.pid}`
-	writeFileSync(tmp, gz)
-	renameSync(tmp, path)
-	return gz.byteLength
-}
+const SPEC_LOOKUP_SQL = `
+SELECT m.id, m.description, m.task, m.category,
+       m.unit_price, m.unit, m.default_credits,
+       s.input_schema, s.output_schema
+FROM models m
+LEFT JOIN model_schemas s ON s.model = m.id
+WHERE m.id = ?
+`
 
-/**
- * Compiles a provider-neutral `CatalogSnapshot` into a compact serialized
- * SQLite database buffer with indexes and pre-built FTS5 (`models_fts`).
- */
-export function serializeCatalogDb(snapshot: CatalogSnapshot): Uint8Array {
-	const db = new Database(':memory:', { strict: true })
-	try {
-		db.run('PRAGMA page_size = 4096;')
-		db.run(CATALOG_DDL)
-
-		const insertMeta = db.query(
-			'INSERT INTO catalog_meta (key, value) VALUES (?, ?)',
-		)
-		const insertModel = db.query(
-			`INSERT INTO models (
-				id, provider, name, description, task, category,
-				takes, makes, unit_price, unit, default_credits, quotable, popularity_rank,
-				released_at, updated_at, tags, family, kind, license
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		)
-		const insertField = db.query(
-			`INSERT INTO model_fields (
-				model, dir, path, type, required, is_file,
-				default_value, enum_values, description
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		)
-		const insertExample = db.query(
-			`INSERT INTO examples (model, field, prompt, value) VALUES (?, ?, ?, ?)`,
-		)
-		const insertFts = db.query(
-			`INSERT INTO models_fts (id, name, description, tags, examples) VALUES (?, ?, ?, ?, ?)`,
-		)
-
-		db.transaction(() => {
-			insertMeta.run('format_version', String(snapshot.version))
-			insertMeta.run('generated_at', snapshot.generatedAt)
-			insertMeta.run('model_count', String(snapshot.models.length))
-
-			for (const model of snapshot.models) {
-				const tagsText = model.tags.length > 0 ? model.tags.join(',') : null
-				insertModel.run(
-					model.id,
-					model.provider,
-					model.name,
-					model.description,
-					model.task,
-					model.category,
-					model.takes.join(','),
-					model.makes.join(','),
-					model.unitPrice,
-					model.unit,
-					model.defaultCredits ?? null,
-					model.quotable ? 1 : 0,
-					model.popularityRank,
-					model.releasedAt,
-					model.updatedAt,
-					tagsText,
-					model.family,
-					model.kind,
-					model.license,
-				)
-
-				for (const field of model.fields) {
-					insertField.run(
-						model.id,
-						field.dir,
-						field.path,
-						field.type,
-						field.required ? 1 : 0,
-						field.isFile ? 1 : 0,
-						field.defaultValue,
-						field.enumValues,
-						field.description,
-					)
-				}
-
-				const exampleTexts: string[] = []
-				for (const ex of model.examples) {
-					insertExample.run(model.id, ex.field, ex.prompt, ex.value)
-					if (ex.prompt) exampleTexts.push(ex.prompt)
-				}
-
-				insertFts.run(
-					model.id,
-					model.name,
-					model.description,
-					model.tags.join(' '),
-					exampleTexts.join('\n'),
-				)
-			}
-		})()
-
-		db.run(CATALOG_INDEXES)
-		db.run("INSERT INTO models_fts(models_fts) VALUES ('optimize');")
-		db.run('VACUUM;')
-		return db.serialize()
-	} finally {
-		db.close()
-	}
-}
-
-/**
- * Resolves the shipped `catalog.db.gz` asset beside `dist/pica` (or falls back
- * to compiling `packages/cli/catalog/snapshot.json.gz` when running from source
- * in tests).
- */
-function loadShippedCatalogDbBytes(): Uint8Array {
-	const here = dirname(fileURLToPath(import.meta.url))
-	const sidecar = join(here, 'catalog.db.gz')
-	if (existsSync(sidecar)) {
-		return Bun.gunzipSync(readFileSync(sidecar))
-	}
-	const distAsset = join(here, '..', '..', 'dist', 'catalog.db.gz')
-	if (existsSync(distAsset)) {
-		return Bun.gunzipSync(readFileSync(distAsset))
-	}
-	const sourceSnapshot = join(here, '..', '..', 'catalog', 'snapshot.json.gz')
-	if (existsSync(sourceSnapshot)) {
-		return serializeCatalogDb(readSnapshotFile(sourceSnapshot))
-	}
-	throw new Error(
-		'Catalog snapshot not found beside pica (expected catalog.db.gz). Rebuild with `bun run build`.',
-	)
-}
-
-/** Reads `generated_at` from an open catalog SQLite database. */
 function readSnapshotAt(db: Database): string | null {
 	try {
 		const row = db
@@ -216,30 +131,181 @@ function readSnapshotAt(db: Database): string | null {
 	}
 }
 
+/** Looks up one model (with its schemas and catalog price) from a local catalog SQLite file. */
+export function lookupCatalogModel(
+	dbPath: string,
+	id: string,
+): CatalogModelRecord | null {
+	const db = new Database(dbPath, { readonly: true, strict: true })
+	try {
+		const row = db.query(SPEC_LOOKUP_SQL).get(id) as SpecRow | null
+		if (!row) return null
+		return rowToCatalogRecord(row, readSnapshotAt(db))
+	} finally {
+		db.close()
+	}
+}
+
+/** Checks whether any of `ids` are absent from the local catalog DB. */
+function findMissingModelIds(dbPath: string, ids: readonly string[]): string[] {
+	if (ids.length === 0) return []
+	const db = new Database(dbPath, { readonly: true, strict: true })
+	try {
+		const stmt = db.query('SELECT 1 FROM models WHERE id = ?')
+		return ids.filter((id) => stmt.get(id) === null)
+	} finally {
+		db.close()
+	}
+}
+
+type SpecFunctionHandle = {
+	renderedToId: Map<string, string>
+	close: () => void
+}
+
+/**
+ * Registers synchronous `spec(id)` on `db`, backed by a separate read-only
+ * SQLite connection so SQLite never rejects re-entrant calls inside `WHERE`,
+ * `ORDER BY`, joins, or full-table scans. Caches rendered specs per id for the
+ * lifetime of the query.
+ */
+function attachSpecFunction(db: Database, dbPath: string): SpecFunctionHandle {
+	const specDb = new Database(dbPath, { readonly: true, strict: true })
+	const stmt = specDb.query(SPEC_LOOKUP_SQL)
+	const cache = new Map<string, string | null>()
+	const renderedToId = new Map<string, string>()
+
+	db.function('spec', (id: unknown) => {
+		if (typeof id !== 'string' || id.length === 0) return null
+		const cached = cache.get(id)
+		if (cached !== undefined) return cached
+
+		const row = stmt.get(id) as SpecRow | null
+		if (!row) {
+			cache.set(id, null)
+			return null
+		}
+		const record = rowToCatalogRecord(row, null)
+		if (!record) {
+			cache.set(id, null)
+			return null
+		}
+		const rendered = renderCatalogSpec(record)
+		cache.set(id, rendered)
+		renderedToId.set(rendered, id)
+		return rendered
+	})
+
+	return {
+		renderedToId,
+		close: () => {
+			try {
+				specDb.close()
+			} catch {
+				// ignore
+			}
+		},
+	}
+}
+
+/**
+ * Caps output declarations at `MAX_SPEC_DECLARATIONS` distinct models without
+ * limiting SQL evaluation and without failing the query.
+ */
+function capSpecOutput(
+	rows: unknown[],
+	renderedToId: ReadonlyMap<string, string>,
+): {
+	rows: unknown[]
+	omittedSpecs: string[]
+	hint?: string
+} {
+	if (renderedToId.size === 0 || rows.length === 0) {
+		return { rows, omittedSpecs: [] }
+	}
+
+	const shownIds = new Set<string>()
+	const omittedIds = new Set<string>()
+	const outRows: unknown[] = []
+
+	for (const row of rows) {
+		if (!isRecord(row)) {
+			outRows.push(row)
+			continue
+		}
+		let modified = false
+		const nextRow: Record<string, unknown> = { ...row }
+		for (const [col, val] of Object.entries(row)) {
+			if (typeof val !== 'string') continue
+			const modelId = renderedToId.get(val)
+			if (!modelId) continue
+			if (shownIds.has(modelId)) continue
+			if (shownIds.size < MAX_SPEC_DECLARATIONS) {
+				shownIds.add(modelId)
+				continue
+			}
+			omittedIds.add(modelId)
+			nextRow[col] = `${modelId} (omitted; run: pica peek ${modelId})`
+			modified = true
+		}
+		outRows.push(modified ? nextRow : row)
+	}
+
+	if (omittedIds.size === 0) return { rows: outRows, omittedSpecs: [] }
+
+	const omittedSpecs = [...omittedIds]
+	const total = shownIds.size + omittedSpecs.length
+	const preview = omittedSpecs.slice(0, 5).join(' ')
+	const ellipsis = omittedSpecs.length > 5 ? ' …' : ''
+	return {
+		rows: outRows,
+		omittedSpecs,
+		hint: `Showing ${shownIds.size} of ${total} distinct declarations. Inspect the rest with: pica peek ${preview}${ellipsis}`,
+	}
+}
+
 type QueryResult = {
 	snapshot_at?: string
+	notice?: string
+	omitted_specs?: string[]
+	hint?: string
 	rows: unknown[]
 }
 
 type ExecuteQueryOptions = {
 	openLedgerAndFiles: () => { ledger: Ledger; files: LocalFiles }
-	loadCatalog?: () => Uint8Array
+	/** Optional cache overrides (for tests). */
+	catalog?: EnsureCatalogOptions & {
+		checkIntervalMs?: number
+		missingCooldownMs?: number
+		/** Skip spawning detached background refresh in unit tests. */
+		skipBackgroundRefresh?: boolean
+	}
 }
 
 /**
- * Executes a read-only SQL query over the model catalog and/or this machine's
- * ledger. Loads the catalog only when the SQL names a catalog table, and loads
- * the ledger only when the SQL names a ledger table.
+ * Executes a read-only SQL query over the local model catalog cache and/or this
+ * machine's ledger. Loads the catalog only when named (or when `spec(...)` is
+ * called), and loads the ledger only when named.
  */
-export function executeQuery(
+export async function executeQuery(
 	sql: string,
 	options: ExecuteQueryOptions,
-): QueryResult {
+): Promise<QueryResult> {
 	const usage = inspectSqlTables(sql)
 	if (!usage.firstKeyword) {
 		throw domainError('SQL_ERROR', 'SQL query is empty.', {
 			hint: 'Pass a SELECT or WITH query. Tables and examples: pica query --help',
 		})
+	}
+	if (usage.hasMultipleStatements) {
+		throw domainError(
+			'SQL_ERROR',
+			'Multiple SQL statements are not allowed in one query.',
+			{
+				hint: 'Pass a single read-only SELECT or WITH query. Tables and examples: pica query --help',
+			},
+		)
 	}
 	if (!isReadOnlyStatement(usage.firstKeyword)) {
 		throw domainError(
@@ -251,32 +317,85 @@ export function executeQuery(
 		)
 	}
 
-	const loadCatalog = options.loadCatalog ?? loadShippedCatalogDbBytes
 	let db: Database
+	let specHandle: SpecFunctionHandle | null = null
 	let snapshotAt: string | null = null
+	let notice: string | undefined
+	let ensuredCacheDir: string | undefined
 
-	if (usage.usesCatalog && !usage.usesLedger) {
-		db = Database.deserialize(loadCatalog(), { readonly: true })
-		snapshotAt = readSnapshotAt(db)
-	} else if (!usage.usesCatalog && usage.usesLedger) {
+	if (usage.usesCatalog) {
+		const ensured = await ensureCatalogDb(options.catalog)
+		ensuredCacheDir = ensured.cacheDir
+
+		// If the SQL names explicit model IDs not in the local catalog yet, check
+		// `latest.json` now with a short limit (at most once a minute).
+		const missing = findMissingModelIds(ensured.dbPath, usage.namedModelIds)
+		if (missing.length > 0) {
+			const check = await checkCatalogForMissing({
+				cacheDir: ensured.cacheDir,
+				baseUrl: options.catalog?.baseUrl,
+				tableVersion: options.catalog?.tableVersion,
+				fetch: options.catalog?.fetch,
+				now: options.catalog?.now,
+				cooldownMs: options.catalog?.missingCooldownMs,
+			})
+			if (check.error) {
+				notice = `Catalog check for ${missing.join(', ')} failed (${check.error}); queried local catalog instead.`
+			}
+		}
+
+		if (usage.usesLedger) {
+			const { ledger, files } = options.openLedgerAndFiles()
+			db = openViews(ledger, files)
+			db.query('ATTACH DATABASE ? AS cat').run(
+				`${pathToFileURL(ensured.dbPath).href}?mode=ro`,
+			)
+			const metaRow = db
+				.query("SELECT value FROM cat.catalog_meta WHERE key = 'generated_at'")
+				.get() as { value?: unknown } | null
+			snapshotAt = typeof metaRow?.value === 'string' ? metaRow.value : null
+		} else {
+			db = new Database(ensured.dbPath, { readonly: true, strict: true })
+			snapshotAt = readSnapshotAt(db)
+		}
+
+		if (usage.usesSpec) {
+			specHandle = attachSpecFunction(db, ensured.dbPath)
+		}
+	} else if (usage.usesLedger) {
 		const { ledger, files } = options.openLedgerAndFiles()
 		db = openViews(ledger, files)
-	} else if (usage.usesCatalog && usage.usesLedger) {
-		db = Database.deserialize(loadCatalog())
-		snapshotAt = readSnapshotAt(db)
-		const { ledger, files } = options.openLedgerAndFiles()
-		populateViews(db, ledger, files)
 	} else {
 		db = new Database(':memory:', { strict: true })
 	}
 
 	try {
-		const rows = db.query(sql).all()
-		return snapshotAt ? { snapshot_at: snapshotAt, rows } : { rows }
+		const rawRows = db.query(sql).all()
+		const capped = specHandle
+			? capSpecOutput(rawRows, specHandle.renderedToId)
+			: { rows: rawRows, omittedSpecs: [] }
+
+		if (usage.usesCatalog && !options.catalog?.skipBackgroundRefresh) {
+			maybeSpawnBackgroundRefresh({
+				cacheDir: ensuredCacheDir,
+				now: options.catalog?.now,
+				checkIntervalMs: options.catalog?.checkIntervalMs,
+			})
+		}
+
+		return {
+			...(snapshotAt ? { snapshot_at: snapshotAt } : {}),
+			...(notice ? { notice } : {}),
+			...(capped.omittedSpecs.length > 0
+				? { omitted_specs: capped.omittedSpecs, hint: capped.hint }
+				: {}),
+			rows: capped.rows,
+		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error)
 		throw domainError('SQL_ERROR', message, queryErrorHint(sql, message))
 	} finally {
+		specHandle?.close()
 		db.close()
 	}
 }

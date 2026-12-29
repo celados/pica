@@ -1,30 +1,32 @@
-import type { Provider } from '@celados/pica-core/provider'
-
 import { defineBase, domainError } from '@celados/argc'
-import { renderSpecs } from '@celados/pica-core/spec'
-import {
-	fetchPricing,
-	isValidEndpoint,
-	type FetchLike,
-} from '@celados/pica-fal/client'
-import { formatExternalPrice } from '@celados/pica-fal/pricing'
-import { createFalProvider } from '@celados/pica-fal/provider'
+import { isValidEndpoint } from '@celados/pica-fal/client'
+import { isValidHiggsfieldModel } from '@celados/pica-higgsfield/schema'
 import { toStandardJsonSchema } from '@valibot/to-json-schema'
 import * as v from 'valibot'
 
-import { askInOrder, falKeyOf, providersOf } from '../bench.ts'
-import { loadConfig } from '../config/load.ts'
-import { similarModels } from '../similar.ts'
+import {
+	checkCatalogForMissing,
+	ensureCatalogDb,
+	formatCatalogAge,
+	maybeSpawnBackgroundRefresh,
+	type EnsureCatalogOptions,
+} from '../catalog/cache.ts'
+import { lookupCatalogModel, renderCatalogSpec } from '../catalog/db.ts'
+import { similarModelsInCatalog } from '../similar.ts'
 
 const base = defineBase({ jsonSchema: toStandardJsonSchema })
 
-type Target = { prefix: 'fal' | 'hf'; name: string }
-
-function parseModelTarget(raw: string): Target {
-	if (raw.startsWith('hf:')) return { prefix: 'hf', name: raw.slice(3) }
+function validateModelId(raw: string): string {
+	if (raw.startsWith('hf:')) {
+		const name = raw.slice(3)
+		if (isValidHiggsfieldModel(name)) return raw
+		throw domainError('MODEL_NOT_FOUND', `Invalid Higgsfield model: ${raw}`, {
+			hint: 'Expected `hf:<model>` (e.g. `hf:nano_banana_3`), never `hf:auto`.',
+		})
+	}
 	if (raw.startsWith('fal:')) {
 		const endpoint = raw.slice('fal:'.length)
-		if (isValidEndpoint(endpoint)) return { prefix: 'fal', name: endpoint }
+		if (isValidEndpoint(endpoint)) return raw
 		throw domainError('MODEL_NOT_FOUND', `Invalid fal endpoint: ${raw}`, {
 			hint: 'Expected `fal:<owner>/<model>` (e.g. `fal:bytedance/seedream/v5.5/text-to-image`).',
 		})
@@ -49,106 +51,83 @@ function parseModelTarget(raw: string): Target {
 }
 
 type PeekOptions = {
-	apiKey?: string
-	/** The configured Higgsfield accounts. */
-	higgsfield?: Provider[]
-	fetch?: FetchLike
-	signal?: AbortSignal
+	catalog?: EnsureCatalogOptions & {
+		checkIntervalMs?: number
+		missingCooldownMs?: number
+		skipBackgroundRefresh?: boolean
+	}
 }
 
+/**
+ * Renders one or more models' TypeScript signatures strictly from the local
+ * model catalog (no API key, no account, no vendor network calls). If an id is
+ * absent locally, checks `latest.json` once (rate-limited to 1/min) before
+ * reporting `MODEL_NOT_FOUND` with local suggestions and the catalog's age.
+ */
 export async function peekModels(
 	models: readonly string[],
 	options: PeekOptions = {},
 ): Promise<string> {
-	const apiKey = options.apiKey ?? ''
-	const signal = options.signal ?? AbortSignal.timeout(20_000)
-	const fal = createFalProvider({
-		account: 'peek',
-		apiKey,
-		fetch: options.fetch,
-	})
-	const targets = models.map((raw) => {
-		const target = parseModelTarget(raw)
-		const accounts =
-			target.prefix === 'fal' ? [fal] : (options.higgsfield ?? [])
-		if (accounts.length === 0)
-			throw domainError(
-				'PROVIDER_MISSING',
-				`No Higgsfield account is configured for ${raw}.`,
-				{
-					hint: 'Add higgsfield({ account, usdPerCredit }) to pica.config.ts: pica @doc.peek config.d.ts',
-				},
-			)
-		return { raw, ...target, accounts }
-	})
+	const ids = models.map(validateModelId)
+	const ensured = await ensureCatalogDb(options.catalog)
 
-	const results = await Promise.all(
-		targets.map(async (target) => {
-			const [{ described, provider }, livePrice] = await Promise.all([
-				askInOrder(target.accounts, async (provider) => ({
-					provider,
-					described: await provider.describe(target.name, signal),
-				})),
-				apiKey && target.prefix === 'fal'
-					? fetchPricing(target.name, apiKey, {
-							fetch: options.fetch,
-							signal,
-						}).catch(() => null)
-					: Promise.resolve(null),
-			])
-			return { ...target, provider, described, livePrice }
-		}),
-	)
+	let records = ids.map((id) => ({
+		id,
+		record: lookupCatalogModel(ensured.dbPath, id),
+	}))
 
-	const missing = results.find((entry) => entry.described === null)
-	if (missing) {
-		const suggestions = await similarModels(missing.raw, missing.provider, {
-			apiKey,
-			fetch: options.fetch,
-			signal,
+	if (records.some((entry) => entry.record === null)) {
+		const refreshed = await checkCatalogForMissing({
+			cacheDir: ensured.cacheDir,
+			baseUrl: options.catalog?.baseUrl,
+			tableVersion: options.catalog?.tableVersion,
+			fetch: options.catalog?.fetch,
+			now: options.catalog?.now,
+			cooldownMs: options.catalog?.missingCooldownMs,
 		})
-		throw domainError('MODEL_NOT_FOUND', `Model not found: ${missing.raw}`, {
+		if (refreshed.updated) {
+			records = ids.map((id) => ({
+				id,
+				record: lookupCatalogModel(ensured.dbPath, id),
+			}))
+		}
+	}
+
+	const missing = records.find((entry) => entry.record === null)
+	if (missing) {
+		const suggestions = similarModelsInCatalog(ensured.dbPath, missing.id)
+		const age = formatCatalogAge(
+			ensured.generatedAt,
+			options.catalog?.now?.() ?? Date.now(),
+		)
+		const ageNote = `Catalog snapshot: ${ensured.generatedAt ?? 'unknown'} (${age}).`
+		throw domainError('MODEL_NOT_FOUND', `Model not found: ${missing.id}`, {
 			hint:
 				suggestions.length > 0
-					? `Try one of: ${suggestions.join(', ')}.`
-					: 'Find models with `pica query --help`.',
+					? `Try one of: ${suggestions.join(', ')}. ${ageNote}`
+					: `Find models with \`pica query --help\`. ${ageNote}`,
 			...(suggestions.length > 0 ? { did_you_mean: suggestions } : {}),
 		})
 	}
 
-	const prices = new Map<string, string | null>()
-	const specs = results.map((entry) => {
-		const model = entry.described!
-		if (entry.livePrice) {
-			prices.set(model.id, formatExternalPrice(entry.livePrice))
-		}
-		return model
-	})
-
-	return renderSpecs(specs, { prices })
-}
-
-/** The types of fal need no account, only its price does: without one it is left out. */
-async function accounts(models: readonly string[]): Promise<PeekOptions> {
-	try {
-		const { config } = await loadConfig(process.cwd())
-		return {
-			apiKey: await falKeyOf(config).catch(() => ''),
-			higgsfield: providersOf(config).filter((each) => each.prefix === 'hf'),
-		}
-	} catch (error) {
-		if (models.some((id) => id.startsWith('hf:'))) throw error
-		return {}
+	if (!options.catalog?.skipBackgroundRefresh) {
+		maybeSpawnBackgroundRefresh({
+			cacheDir: ensured.cacheDir,
+			now: options.catalog?.now,
+			checkIntervalMs: options.catalog?.checkIntervalMs,
+		})
 	}
+
+	return records.map((entry) => renderCatalogSpec(entry.record!)).join('\n\n')
 }
 
 export default base.command(
 	{
 		description:
-			"One or more models' native params and response types as TypeScript.",
+			"One or more models' native params and response types as TypeScript (from the local catalog; no key or account needed).",
 		examples: [
 			'pica peek fal:bytedance/seedream/v5.5/text-to-image',
-			'pica peek fal:bytedance/seedream/v5.5/text-to-image fal:fal-ai/recraft/vectorize',
+			'pica peek fal:bytedance/seedream/v5.5/text-to-image hf:nano_banana_3',
 		],
 		input: v.object({
 			models: v.pipe(
@@ -161,7 +140,5 @@ export default base.command(
 		}),
 		positional: ['models'],
 	},
-	async (ctx) => {
-		return await peekModels(ctx.input.models, await accounts(ctx.input.models))
-	},
+	async (ctx) => await peekModels(ctx.input.models),
 )

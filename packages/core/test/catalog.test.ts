@@ -3,6 +3,8 @@ import {
 	extractExamples,
 	extractFields,
 	isExternalPriceQuotable,
+	parseCatalogManifest,
+	parseCatalogSnapshot,
 	sortSnapshot,
 	type CatalogSnapshot,
 } from '@celados/pica-core/catalog'
@@ -332,5 +334,109 @@ describe('sortSnapshot', () => {
 		expect(sorted.models.map((m) => m.id)).toEqual(['fal:a', 'hf:b'])
 		expect(sorted.models[1]!.takes).toEqual(['text', 'image'])
 		expect(sorted.models[1]!.tags).toEqual(['alpha', 'zebra'])
+	})
+})
+
+describe('catalog boundary parsers', () => {
+	test('parseCatalogManifest accepts valid v1 manifest, ignores unknown fields, and refuses damaged or wrong format', () => {
+		const valid = parseCatalogManifest({
+			format: 1,
+			sha256: 'a'.repeat(64),
+			size: 12345,
+			generatedAt: '2026-12-30T00:00:00.000Z',
+			url: 'https://static.celados.com/pica/catalog/v1/aaa.json.zst',
+			models: { fal: 1476, hf: 201 },
+			futureOptionalField: { ignored: true },
+		})
+		expect(valid).toEqual({
+			format: 1,
+			sha256: 'a'.repeat(64),
+			size: 12345,
+			generatedAt: '2026-12-30T00:00:00.000Z',
+			url: 'https://static.celados.com/pica/catalog/v1/aaa.json.zst',
+			models: { fal: 1476, hf: 201 },
+		})
+
+		expect(() =>
+			parseCatalogManifest({
+				format: 2,
+				sha256: 'a'.repeat(64),
+				size: 10,
+				generatedAt: '2026-12-30T00:00:00.000Z',
+				url: 'https://static.celados.com/pica/catalog/v2/x.json.zst',
+				models: {},
+			}),
+		).toThrow(/format/iu)
+
+		expect(() =>
+			parseCatalogManifest({
+				format: 1,
+				sha256: 'not-hex',
+				size: 10,
+				generatedAt: '2026-12-30T00:00:00.000Z',
+				url: 'https://example.invalid/x.zst',
+				models: {},
+			}),
+		).toThrow(/sha256/iu)
+
+		expect(() => parseCatalogManifest(null)).toThrow(/object/iu)
+	})
+
+	test('parseCatalogSnapshot validates schema, ignores unknown fields, and refuses malformed payloads', () => {
+		const parsed = parseCatalogSnapshot({
+			version: 1,
+			generatedAt: '2026-12-30T00:00:00.000Z',
+			extraRootField: 'ok',
+			models: [
+				{
+					id: 'fal:acme/draw',
+					provider: 'fal',
+					name: 'Acme Draw',
+					description: 'Draw images.',
+					task: 'text-to-image',
+					category: 'text-to-image',
+					takes: ['text', 'future-media'],
+					makes: ['image'],
+					unitPrice: 0.01,
+					unit: 'image',
+					defaultCredits: null,
+					quotable: true,
+					popularityRank: 1,
+					releasedAt: null,
+					updatedAt: null,
+					tags: ['fast'],
+					family: null,
+					kind: 'inference',
+					license: null,
+					fields: [],
+					examples: [],
+					inputSchema: { type: 'object', properties: {} },
+					outputSchema: null,
+					futureModelField: 42,
+				},
+			],
+		})
+		expect(parsed.models).toHaveLength(1)
+		expect(parsed.models[0]!.takes).toEqual(['text'])
+		expect(parsed.models[0]!.inputSchema).toEqual({
+			type: 'object',
+			properties: {},
+		})
+
+		expect(() =>
+			parseCatalogSnapshot({
+				version: 2,
+				generatedAt: '2026-12-30T00:00:00.000Z',
+				models: [],
+			}),
+		).toThrow(/version/iu)
+
+		expect(() =>
+			parseCatalogSnapshot({
+				version: 1,
+				generatedAt: '2026-12-30T00:00:00.000Z',
+				models: [{ id: 'fal:bad', inputSchema: 'not-an-object' }],
+			}),
+		).toThrow()
 	})
 })

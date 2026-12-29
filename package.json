@@ -8,7 +8,7 @@
 	"scripts": {
 		"start": "bun run build && packages/cli/dist/pica",
 		"build": "bun run --cwd packages/cli build",
-		"catalog": "bun run packages/cli/src/catalog/sync.ts",
+		"catalog": "bun run packages/catalog/src/main.ts",
 		"check": "vp check && harness typecheck && fallow dead-code && bun run build && bun test",
 		"test": "bun run build && bun test",
 		"typecheck": "harness typecheck",

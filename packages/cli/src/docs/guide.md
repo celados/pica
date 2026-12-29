@@ -14,13 +14,18 @@ every account and storage with free reads. Without a `pica.config.ts`, `FAL_KEY`
 in the environment is enough to start. See `pica @doc.peek config.d.ts` for all
 options, including R2.
 
-## Find a model
+## Find a model and its parameters
 
-A catalog snapshot of `fal` and `hf` models ships with the CLI (`models`,
-`model_fields`, `examples`, `models_fts`). Query it offline with `pica query`,
-then inspect live parameters with `pica peek <id>` before running a script.
+The `fal` and `hf` model catalog (`models`, `model_fields`, `examples`,
+`models_fts`) downloads once on first use into `$XDG_CACHE_HOME/pica` and
+refreshes in the background when over an hour old. Use `spec(id)` inside
+`pica query` to find models **and** read their TypeScript `Params`/`Response`
+declarations in one command:
 
 ```sh
+# Find quotable image-to-video models and print their declarations in one step
+pica query "SELECT id, spec(id) AS decl FROM models WHERE task = 'image-to-video' AND quotable = 1 ORDER BY popularity_rank LIMIT 3"
+
 # Compare quotable image-to-video models across fal (USD) and hf (default credits)
 pica query "SELECT id, provider, name, unit_price, unit, default_credits FROM models WHERE takes LIKE '%image%' AND makes LIKE '%video%' AND quotable = 1 AND ((provider = 'fal' AND unit = 'videos' AND unit_price <= 0.05) OR (provider = 'hf' AND default_credits <= 10)) ORDER BY provider, unit_price, default_credits LIMIT 12"
 
@@ -31,8 +36,11 @@ pica query "SELECT m.id, m.name, m.task, m.unit_price, m.default_credits FROM mo
 pica query "SELECT m.id, f.path, f.enum_values FROM models m JOIN model_fields f ON f.model = m.id WHERE m.makes LIKE '%image%' AND f.dir = 'params' AND (f.path LIKE '%mask%' OR f.enum_values LIKE '%mask%') LIMIT 10"
 ```
 
-- Every catalog result reports `snapshot_at`. `pica peek` and `generate` always
-  use live schemas and prices.
+- When you already know the model id (or a query matches more than 10 models,
+  where `spec(id)` caps output at 10), run `pica peek <id>…` (reads the same
+  local catalog, needs no key or account).
+- Every catalog result reports `snapshot_at`. Paid requests still quote live
+  prices before submitting.
 - `takes` / `makes` list media in and out for finding only; `unit_price` is USD
   (`fal`), `default_credits` is default-request credits (`hf`).
 - Full schema and copyable examples: `pica query --help`.
@@ -51,7 +59,7 @@ const clip = await generate('fal:fal-ai/ltx-video/image-to-video', {
 await clip.result.video.pull('./public/boat.mp4')
 ```
 
-- Parameters and results are the model's own: `pica peek <model>…` first.
+- Parameters and results are the model's own: use `spec(id)` in `pica query` or `pica peek <model>…` first.
 - The last expression is printed. A job prints its result with each file's `path`.
 - A file goes in as `job.result.<field>`, `file('./photo.png')`,
   `file('https://…')` or `file('sha256:…')`.

@@ -11,3 +11,18 @@ export function dataDir(): string {
 		'pica',
 	)
 }
+
+/**
+ * Where the deletable model catalog cache lives (`$XDG_CACHE_HOME/pica`).
+ * Respects `PICA_CACHE_DIR` first, then `XDG_CACHE_HOME`, then `PICA_HOME/cache`
+ * (so isolated test homes stay self-contained), then `~/.cache/pica`.
+ */
+export function cacheDir(): string {
+	const explicit = process.env.PICA_CACHE_DIR
+	if (explicit && isAbsolute(explicit)) return explicit
+	const xdg = process.env.XDG_CACHE_HOME
+	if (xdg && isAbsolute(xdg)) return join(xdg, 'pica')
+	const own = process.env.PICA_HOME
+	if (own && isAbsolute(own)) return join(own, 'cache')
+	return join(homedir(), '.cache', 'pica')
+}

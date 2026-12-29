@@ -8,7 +8,6 @@ import type {
 	Ticket,
 	Wire,
 } from '@celados/pica-core/provider'
-import type { Model } from '@celados/pica-core/types'
 
 import { filesOf, isFileRef, replaceValues } from '@celados/pica-core/file'
 import { isRecord } from '@celados/pica-core/pointer'
@@ -24,7 +23,6 @@ import {
 	bytesToBase64,
 	FAL_QUEUE_BASE,
 	fetchPricing,
-	fetchSpec,
 	isValidEndpoint,
 	lookupRequests,
 	parseSubmitResponse,
@@ -43,8 +41,7 @@ import {
 	supplementPricing,
 } from './pricing.ts'
 
-const SPEC_CACHE_TTL_MS = 5 * 60_000
-const SPEC_CACHE_MAX_ENTRIES = 100
+const PRICE_CACHE_TTL_MS = 5 * 60_000
 const SIGNED_URL_TTL_SECONDS = 24 * 60 * 60
 
 export type FalProviderOptions = {
@@ -287,7 +284,6 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 	}
 	const fetchImpl = options.fetch ?? fetch
 	const now = options.now ?? (() => new Date())
-	const specCache = new Map<string, { model: Model; expiresAt: number }>()
 	const priceCache = new Map<
 		string,
 		{ price: Promise<ExternalPrice | null>; expiresAt: number }
@@ -302,33 +298,9 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 		const price = apiKey
 			? fetchPricing(endpoint, apiKey, { fetch: fetchImpl, signal })
 			: Promise.resolve(null)
-		priceCache.set(endpoint, { price, expiresAt: ts + SPEC_CACHE_TTL_MS })
+		priceCache.set(endpoint, { price, expiresAt: ts + PRICE_CACHE_TTL_MS })
 		price.catch(() => priceCache.delete(endpoint))
 		return await price
-	}
-
-	const describe = async (
-		model: string,
-		signal: AbortSignal,
-	): Promise<Model | null> => {
-		if (!isValidEndpoint(model)) return null
-		const ts = now().getTime()
-		const cached = specCache.get(model)
-		if (cached && cached.expiresAt > ts) return cached.model
-
-		// Schemas are public: no key is read for one.
-		const fetched = await fetchSpec(model, undefined, {
-			fetch: fetchImpl,
-			signal,
-		})
-		if (!fetched) return null
-
-		if (specCache.size >= SPEC_CACHE_MAX_ENTRIES) {
-			const oldest = specCache.keys().next().value
-			if (oldest !== undefined) specCache.delete(oldest)
-		}
-		specCache.set(model, { model: fetched, expiresAt: ts + SPEC_CACHE_TTL_MS })
-		return fetched
 	}
 
 	const prepare = async (
@@ -368,11 +340,10 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 		})
 		if (!rateCard) return { request: preparedRequest, price: null }
 
-		const model = await describe(endpoint, signal)
 		const estimate = externalEstimate(
 			rateCard,
 			request.input,
-			defaultsOf(model?.inputSchema),
+			defaultsOf(request.inputSchema),
 		)
 		if (!estimate) return { request: preparedRequest, price: null }
 
@@ -470,7 +441,6 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 	return {
 		id: `fal:${account}`,
 		prefix: 'fal',
-		describe,
 		prepare,
 		measure,
 		submit,

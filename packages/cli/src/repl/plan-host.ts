@@ -26,6 +26,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
+import type { CatalogModelRecord } from '../catalog/db.ts'
 import type { PicaConfig } from '../config/define.ts'
 import type { Attempt } from '../ledger/ledger.ts'
 import type { PlanNode } from './placeholder.ts'
@@ -372,6 +373,7 @@ async function quoteNewJob(
 	turn: PlanTurn,
 	accounts: readonly Provider[],
 	endpoint: string,
+	described: CatalogModelRecord,
 	request: JobRequest,
 	placeholderShas: ReadonlySet<string>,
 	signal: AbortSignal,
@@ -394,6 +396,11 @@ async function quoteNewJob(
 			placeholderShas,
 			syntheticMeta,
 		),
+		inputSchema: described.model.inputSchema,
+		...(described.model.outputSchema
+			? { outputSchema: described.model.outputSchema }
+			: {}),
+		category: described.category,
 	})
 
 	let provider = accounts[0]!
@@ -517,7 +524,7 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 		throw jobFailedError(id, attempt.id, attempt.failure.message)
 	}
 
-	const described = await describeModel(turn.env.providers, model, call.signal)
+	const described = await describeModel(turn.env.providers, model)
 
 	if (attempt && isRunningAttempt(attempt)) {
 		turn.state.steps.push(
@@ -543,11 +550,11 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 						duplicate,
 					},
 		)
-		return makePlanJobWire(turn, described, input, seq, id)
+		return makePlanJobWire(turn, described.model, input, seq, id)
 	}
 
 	// New job: validate params just as `repl` would before claiming.
-	validateInput(described, input)
+	validateInput(described.model, input)
 	call.check()
 
 	const accounts = turn.env.providers.filter((each) =>
@@ -558,6 +565,7 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 		turn,
 		accounts,
 		endpoint,
+		described,
 		request,
 		placeholderShas,
 		call.signal,
@@ -579,7 +587,7 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 		duplicate,
 	})
 
-	return makePlanJobWire(turn, described, input, seq, visibleId)
+	return makePlanJobWire(turn, described.model, input, seq, visibleId)
 }
 
 async function planDispatch(
@@ -606,12 +614,8 @@ async function planDispatch(
 			)
 				throw jobFailedError(id, attempt.id, attempt.failure.message)
 			if (attempt && isRunningAttempt(attempt)) {
-				const described = await describeModel(
-					turn.env.providers,
-					req.model,
-					call.signal,
-				)
-				return makePlanJobWire(turn, described, req.input, 0, id)
+				const described = await describeModel(turn.env.providers, req.model)
+				return makePlanJobWire(turn, described.model, req.input, 0, id)
 			}
 			throw domainError('NOT_SENT', 'Nothing was sent for it.', {
 				hint: 'Run the script that asks for it.',

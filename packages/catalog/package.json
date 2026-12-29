@@ -1,0 +1,12 @@
+{
+	"name": "@celados/pica-catalog",
+	"version": "0.0.0",
+	"private": true,
+	"description": "CI-only model catalog builder and R2 publisher for Pica (never bundled into the CLI).",
+	"type": "module",
+	"dependencies": {
+		"@celados/pica-core": "workspace:*",
+		"@celados/pica-fal": "workspace:*",
+		"@celados/pica-higgsfield": "workspace:*"
+	}
+}

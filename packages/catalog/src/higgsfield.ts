@@ -1,26 +1,19 @@
-import type {
-	CatalogMedia,
-	CatalogModel,
-	CatalogSnapshot,
-} from '@celados/pica-core/catalog'
+import type { CatalogMedia, CatalogModel } from '@celados/pica-core/catalog'
+import type { HiggsfieldOutputType } from '@celados/pica-higgsfield/schema'
+import type { HiggsfieldCall } from '@celados/pica-higgsfield/transport'
 
+import { canonical } from '@celados/pica-core/canonical'
 import {
 	deriveMedia,
 	extractFields,
 	sortMedia,
-	sortSnapshot,
 } from '@celados/pica-core/catalog'
 import { isRecord } from '@celados/pica-core/pointer'
+import { isValidHiggsfieldModel } from '@celados/pica-higgsfield/schema'
 
-import type { HiggsfieldCall } from './transport.ts'
+import { parseHiggsfieldModel } from './higgsfield-schema.ts'
 
-import {
-	isValidHiggsfieldModel,
-	parseHiggsfieldModel,
-	type HiggsfieldOutputType,
-} from './schema.ts'
-
-// Higgsfield model catalog collector (Web APIs only: transport is injected).
+// Higgsfield model catalog collector for CI / scheduled host.
 // Only invokes free read-only tools: `models_explore` and `estimate_*_cost`.
 // Never copies account-scoped fields (`unlim`, `free_gens`, `quote_ref`, etc.).
 
@@ -66,23 +59,23 @@ const SKIP_ESTIMATE_PARAM_NAMES: ReadonlySet<string> = new Set([
 
 const URL_PARAM_RE = /(?:^|_)url(?:s)?$/iu
 
-export type HiggsfieldCatalogFailure = {
+type HiggsfieldCatalogFailure = {
 	modelId: string
-	stage: 'get' | 'estimate'
+	stage: 'list' | 'get' | 'estimate'
 	reason: string
 }
 
-export type CollectHiggsfieldCatalogOptions = {
-	/** Injected read-only transport (e.g. `mcpxCall({ account })`). */
+type CollectHiggsfieldIncrementalOptions = {
+	/** Previously published Higgsfield models. */
+	previous: readonly CatalogModel[]
 	call: HiggsfieldCall
 	signal?: AbortSignal
-	now?: () => Date
-	/** Concurrency for `models_explore(get)` and `estimate_*_cost`. Defaults to 4. */
 	concurrency?: number
-	/** Delay in ms between requests per worker. Defaults to 100. */
 	paceMs?: number
-	/** Whether to probe `estimate_*_cost` for `defaultCredits`. Defaults to true. */
+	/** Whether to probe `estimate_*_cost` for new/changed models. Defaults to true. */
 	estimateCosts?: boolean
+	/** When true, also re-probes `estimate_*_cost` for unchanged models. Defaults to false. */
+	reestimateAll?: boolean
 	onProgress?: (event: {
 		phase: 'list' | 'get' | 'estimate'
 		done: number
@@ -90,9 +83,11 @@ export type CollectHiggsfieldCatalogOptions = {
 	}) => void
 }
 
-export type CollectHiggsfieldCatalogResult = {
-	snapshot: CatalogSnapshot
+type CollectHiggsfieldIncrementalResult = {
+	models: CatalogModel[]
 	listed: number
+	listComplete: boolean
+	listError?: string
 	quotedCount: number
 	failures: HiggsfieldCatalogFailure[]
 }
@@ -102,6 +97,15 @@ const sanitizeReason = (reason: string): string =>
 		.replace(/\[account\s+[^\]]+\]\s*/giu, '')
 		.replace(/\s+/gu, ' ')
 		.trim()
+
+const schemaKeyOf = (
+	inputSchema: Record<string, unknown> | null | undefined,
+	outputSchema: Record<string, unknown> | null | undefined,
+): string =>
+	canonical({
+		inputSchema: inputSchema ?? null,
+		outputSchema: outputSchema ?? null,
+	})
 
 function inferMediaFromRoles(raw: Record<string, unknown>): {
 	media: CatalogMedia[]
@@ -130,13 +134,6 @@ function inferMediaFromRoles(raw: Record<string, unknown>): {
 	return { media: [...found], hasMedias: true }
 }
 
-/**
- * Converts one Higgsfield `models_explore({ action: 'get', model_id })`
- * payload + optional default-request credit estimate into a provider-neutral
- * `CatalogModel`. Pure function, testable offline.
- *
- * Strictly ignores account-scoped keys (`unlim`, `free_gens`, etc.).
- */
 export function higgsfieldModelToCatalog(args: {
 	modelId: string
 	raw: unknown
@@ -168,8 +165,6 @@ export function higgsfieldModelToCatalog(args: {
 		paramFields.some((f) => f.isFile && f.path === 'model_url')
 	if (hasModelUrl3d) takesSet.add('3d')
 
-	// Drop generic `'file'` when every file param was accounted for by medias
-	// roles or 3D `model_url`.
 	const hasUnresolvedFileParam = paramFields.some(
 		(f) =>
 			f.isFile &&
@@ -233,14 +228,11 @@ export function higgsfieldModelToCatalog(args: {
 		license: null,
 		fields,
 		examples: [],
+		inputSchema: described.model.inputSchema,
+		outputSchema: described.model.outputSchema ?? null,
 	}
 }
 
-/**
- * Builds the default non-unlim parameter payload for `estimate_*_cost`,
- * supplying only schema-defined defaults/mins/first-options for required
- * non-file parameters (never inventing opaque IDs or fake URLs).
- */
 function buildDefaultEstimateInput(args: {
 	modelId: string
 	outputType: HiggsfieldOutputType
@@ -327,30 +319,33 @@ async function runPaced<T>(
 	await Promise.all(workers)
 }
 
-/**
- * Lists every Higgsfield model across all output types and pages, fetches each
- * model's schema with `models_explore(get)`, and probes `estimate_*_cost` for
- * default-request credits. Free read-only tools only.
- */
-export async function collectHiggsfieldCatalog(
-	options: CollectHiggsfieldCatalogOptions,
-): Promise<CollectHiggsfieldCatalogResult> {
-	const concurrency = Math.max(1, options.concurrency ?? 4)
-	const paceMs = Math.max(0, options.paceMs ?? 100)
-	const now = options.now ?? (() => new Date())
-	const estimateCosts = options.estimateCosts ?? true
-	const signal = options.signal ?? new AbortController().signal
-	const failures: HiggsfieldCatalogFailure[] = []
+type HiggsfieldListItem = { id: string; raw: Record<string, unknown> }
 
-	// Phase 1: list every page across every output type.
+async function listHiggsfieldModelsPartial(
+	call: HiggsfieldCall,
+	options: {
+		signal: AbortSignal
+		onPage?: (info: { count: number }) => void
+	},
+): Promise<{
+	items: HiggsfieldListItem[]
+	complete: boolean
+	error?: string
+}> {
 	const seenIds = new Set<string>()
-	const listedIds: string[] = []
+	const items: HiggsfieldListItem[] = []
 
 	for (const type of OUTPUT_TYPES) {
 		let after: string | undefined
 		for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
-			signal.throwIfAborted()
-			const outcome = await options.call(
+			if (options.signal.aborted) {
+				return {
+					items,
+					complete: false,
+					error: sanitizeReason(String(options.signal.reason ?? 'aborted')),
+				}
+			}
+			const outcome = await call(
 				'models_explore',
 				{
 					action: 'list',
@@ -358,27 +353,31 @@ export async function collectHiggsfieldCatalog(
 					limit: LIST_PAGE_LIMIT,
 					...(after ? { after } : {}),
 				},
-				signal,
+				options.signal,
 			)
 			if (outcome.kind !== 'ok') {
-				throw new Error(
-					`Higgsfield models_explore(list, type=${type}) failed: ${sanitizeReason(outcome.message)}`,
-				)
+				return {
+					items,
+					complete: false,
+					error: `Higgsfield models_explore(list, type=${type}) failed: ${sanitizeReason(outcome.message)}`,
+				}
 			}
 			const value = outcome.value
 			if (!isRecord(value) || !Array.isArray(value.items)) {
-				throw new Error(
-					`Higgsfield models_explore(list, type=${type}) returned an unexpected payload`,
-				)
+				return {
+					items,
+					complete: false,
+					error: `Higgsfield models_explore(list, type=${type}) returned an unexpected payload`,
+				}
 			}
 			for (const item of value.items) {
 				if (!isRecord(item) || typeof item.id !== 'string') continue
 				if (!isValidHiggsfieldModel(item.id)) continue
 				if (seenIds.has(item.id)) continue
 				seenIds.add(item.id)
-				listedIds.push(item.id)
+				items.push({ id: item.id, raw: item })
 			}
-			options.onProgress?.({ phase: 'list', done: listedIds.length })
+			options.onPage?.({ count: items.length })
 			const nextToken =
 				typeof value.next_page_token === 'string' &&
 				value.next_page_token.length > 0
@@ -389,69 +388,141 @@ export async function collectHiggsfieldCatalog(
 		}
 	}
 
-	// Phase 2: fetch full model metadata via `models_explore(get)` for every id.
-	const fetchedRaw = new Map<string, Record<string, unknown>>()
-	const outputTypes = new Map<string, HiggsfieldOutputType>()
-	let getDone = 0
+	return { items, complete: true }
+}
 
-	await runPaced(
-		listedIds,
-		{ concurrency, paceMs, signal },
-		async (modelId) => {
-			const outcome = await options.call(
-				'models_explore',
-				{ action: 'get', model_id: modelId },
-				signal,
-			)
-			if (outcome.kind !== 'ok') {
-				failures.push({
-					modelId,
-					stage: 'get',
-					reason: sanitizeReason(outcome.message),
-				})
-			} else if (!isRecord(outcome.value)) {
-				failures.push({
-					modelId,
-					stage: 'get',
-					reason: 'models_explore(get) returned non-object payload',
-				})
-			} else {
-				const parsed = parseHiggsfieldModel(modelId, outcome.value)
-				if (!parsed) {
+/**
+ * Incrementally collects Higgsfield's catalog starting from `previous`:
+ * - Reuses full inline schemas returned by `models_explore(list)` (falling back
+ *   to `models_explore(get)` only when a list entry lacks schema fields and is
+ *   not already cached).
+ * - Calls `estimate_*_cost` only for new models, models without `inputSchema`,
+ *   or models whose parsed schema changed (unless `reestimateAll` is set).
+ * - Never erases a known price or schema, and never drops unseen models unless
+ *   the list reached its final page across all 4 output types.
+ */
+export async function collectHiggsfieldCatalogIncremental(
+	options: CollectHiggsfieldIncrementalOptions,
+): Promise<CollectHiggsfieldIncrementalResult> {
+	const concurrency = Math.max(1, options.concurrency ?? 4)
+	const paceMs = Math.max(0, options.paceMs ?? 100)
+	const estimateCosts = options.estimateCosts ?? true
+	const reestimateAll = options.reestimateAll ?? false
+	const signal = options.signal ?? new AbortController().signal
+	const failures: HiggsfieldCatalogFailure[] = []
+
+	const prevById = new Map<string, CatalogModel>()
+	for (const model of options.previous) {
+		if (model.provider === 'hf') prevById.set(model.id, model)
+	}
+
+	const list = await listHiggsfieldModelsPartial(options.call, {
+		signal,
+		onPage: (info) => options.onProgress?.({ phase: 'list', done: info.count }),
+	})
+	if (!list.complete && list.error) {
+		failures.push({ modelId: '*', stage: 'list', reason: list.error })
+	}
+
+	const parsedItems = new Map<
+		string,
+		{
+			raw: Record<string, unknown>
+			outputType: HiggsfieldOutputType
+			changed: boolean
+		}
+	>()
+	const needsGet: string[] = []
+
+	for (const item of list.items) {
+		const prev = prevById.get(`hf:${item.id}`)
+		const parsed = parseHiggsfieldModel(item.id, item.raw)
+		if (parsed) {
+			const changed =
+				!prev ||
+				!prev.inputSchema ||
+				schemaKeyOf(prev.inputSchema, prev.outputSchema) !==
+					schemaKeyOf(parsed.model.inputSchema, parsed.model.outputSchema)
+			parsedItems.set(item.id, {
+				raw: item.raw,
+				outputType: parsed.outputType,
+				changed,
+			})
+		} else if (!prev || !prev.inputSchema) {
+			needsGet.push(item.id)
+		}
+	}
+
+	// Only call `models_explore(get)` for minimal list items that lack cached schemas.
+	if (needsGet.length > 0) {
+		let getDone = 0
+		await runPaced(
+			needsGet,
+			{ concurrency, paceMs, signal },
+			async (modelId) => {
+				const outcome = await options.call(
+					'models_explore',
+					{ action: 'get', model_id: modelId },
+					signal,
+				)
+				if (outcome.kind !== 'ok') {
 					failures.push({
 						modelId,
 						stage: 'get',
-						reason: 'models_explore(get) payload has no parseable schema',
+						reason: sanitizeReason(outcome.message),
+					})
+				} else if (!isRecord(outcome.value)) {
+					failures.push({
+						modelId,
+						stage: 'get',
+						reason: 'models_explore(get) returned non-object payload',
 					})
 				} else {
-					fetchedRaw.set(modelId, outcome.value)
-					outputTypes.set(modelId, parsed.outputType)
+					const parsed = parseHiggsfieldModel(modelId, outcome.value)
+					if (!parsed) {
+						failures.push({
+							modelId,
+							stage: 'get',
+							reason: 'models_explore(get) payload has no parseable schema',
+						})
+					} else {
+						parsedItems.set(modelId, {
+							raw: outcome.value,
+							outputType: parsed.outputType,
+							changed: true,
+						})
+					}
 				}
-			}
-			getDone += 1
-			options.onProgress?.({
-				phase: 'get',
-				done: getDone,
-				total: listedIds.length,
-			})
-		},
-	)
+				getDone += 1
+				options.onProgress?.({
+					phase: 'get',
+					done: getDone,
+					total: needsGet.length,
+				})
+			},
+		)
+	}
 
-	// Phase 3: probe default-request credits via `estimate_*_cost`.
+	// Probe `estimate_*_cost` only for new/changed models (or all if requested).
 	const creditsByModel = new Map<string, number>()
 	if (estimateCosts) {
-		const validIds = listedIds.filter((id) => fetchedRaw.has(id))
+		const toEstimate = [...parsedItems.entries()]
+			.filter(([, entry]) => reestimateAll || entry.changed)
+			.map(([id]) => id)
 		let estDone = 0
 
 		await runPaced(
-			validIds,
+			toEstimate,
 			{ concurrency, paceMs, signal },
 			async (modelId) => {
-				const raw = fetchedRaw.get(modelId)!
-				const outputType = outputTypes.get(modelId)!
-				const input = buildDefaultEstimateInput({ modelId, outputType, raw })
+				const entry = parsedItems.get(modelId)!
+				const input = buildDefaultEstimateInput({
+					modelId,
+					outputType: entry.outputType,
+					raw: entry.raw,
+				})
 				const outcome = await options.call(
-					ESTIMATE_TOOL[outputType],
+					ESTIMATE_TOOL[entry.outputType],
 					input,
 					signal,
 				)
@@ -472,43 +543,49 @@ export async function collectHiggsfieldCatalog(
 				options.onProgress?.({
 					phase: 'estimate',
 					done: estDone,
-					total: validIds.length,
+					total: toEstimate.length,
 				})
 			},
 		)
 	}
 
-	// Assemble provider-neutral models in deterministic order.
+	// Assemble models, preserving previous prices/schemas on failure and never
+	// dropping unseen models on a cut-short list.
 	const models: CatalogModel[] = []
-	for (const modelId of listedIds) {
-		const raw = fetchedRaw.get(modelId)
-		if (!raw) continue
-		const model = higgsfieldModelToCatalog({
-			modelId,
-			raw,
-			defaultCredits: creditsByModel.get(modelId) ?? null,
-		})
-		if (!model) {
-			failures.push({
-				modelId,
-				stage: 'get',
-				reason: 'models_explore(get) payload could not be converted',
+	const seenIds = new Set<string>()
+	for (const item of list.items) {
+		const fullId = `hf:${item.id}`
+		seenIds.add(fullId)
+		const prev = prevById.get(fullId)
+		const parsed = parsedItems.get(item.id)
+		if (parsed) {
+			const credits =
+				creditsByModel.get(item.id) ?? prev?.defaultCredits ?? null
+			const converted = higgsfieldModelToCatalog({
+				modelId: item.id,
+				raw: parsed.raw,
+				defaultCredits: credits,
 			})
-			continue
+			if (converted) {
+				models.push(converted)
+				continue
+			}
 		}
-		models.push(model)
+		if (prev) models.push(prev)
+	}
+
+	if (!list.complete) {
+		for (const [id, prev] of prevById) {
+			if (!seenIds.has(id)) models.push(prev)
+		}
 	}
 
 	const quotedCount = models.filter((m) => m.defaultCredits !== null).length
-	const snapshot = sortSnapshot({
-		version: 1,
-		generatedAt: now().toISOString(),
-		models,
-	})
-
 	return {
-		snapshot,
-		listed: listedIds.length,
+		models,
+		listed: list.items.length,
+		listComplete: list.complete,
+		...(list.error ? { listError: list.error } : {}),
 		quotedCount,
 		failures,
 	}

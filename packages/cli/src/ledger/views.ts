@@ -52,11 +52,7 @@ const parsed = (json: Value | undefined): unknown =>
  * in-memory SQLite database. Whatever a query does, the ledger on disk is never
  * touched.
  */
-export function populateViews(
-	db: Database,
-	ledger: Ledger,
-	files: LocalFiles,
-): void {
+function populateViews(db: Database, ledger: Ledger, files: LocalFiles): void {
 	db.run(VIEWS)
 	const insert = (table: string, rows: Value[][]) => {
 		if (!rows[0]) return

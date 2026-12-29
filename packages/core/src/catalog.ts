@@ -1,12 +1,24 @@
-import type { Task } from './types.ts'
-
 import { isRecord } from './pointer.ts'
 import { externalRateCard } from './pricing.ts'
+import { normalizeTask, type Task } from './types.ts'
 
 /**
- * Provider-neutral model catalog snapshot types and pure schema extraction
- * helpers. Web APIs only (runs in Bun, Workers and Convex).
+ * Provider-neutral model catalog contract, boundary parsers, and pure schema
+ * extraction helpers. Web APIs only (runs in Bun, Workers and Convex).
  */
+
+export const CATALOG_FORMAT = 1 as const
+export const CATALOG_DEFAULT_BASE_URL =
+	'https://static.celados.com/pica/catalog/v1/'
+
+export type CatalogManifest = {
+	format: typeof CATALOG_FORMAT
+	sha256: string
+	size: number
+	generatedAt: string
+	url: string
+	models: Record<string, number>
+}
 
 export const CATALOG_MEDIA = [
 	'text',
@@ -73,6 +85,10 @@ export type CatalogModel = {
 	license: string | null
 	fields: readonly CatalogField[]
 	examples: readonly CatalogExample[]
+	/** Native JSON Schema of the input (`format: 'file'` marked), for `spec()`. */
+	inputSchema?: Record<string, unknown> | null
+	/** Native JSON Schema of the output (`format: 'file'` marked), for `spec()`. */
+	outputSchema?: Record<string, unknown> | null
 }
 
 export type CatalogSnapshot = {
@@ -664,12 +680,288 @@ export function sortSnapshot(snapshot: CatalogSnapshot): CatalogSnapshot {
 				(a, b) =>
 					asciiCompare(a.field, b.field) || asciiCompare(a.value, b.value),
 			),
+			...(model.inputSchema !== undefined
+				? { inputSchema: model.inputSchema }
+				: {}),
+			...(model.outputSchema !== undefined
+				? { outputSchema: model.outputSchema }
+				: {}),
 		}))
 		.sort((a, b) => asciiCompare(a.id, b.id))
 
 	return {
 		version: snapshot.version,
 		generatedAt: snapshot.generatedAt,
+		models,
+	}
+}
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/u
+
+function assertIsoDate(value: unknown, label: string): string {
+	if (typeof value !== 'string' || value.length === 0) {
+		throw new Error(`Invalid catalog ${label}: expected ISO date string`)
+	}
+	if (Number.isNaN(Date.parse(value))) {
+		throw new Error(`Invalid catalog ${label}: unparseable date "${value}"`)
+	}
+	return value
+}
+
+function optionalString(value: unknown, label: string): string | null {
+	if (value === undefined || value === null) return null
+	if (typeof value !== 'string') {
+		throw new Error(`Invalid catalog ${label}: expected string or null`)
+	}
+	return value
+}
+
+function optionalNonNegativeNumber(
+	value: unknown,
+	label: string,
+): number | null {
+	if (value === undefined || value === null) return null
+	if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+		throw new Error(
+			`Invalid catalog ${label}: expected non-negative number or null`,
+		)
+	}
+	return value
+}
+
+function optionalInt(value: unknown, label: string): number | null {
+	if (value === undefined || value === null) return null
+	if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
+		throw new Error(`Invalid catalog ${label}: expected integer or null`)
+	}
+	return value
+}
+
+function optionalSchemaObject(
+	value: unknown,
+	label: string,
+): Record<string, unknown> | null {
+	if (value === undefined || value === null) return null
+	if (!isRecord(value)) {
+		throw new Error(`Invalid catalog ${label}: expected JSON Schema object`)
+	}
+	return value
+}
+
+function parseMediaArray(value: unknown, label: string): CatalogMedia[] {
+	if (!Array.isArray(value)) {
+		throw new Error(`Invalid catalog ${label}: expected array`)
+	}
+	const out: CatalogMedia[] = []
+	for (const item of value) {
+		if (typeof item !== 'string') {
+			throw new Error(`Invalid catalog ${label}: expected string entries`)
+		}
+		if (MEDIA_ORDER.has(item as CatalogMedia)) {
+			out.push(item as CatalogMedia)
+		}
+	}
+	return sortMedia(out)
+}
+
+function parseField(raw: unknown, label: string): CatalogField {
+	if (!isRecord(raw)) {
+		throw new Error(`Invalid catalog ${label}: expected object`)
+	}
+	if (raw.dir !== 'params' && raw.dir !== 'response') {
+		throw new Error(
+			`Invalid catalog ${label}.dir: expected "params" or "response"`,
+		)
+	}
+	if (typeof raw.path !== 'string' || raw.path.length === 0) {
+		throw new Error(`Invalid catalog ${label}.path: expected non-empty string`)
+	}
+	if (typeof raw.type !== 'string') {
+		throw new Error(`Invalid catalog ${label}.type: expected string`)
+	}
+	if (typeof raw.required !== 'boolean') {
+		throw new Error(`Invalid catalog ${label}.required: expected boolean`)
+	}
+	if (typeof raw.isFile !== 'boolean') {
+		throw new Error(`Invalid catalog ${label}.isFile: expected boolean`)
+	}
+	return {
+		dir: raw.dir,
+		path: raw.path,
+		type: raw.type,
+		required: raw.required,
+		isFile: raw.isFile,
+		defaultValue: optionalString(raw.defaultValue, `${label}.defaultValue`),
+		enumValues: optionalString(raw.enumValues, `${label}.enumValues`),
+		description: optionalString(raw.description, `${label}.description`),
+	}
+}
+
+function parseExample(raw: unknown, label: string): CatalogExample {
+	if (!isRecord(raw)) {
+		throw new Error(`Invalid catalog ${label}: expected object`)
+	}
+	if (typeof raw.field !== 'string' || raw.field.length === 0) {
+		throw new Error(`Invalid catalog ${label}.field: expected non-empty string`)
+	}
+	if (typeof raw.value !== 'string') {
+		throw new Error(`Invalid catalog ${label}.value: expected string`)
+	}
+	return {
+		field: raw.field,
+		prompt: optionalString(raw.prompt, `${label}.prompt`),
+		value: raw.value,
+	}
+}
+
+/**
+ * Parses and validates `latest.json` at the boundary. Unknown extra fields are
+ * ignored so v1 can add optional metadata without breaking older CLIs.
+ */
+export function parseCatalogManifest(raw: unknown): CatalogManifest {
+	if (!isRecord(raw)) {
+		throw new Error('Invalid catalog manifest: expected JSON object')
+	}
+	if (raw.format !== CATALOG_FORMAT) {
+		throw new Error(
+			`Unsupported catalog manifest format: expected ${CATALOG_FORMAT}, got ${String(raw.format)}`,
+		)
+	}
+	if (typeof raw.sha256 !== 'string' || !SHA256_HEX_RE.test(raw.sha256)) {
+		throw new Error('Invalid catalog manifest sha256: expected 64 hex chars')
+	}
+	if (
+		typeof raw.size !== 'number' ||
+		!Number.isSafeInteger(raw.size) ||
+		raw.size <= 0
+	) {
+		throw new Error('Invalid catalog manifest size: expected positive integer')
+	}
+	const generatedAt = assertIsoDate(raw.generatedAt, 'manifest.generatedAt')
+	if (typeof raw.url !== 'string' || raw.url.trim().length === 0) {
+		throw new Error('Invalid catalog manifest url: expected non-empty string')
+	}
+	if (!isRecord(raw.models)) {
+		throw new Error('Invalid catalog manifest models: expected object')
+	}
+	const models: Record<string, number> = {}
+	for (const [vendor, count] of Object.entries(raw.models)) {
+		if (
+			typeof count !== 'number' ||
+			!Number.isSafeInteger(count) ||
+			count < 0
+		) {
+			throw new Error(
+				`Invalid catalog manifest models.${vendor}: expected non-negative integer`,
+			)
+		}
+		models[vendor] = count
+	}
+	return {
+		format: CATALOG_FORMAT,
+		sha256: raw.sha256,
+		size: raw.size,
+		generatedAt,
+		url: raw.url.trim(),
+		models,
+	}
+}
+
+/**
+ * Parses and validates a catalog package JSON payload at the boundary. Unknown
+ * extra fields are ignored so v1 stays forward-compatible.
+ */
+export function parseCatalogSnapshot(raw: unknown): CatalogSnapshot {
+	if (!isRecord(raw)) {
+		throw new Error('Invalid catalog package: expected JSON object')
+	}
+	if (raw.version !== 1) {
+		throw new Error(
+			`Unsupported catalog package version: expected 1, got ${String(raw.version)}`,
+		)
+	}
+	const generatedAt = assertIsoDate(raw.generatedAt, 'package.generatedAt')
+	if (!Array.isArray(raw.models)) {
+		throw new Error('Invalid catalog package models: expected array')
+	}
+	const models: CatalogModel[] = []
+	for (let i = 0; i < raw.models.length; i += 1) {
+		const m = raw.models[i]
+		const label = `models[${i}]`
+		if (!isRecord(m)) {
+			throw new Error(`Invalid catalog ${label}: expected object`)
+		}
+		if (typeof m.id !== 'string' || m.id.length === 0) {
+			throw new Error(`Invalid catalog ${label}.id: expected non-empty string`)
+		}
+		if (typeof m.provider !== 'string' || m.provider.length === 0) {
+			throw new Error(
+				`Invalid catalog ${label}.provider: expected non-empty string`,
+			)
+		}
+		if (typeof m.name !== 'string') {
+			throw new Error(`Invalid catalog ${label}.name: expected string`)
+		}
+		if (typeof m.description !== 'string') {
+			throw new Error(`Invalid catalog ${label}.description: expected string`)
+		}
+		if (typeof m.task !== 'string') {
+			throw new Error(`Invalid catalog ${label}.task: expected string`)
+		}
+		if (typeof m.quotable !== 'boolean') {
+			throw new Error(`Invalid catalog ${label}.quotable: expected boolean`)
+		}
+		if (!Array.isArray(m.tags) || m.tags.some((t) => typeof t !== 'string')) {
+			throw new Error(`Invalid catalog ${label}.tags: expected string array`)
+		}
+		if (!Array.isArray(m.fields)) {
+			throw new Error(`Invalid catalog ${label}.fields: expected array`)
+		}
+		if (!Array.isArray(m.examples)) {
+			throw new Error(`Invalid catalog ${label}.examples: expected array`)
+		}
+		const inputSchema = optionalSchemaObject(
+			m.inputSchema,
+			`${label}.inputSchema`,
+		)
+		const outputSchema = optionalSchemaObject(
+			m.outputSchema,
+			`${label}.outputSchema`,
+		)
+		models.push({
+			id: m.id,
+			provider: m.provider,
+			name: m.name,
+			description: m.description,
+			task: normalizeTask(m.task),
+			category: optionalString(m.category, `${label}.category`),
+			takes: parseMediaArray(m.takes, `${label}.takes`),
+			makes: parseMediaArray(m.makes, `${label}.makes`),
+			unitPrice: optionalNonNegativeNumber(m.unitPrice, `${label}.unitPrice`),
+			unit: optionalString(m.unit, `${label}.unit`),
+			defaultCredits: optionalNonNegativeNumber(
+				m.defaultCredits,
+				`${label}.defaultCredits`,
+			),
+			quotable: m.quotable,
+			popularityRank: optionalInt(m.popularityRank, `${label}.popularityRank`),
+			releasedAt: optionalString(m.releasedAt, `${label}.releasedAt`),
+			updatedAt: optionalString(m.updatedAt, `${label}.updatedAt`),
+			tags: m.tags as string[],
+			family: optionalString(m.family, `${label}.family`),
+			kind: optionalString(m.kind, `${label}.kind`),
+			license: optionalString(m.license, `${label}.license`),
+			fields: m.fields.map((f, j) => parseField(f, `${label}.fields[${j}]`)),
+			examples: m.examples.map((e, j) =>
+				parseExample(e, `${label}.examples[${j}]`),
+			),
+			...(inputSchema !== null ? { inputSchema } : {}),
+			...(outputSchema !== null ? { outputSchema } : {}),
+		})
+	}
+	return {
+		version: 1,
+		generatedAt,
 		models,
 	}
 }

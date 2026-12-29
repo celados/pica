@@ -7,7 +7,7 @@
 	},
 	"type": "module",
 	"scripts": {
-		"build": "vp build && bun run src/catalog/compile.ts && chmod +x dist/pica"
+		"build": "vp build && chmod +x dist/pica"
 	},
 	"dependencies": {
 		"@celados/argc": "^20.0.0",
