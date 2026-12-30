@@ -182,7 +182,7 @@ stateDiagram-v2
 - “没找到”不是“没发出”：返回项必有 `started_at`，排队中的请求很可能列不出来，请求体也可能缺失。所以一直是 `unknown`，只是超过 30 分钟后提示调用方可以自己决定。
 - 云端以尝试的 id 为幂等键：重发同一个 id 只回放原结论，包括失败。任务身份决定能否复用结果，尝试 id 决定是不是同一次提交，两者不混用。
 
-**唯一的付费重试入口：`pica job.retry <attempt>`。** 它不写进脚本，否则每次重跑都再付一次。
+**唯一的付费重试入口：`pica job.retry --attempt <attempt>`。** 它不写进脚本，否则每次重跑都再付一次。
 
 - 绑定到具体尝试并做条件更新，重复执行同一条命令不会误伤后来的尝试。
 - 只接受已经有结论或确实卡住的：`failed`、`unknown`、带 `trouble` 的、被接受超过 24 小时仍无结果的、字节丢失且 `source_url` 取不回的 `done`（厂商明确说没了，或取回的内容变了；只是连不上不算，下次再取）。正常进行中的拒绝；想要另一张用 `take`。
@@ -245,12 +245,12 @@ export default definePica({
 命令一共这些：
 
 ```text
-pica query --sql -      只读 SQL，看一切：模型与签名 spec(id)、任务、历史、文件、花费、账号、配置
-pica plan <file.js>     试运行：复用哪些、新建哪些、大约多少钱
-pica repl <file.js>     执行；短片段可用 --code -
-pica job.wait [job]…    等完并存好；不写 job 则收尾本机全部在途任务
-pica job.pull <job>…    等完，再把整个任务的文件导出到项目
-pica job.retry <attempt>  作废这次尝试，允许再付一次
+pica query --sql "…"           只读 SQL，看一切：模型与签名 spec(id)、任务、历史、文件、花费、账号、配置
+pica plan --code - < clip.js   试运行：复用哪些、新建哪些、大约多少钱
+pica repl --code - < clip.js   执行；短片段用 heredoc
+pica job.wait --jobs [job]…    等完并存好；不写 job 则收尾本机全部在途任务
+pica job.pull --jobs <job>…    等完，再把整个任务的文件导出到项目
+pica job.retry --attempt <attempt>  作废这次尝试，允许再付一次
 pica config.{init,check}
 pica auth.{login,logout}   只在用云端时需要
 ```
@@ -315,7 +315,7 @@ type Job<Response> = {
 
 - **`job.pull()` 是主要的导出方式**：全部文件写进 `<outDir>/<job>/`，按结果里的位置命名（`layers-2-image.png`），并附一份 `result.json`，其中的文件换成相对路径。图层的顺序、位置、文字识别因此和图片放在一起。给了目录就写到那里。
 - **只要一个文件，或要指定文件名**：`clip.result.video.pull('./out/hero.mp4')`。
-- **取以前的任务**：命令行用 `pica job.pull job_…`；脚本里用 `job('job_…')`，得到同样的 job，可以接着当输入。没做完就接着等，但绝不触发新的生成。
+- **取以前的任务**：命令行用 `pica job.pull --jobs job_…`；脚本里用 `job('job_…')`，得到同样的 job，可以接着当输入。没做完就接着等，但绝不触发新的生成。
 - 重复 pull 无害：内容相同就跳过。
 - **`file`、`job` 可以被脚本里的变量遮住**：`const job = await generate(…)` 是最自然的写法，不能报错。
 - **两处容易写错，当场提示**：把整个 job 当文件传，报错并指出该用 `job.result.<字段>`；同一轮用完全相同的参数调两次，提醒想要另一张要写 `{ take: 1 }`。
@@ -351,7 +351,8 @@ type Job<Response> = {
 - **终止时不丢回执**：先关闭发送资格，还在准备的调用不会再发出；已发出的提交用自己的限时信号，不随本轮取消，宿主等它存好回执再退出。argc 现在的 `stop()` 会取消全部并只等 250 毫秒，不能直接拿来用。
 - **没有时钟和随机数**：它们会让提示词每次不同，配合“超时就重跑”等于反复付费。运行前检查语法树，拒绝无参 `new Date()`、`Date.now`、`Math.random`、`crypto`，以及给 `Date`、`Math` 起别名。没有在运行环境里移除：沙箱没有 `globalThis`，也没有 `eval` 可绕，检查语法树就够，还能指出行列。
 - **脚本契约：重跑时输入要相同。** `pull` 不得覆盖本轮读过的文件；要固定旧素材，写 `file('sha256:…')`，不写本机绝对路径。
-- **重跑的是同一个文件，不是重新写一遍。** agent 重新输出脚本时多一个空格，提示词就变了，会再付一次。所以 `repl` 直接收脚本文件；从 stdin 传入的，本轮未完成时先存成文件，提示里给出可以原样执行的 `Next: pica repl <文件>`。
+- **重跑的是同一个文件，不是重新写一遍。** agent 重新输出脚本时多一个空格，提示词就变了，会再付一次。所以脚本写成文件，用 `--code - < 文件` 传入；本轮未完成时脚本会存一份副本，提示里给出可以原样执行的 `pica repl --code - < <副本>`。
+- **输入都有名字，没有位置参数。** 以后加字段不会破坏已有的调用；直接写值会报错，并给出正确写法。
 - **调用次数上限**调高到不妨碍正常批量。真超限时提示拆分脚本，不提示重跑，因为重跑同样会超限。
 
 **`plan` 是第二个 REPL 挂载点**，换一个宿主。它可以下载素材、查实时价格，不提交、不上传、不写文件。规则只有两条：
@@ -367,7 +368,7 @@ type Job<Response> = {
 
 ### SQL 视图与 `spec(id)`
 
-- 目录：`models`（含跨 provider 统一的 `task`、`takes`、`makes` 三列，后两列是输入、输出的媒介，只用于查找，不参与调用；同时直接带 `unit_price`、`unit`、`default_usd`（按模型默认参数调用一次的花费，建本机缓存时用与报价相同的计价算出，参数决定价格的为 null）、`default_credits`、`quotable`、`popularity_rank`、`released_at`、`updated_at`、`tags`、`family`、`kind`、`license` 便于单表筛选，不再另拆 `rates` 表；`unit_price` 为美元单价，`default_credits` 为积分计费厂商的默认请求估算积分）、`model_fields`（`dir`、`path`、`type`、`required`、`is_file`、`default_value`、`enum_values`、`description`）、`examples`（厂商自带的示例提示词与输入）、`models_fts`（对 `id`、名称、说明、标签、示例全文检索）、`model_schemas`（每个模型的原生 `inputSchema` / `outputSchema` JSON，供 `spec(id)` 与 `generate` 使用）。
+- 目录：`models`（含跨 provider 统一的 `task`、`takes`、`makes` 三列，后两列是输入、输出的媒介，只用于查找，不参与调用；同时直接带 `unit_price`、`unit`、`default_usd`（按模型默认参数调用一次的花费，建本机缓存时用与报价相同的计价算出；`hf` 的积分在查询时按配置里的 `usdPerCredit` 折算，两家可直接比价；参数决定价格的为 null）、`default_credits`、`quotable`、`popularity_rank`、`released_at`、`updated_at`、`tags`、`family`、`kind`、`license` 便于单表筛选，不再另拆 `rates` 表；`unit_price` 为美元单价，`default_credits` 为积分计费厂商的默认请求估算积分）、`model_fields`（`dir`、`path`、`type`、`required`、`is_file`、`default_value`、`enum_values`、`description`）、`examples`（厂商自带的示例提示词与输入）、`models_fts`（对 `id`、名称、说明、标签、示例全文检索）、`model_schemas`（每个模型的原生 `inputSchema` / `outputSchema` JSON，供 `spec(id)` 与 `generate` 使用）。
 - **`spec(id)` 同步 SQL 函数**：在 `SELECT`、`WHERE`、`ORDER BY`、`JOIN` 中均可调用，直接读取本机目录并用 `renderSpecs` 渲染 TypeScript 签名（带目录价格，单次查询内按 id 缓存）。直接写出的 id 不存在时报 `MODEL_NOT_FOUND` 并给出相近的 id（漏写 `fal:` 也认得）；从行里来的（例如历史任务用过、后来下架的模型）返回 `NULL`。限制只在输出阶段生效：单次查询结果超过 10 个不同签名时，只完整输出前 10 个，其余显示 id 并给出查下一批的 SQL，不报错。
 - 账本：`jobs`（提示词单独成列）、`attempts`、`files`（含本地 `path`）、`job_files`、`spend`、`jobs_fts`（对历史提示词全文检索）。
 - 账号：`accounts`（`id`、`provider`、`account`、`priority`、`plan`、`balance_usd`、`credits`、`usd_per_credit`、`state`、`trouble`），来自配置，余额在查询时实时向厂商读，不缓存；读不到的账号照样有一行，并写明原因。`id` 就是 `attempts.provider`，可以直接和 `spend` 连。余额经 `Provider.balance` 读取；fal 有文档的账单接口要专门权限，普通 key 用的是它网页后台那个接口（`rest.fal.ai/billing/user_balance`），失效时只影响这一列。美元和积分各占一列，不折算成一个数。

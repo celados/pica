@@ -32,7 +32,7 @@ ${ACCOUNTS_TABLE_SQL}
 ${CONFIG_TABLE_SQL}`,
 		examples: [
 			`# The parameters and response of a model you know, as TypeScript
-pica query "SELECT spec('fal:fal-ai/flux/schnell')"`,
+pica query --sql "SELECT spec('fal:fal-ai/flux/schnell')"`,
 			`# Find models and show their TypeScript declarations in one command
 pica query --sql - <<'SQL'
 SELECT id, spec(id) AS decl
@@ -43,16 +43,14 @@ LIMIT 3
 SQL`,
 			`# The cheapest models for a task across fal and hf, by what one default call costs
 pica query --sql - <<'SQL'
-SELECT m.id, m.name, coalesce(m.default_usd, m.default_credits * a.rate) AS usd
-FROM models m
-LEFT JOIN (SELECT provider, max(usd_per_credit) AS rate FROM accounts GROUP BY 1) a
-  ON a.provider = m.provider
-WHERE m.task = 'image-to-video' AND m.quotable = 1 AND usd <= 0.5
-ORDER BY usd
+SELECT id, name, default_usd
+FROM models
+WHERE task = 'image-to-video' AND default_usd IS NOT NULL
+ORDER BY default_usd
 LIMIT 20
 SQL`,
 			`# Models that edit an image by instruction (task image-to-image alone also holds filters and upscalers)
-pica query "SELECT id, name, default_usd FROM models WHERE takes LIKE '%image%' AND takes LIKE '%text%' AND makes LIKE '%image%' AND quotable = 1 ORDER BY popularity_rank LIMIT 10"`,
+pica query --sql "SELECT id, name, default_usd FROM models WHERE takes LIKE '%image%' AND takes LIKE '%text%' AND makes LIKE '%image%' AND quotable = 1 ORDER BY popularity_rank LIMIT 10"`,
 			`# Image models that take a mask (fal file field or hf medias role)
 pica query --sql - <<'SQL'
 SELECT m.id, m.name, f.path, f.enum_values
@@ -65,7 +63,7 @@ LIMIT 20
 SQL`,
 			`# Full-text search over model names, descriptions, tags and vendor examples
 pica query --sql - <<'SQL'
-SELECT m.id, m.name, m.task, m.default_usd, m.default_credits
+SELECT m.id, m.name, m.task, m.default_usd
 FROM models_fts f
 JOIN models m ON m.id = f.id
 WHERE models_fts MATCH '"transparent background"'
@@ -73,13 +71,13 @@ ORDER BY f.rank
 LIMIT 15
 SQL`,
 			`# Full-text search over past prompts on this machine
-pica query "SELECT j.id, j.model, j.prompt, j.cost_usd FROM jobs_fts f JOIN jobs j ON j.id = f.id WHERE jobs_fts MATCH 'boat' ORDER BY f.rank LIMIT 20"`,
+pica query --sql "SELECT j.id, j.model, j.prompt, j.cost_usd FROM jobs_fts f JOIN jobs j ON j.id = f.id WHERE jobs_fts MATCH 'boat' ORDER BY f.rank LIMIT 20"`,
 			`# Accounts: what is left, and what each spent today
-pica query "SELECT a.id, a.plan, a.balance_usd, a.credits, a.state, sum(s.usd) AS today_usd FROM accounts a LEFT JOIN spend s ON s.provider = a.id AND s.day = date('now', 'localtime') GROUP BY a.id ORDER BY a.provider, a.priority"`,
+pica query --sql "SELECT a.id, a.plan, a.balance_usd, a.credits, a.state, sum(s.usd) AS today_usd FROM accounts a LEFT JOIN spend s ON s.provider = a.id AND s.day = date('now', 'localtime') GROUP BY a.id ORDER BY a.provider, a.priority"`,
 			`# What applies in this folder, and which file says so
-pica query "SELECT * FROM config"`,
+pica query --sql "SELECT * FROM config"`,
 			`# Daily spend by model
-pica query "SELECT day, model, sum(usd) AS usd FROM spend GROUP BY day, model ORDER BY day DESC LIMIT 10"`,
+pica query --sql "SELECT day, model, sum(usd) AS usd FROM spend GROUP BY day, model ORDER BY day DESC LIMIT 10"`,
 		],
 		input: v.object({
 			sql: v.pipe(
@@ -91,7 +89,6 @@ pica query "SELECT day, model, sum(usd) AS usd FROM spend GROUP BY day, model OR
 			),
 		}),
 		stdin: 'sql',
-		positional: ['sql'],
 	},
 	async (ctx) =>
 		await executeQuery(ctx.input.sql, {
@@ -102,6 +99,16 @@ pica query "SELECT day, model, sum(usd) AS usd FROM spend GROUP BY day, model OR
 			addAccounts: async (db) => {
 				const { config } = await readConfig(process.cwd())
 				insertAccounts(db, await readAccounts(config))
+			},
+			usdPerCredit: async () => {
+				try {
+					const { config } = await readConfig(process.cwd())
+					const hf = config.providers.find((each) => each.kind === 'hf')
+					return hf?.usdPerCredit ?? null
+				} catch {
+					// Models can be looked up beside a broken config; `config` says why.
+					return null
+				}
 			},
 			addConfig: async (db) => {
 				insertConfig(db, await readConfig(process.cwd()))

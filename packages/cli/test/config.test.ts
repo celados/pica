@@ -280,6 +280,7 @@ export default definePica({
 		const all = await pica(
 			[
 				'query',
+				'--sql',
 				`SELECT a.id, a.priority, a.plan, a.balance_usd, a.credits, a.usd_per_credit, a.state, a.trouble, sum(s.usd) AS spent
 FROM accounts a LEFT JOIN spend s ON s.provider = a.id GROUP BY a.id ORDER BY a.provider, a.priority`,
 			],
@@ -329,6 +330,7 @@ FROM accounts a LEFT JOIN spend s ON s.provider = a.id GROUP BY a.id ORDER BY a.
 		const refused = await pica(
 			[
 				'query',
+				'--sql',
 				`SELECT a.state, a.trouble, (SELECT count(*) FROM models m WHERE m.provider = a.provider) AS n FROM accounts a WHERE a.provider = 'fal'`,
 			],
 			{ FAL_KEY: FAL_SECRET },
@@ -342,17 +344,31 @@ FROM accounts a LEFT JOIN spend s ON s.provider = a.id GROUP BY a.id ORDER BY a.
 		share()
 		const help = await pica(['query', '--help'], {})
 		const example =
-			/pica query --sql - <<'SQL'\n(SELECT m\.id, m\.name, coalesce[\s\S]*?)\nSQL/u
+			/pica query --sql - <<'SQL'\n(SELECT id, name, default_usd\n[\s\S]*?)\nSQL/u
 				.exec(help.stdout)![1]!
 				.replace('image-to-video', 'text-to-image')
-		const asked = await pica(['query', example], { FAL_KEY: FAL_SECRET })
+		const asked = await pica(['query', '--sql', example], {
+			FAL_KEY: FAL_SECRET,
+		})
 		const { rows } = Bun.YAML.parse(asked.stdout) as {
-			rows: { id: string; usd: number }[]
+			rows: { id: string; default_usd: number }[]
 		}
-		const usd = Object.fromEntries(rows.map((row) => [row.id, row.usd]))
+		const usd = Object.fromEntries(rows.map((row) => [row.id, row.default_usd]))
 		expect(usd['fal:acme/draw']).toBe(0.01)
 		// Half a credit at $0.05.
 		expect(usd['hf:draw']).toBe(0.025)
+
+		// The same beside past work, and without a price when the config is broken.
+		const price = "SELECT default_usd FROM models WHERE id = 'hf:draw'"
+		const beside = await pica(
+			['query', '--sql', `${price} AND id NOT IN (SELECT model FROM jobs)`],
+			{ FAL_KEY: FAL_SECRET },
+		)
+		expect(beside.stdout).toContain('0.025')
+		writeFileSync(join(dir, 'pica.config.ts'), 'export default 1')
+		const broken = await pica(['query', '--sql', price], {})
+		expect(broken).toMatchObject({ code: 0 })
+		expect(broken.stdout).toContain('default_usd: null')
 	})
 
 	test('the config table tells what applies here, which file says so, and no secret', async () => {
@@ -369,7 +385,7 @@ export default definePica({
 		const below = join(dir, 'below')
 		mkdirSync(below)
 		const asked = await pica(
-			['query', 'SELECT * FROM config'],
+			['query', '--sql', 'SELECT * FROM config'],
 			{ FAL_KEY: FAL_SECRET },
 			below,
 		)

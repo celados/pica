@@ -13,9 +13,9 @@ Running the script again reuses what is done and picks up what is not.
 
 ```sh
 export FAL_KEY=…                       # or a reference in pica.config.ts
-pica query "SELECT spec('fal:fal-ai/flux/schnell')"   # a model's own parameters
-pica repl hero.js                      # generate; run it again to pick it up
-pica query "SELECT id, prompt, cost_usd FROM jobs"
+pica query --sql "SELECT spec('fal:fal-ai/flux/schnell')"   # a model's own parameters
+pica repl --code - < hero.js              # generate; run it again to pick it up
+pica query --sql "SELECT id, prompt, cost_usd FROM jobs"
 ```
 
 Status: fal and Higgsfield, the model catalog, `plan`, `repl`, `job.*`, `query` and R2

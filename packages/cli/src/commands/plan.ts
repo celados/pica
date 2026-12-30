@@ -65,9 +65,9 @@ function planLease(signal: AbortSignal): Lease<unknown> {
 export default base.command(
 	{
 		description:
-			'Dry-run a script without paying and report what it would reuse, create and cost. From a file: `pica plan <file.js>`. Runs the script itself, with generate() answering from past work or with a placeholder. Lists each call in order as `hit` (done before, free), `running` (paid already), `known` (new) or `estimated` (new, and it follows a job that is not done, so a real run may ask for something else), with its quote and bound (or why it has no price) against perRunUsd and what is left of perDayUsd. Stops cleanly (exit 0) if the script reads a value that does not exist yet.',
+			'Dry-run a script without paying and report what it would reuse, create and cost. From a file: `pica plan --code - < clip.js`. Runs the script itself, with generate() answering from past work or with a placeholder. Lists each call in order as `hit` (done before, free), `running` (paid already), `known` (new) or `estimated` (new, and it follows a job that is not done, so a real run may ask for something else), with its quote and bound (or why it has no price) against perRunUsd and what is left of perDayUsd. Stops cleanly (exit 0) if the script reads a value that does not exist yet.',
 		examples: [
-			'pica plan clip.js',
+			'pica plan --code - < clip.js',
 			"pica plan --code - <<'EOF'\nconst still = await generate('fal:fal-ai/flux/schnell', { prompt: 'a paper boat' })\nawait generate('fal:fal-ai/ltx-video/image-to-video', { prompt: 'drifts away', image_url: still.result.images[0] })\nEOF",
 		],
 		input: v.object({ code: codeField }),

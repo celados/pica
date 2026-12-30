@@ -303,11 +303,11 @@ export function validateInput(
 export function adviceOf(stop: Stop, next: string): string {
 	switch (stop.code) {
 		case 'PENDING':
-			return `It goes on at the provider. Run the same again to pick it up, nothing is paid twice: ${next}`
+			return `Already paid and still being made. Go on with it, as often as it takes: ${next}`
 		case 'UNKNOWN_SUBMIT':
-			return `Run the same again later, it keeps looking for the request: ${next}\nTo give up on it and allow paying again: pica job.retry ${stop.attemptId}`
+			return `Run the same again later, it keeps looking for the request: ${next}\nTo give up on it and allow paying again: pica job.retry --attempt ${stop.attemptId}`
 		case 'CHECK_BY_HAND':
-			return `Look at the newest generations of that account on the provider's site. Only when it is not there, allow paying again: pica job.retry ${stop.attemptId}`
+			return `Look at the newest generations of that account on the provider's site. Only when it is not there, allow paying again: pica job.retry --attempt ${stop.attemptId}`
 		case 'ACCOUNT_REFUSED':
 			return `A person must fix the provider account (key or balance). Then run the same again: ${next}`
 		case 'BUDGET_EXCEEDED':
@@ -319,7 +319,7 @@ export function adviceOf(stop: Stop, next: string): string {
 		case 'PROVIDER_UNREACHABLE':
 			return `Nothing was sent. Run the same again: ${next}`
 		case 'BYTES_LOST':
-			return `To generate it again, and pay again: pica job.retry ${stop.attemptId}`
+			return `To generate it again, and pay again: pica job.retry --attempt ${stop.attemptId}`
 		case 'NOT_SENT':
 			return 'Run the script that asks for it.'
 		default: {

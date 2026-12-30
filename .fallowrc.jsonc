@@ -1,6 +1,8 @@
 {
 	"$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
 	"entry": ["harness.config.ts"],
+	// The cold exam runs an agent this machine has.
+	"ignoreBinaries": ["agy"],
 	// Fallow 4 defaults these dead-code rules to warn; keep them failing the gate.
 	"rules": {
 		"unused-file": "error",

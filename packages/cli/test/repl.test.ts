@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { FakeFal } from './fake-fal.ts'
+import { fromFile } from './from-file.ts'
 
 const BIN = join(import.meta.dir, '..', 'dist', 'pica')
 const PRELOAD = join(import.meta.dir, 'fal-preload.ts')
@@ -69,7 +70,7 @@ const pica = async (...args: string[]) => await start(args).done
 
 async function script(code: string) {
 	writeFileSync(join(dir, 'script.js'), code)
-	return await pica('repl', 'script.js')
+	return await pica('repl', ...fromFile('script.js'))
 }
 
 describe('a script that is run again', () => {
@@ -98,21 +99,23 @@ describe('a script that is run again', () => {
 	] as const)('picks up a run killed %s', async (_, fault) => {
 		fal[fault] = true
 		writeFileSync(join(dir, 'script.js'), TWO_STEPS)
-		const killed = start(['repl', 'script.js'])
+		const killed = start(['repl', ...fromFile('script.js')])
 		await fal.received(1)
 		await Bun.sleep(300)
 		killed.proc.kill('SIGKILL')
 		await killed.done
 		fal[fault] = false
-		expect(await pica('repl', 'script.js')).toMatchObject({ code: 0 })
+		expect(await pica('repl', ...fromFile('script.js'))).toMatchObject({
+			code: 0,
+		})
 		expect(fal.sent).toHaveLength(2)
 	})
 
 	test('shares its jobs with another run at the same time', async () => {
 		writeFileSync(join(dir, 'script.js'), TWO_STEPS)
 		const runs = await Promise.all([
-			pica('repl', 'script.js'),
-			pica('repl', 'script.js'),
+			pica('repl', ...fromFile('script.js')),
+			pica('repl', ...fromFile('script.js')),
 		])
 		expect(runs.map((each) => each.code)).toEqual([0, 0])
 		expect(fal.sent).toHaveLength(2)
@@ -130,9 +133,9 @@ catch { await generate('fal:acme/draw', { prompt: 'fallback' }) }
 			.done
 		expect(run.code).toBe(1)
 		expect(run.text).toContain('PENDING')
-		const file = /pica repl '?([^\s'"]+\.js)/u.exec(run.text)?.[1]
+		const file = /pica repl --code - < '?([^\s'"]+\.js)/u.exec(run.text)?.[1]
 		fal.working = false
-		const again = await pica('repl', file!)
+		const again = await pica('repl', ...fromFile(file!))
 		expect(again.text).toContain('finished')
 		expect(fal.sent.map((each) => each.input.prompt)).toEqual(['slow'])
 	})
@@ -233,6 +236,25 @@ await still.assets[0].pull('./clip.mp4')`)
 	})
 })
 
+describe('how a script comes in', () => {
+	test('a file on stdin runs; one without a name gets the call that does', async () => {
+		writeFileSync(join(dir, 'script.js'), '1 + 1')
+		expect(
+			(await start(['repl', '--code', '-'], { stdin: '1 + 1' }).done).text,
+		).toBe('2\n')
+		for (const command of ['repl', 'plan'])
+			expect(await pica(command, 'script.js')).toMatchObject({
+				code: 64,
+				text: expect.stringContaining(
+					`pica ${command} --code - < script.js`,
+				) as string,
+			})
+		expect((await pica('job.wait', 'job_a', 'job_b')).text).toContain(
+			'pica job.wait --jobs job_a --jobs job_b',
+		)
+	})
+})
+
 describe('commands', () => {
 	const ID = /job_[0-9a-z]{26}/u
 
@@ -242,14 +264,17 @@ describe('commands', () => {
 			join(dir, 'script.js'),
 			`await generate('fal:acme/draw', { prompt: 'a boat' })`,
 		)
-		const pending = await start(['repl', 'script.js'], { wait: 1 }).done
+		const pending = await start(['repl', ...fromFile('script.js')], { wait: 1 })
+			.done
 		const id = ID.exec(pending.text)![0]
 		const attempt = /att_[0-9a-f-]{36}/u.exec(pending.text)![0]
-		expect((await pica('job.retry', attempt)).text).toContain('still running')
+		expect((await pica('job.retry', '--attempt', attempt)).text).toContain(
+			'still running',
+		)
 
 		fal.working = false
 		expect((await pica('job.wait')).text).toContain('state: done')
-		const pulled = await pica('job.pull', id, '--dir', 'out')
+		const pulled = await pica('job.pull', '--jobs', id, '--dir', 'out')
 		expect(pulled).toMatchObject({ code: 0 })
 		expect(
 			readFileSync(join(dir, 'out', id, 'images-0.png')).length,
@@ -257,20 +282,25 @@ describe('commands', () => {
 
 		const found = await pica(
 			'query',
+			'--sql',
 			`SELECT j.prompt, j.state, j.cost_usd, f.path FROM jobs j
 			 JOIN job_files u ON u.job = j.id JOIN files f USING (sha256)`,
 		)
 		expect(found.text).toContain('a boat')
 		expect(found.text).toContain('cost_usd: 0.01')
-		expect((await pica('query', 'SELECT nope FROM jobs')).text).toContain(
-			'SQL_ERROR',
+		expect(
+			(await pica('query', '--sql', 'SELECT nope FROM jobs')).text,
+		).toContain('SQL_ERROR')
+		expect((await pica('job.retry', '--attempt', attempt)).text).toContain(
+			'it is done',
 		)
-		expect((await pica('job.retry', attempt)).text).toContain('it is done')
 		expect(fal.sent).toHaveLength(1)
 
 		// The bytes are fetched again as long as fal has them.
 		rmSync(join(dir, 'home', 'files'), { recursive: true })
-		expect((await pica('job.retry', attempt)).text).toContain('it is done')
+		expect((await pica('job.retry', '--attempt', attempt)).text).toContain(
+			'it is done',
+		)
 		expect(fal.sent).toHaveLength(1)
 	}, 20_000) // Ten processes one after another: slow on a busy machine.
 
@@ -292,6 +322,7 @@ export default definePica({ providers: [
 		expect(fal.sent).toHaveLength(1)
 		const { text } = await pica(
 			'query',
+			'--sql',
 			'SELECT provider, state, failure_kind FROM attempts ORDER BY claimed_at',
 		)
 		expect(text).toMatch(/fal:main.*account[^]*fal:second.*done/u)
@@ -307,6 +338,7 @@ export default definePica({ providers: [fal({ apiKey: 'env:FAL_KEY' })], budget:
 await generate('fal:acme/draw', { prompt: 'one' })
 await generate('fal:acme/draw', { prompt: 'two' })`)
 		expect(run.text).toContain('BUDGET_EXCEEDED')
+		expect(run.text).toContain('$0.01 of the $0.015 per run')
 		expect(fal.sent).toHaveLength(1)
 	})
 })

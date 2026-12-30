@@ -24,6 +24,7 @@ import type {
 } from '../ledger/ledger.ts'
 
 import { GateClosed } from '../ledger/ledger.ts'
+import { formatUsd } from '../money.ts'
 
 /** The world outside, so that a test can stop, reorder and crash it. */
 export type Machine = {
@@ -337,12 +338,11 @@ export class Run {
 		})
 		if (claim.kind === 'taken') return null
 		if (claim.kind === 'over_budget') {
-			const usd = (nano: number) => `$${(nano / 1e9).toFixed(2)}`
 			return this.#sealWith(
 				'BUDGET_EXCEEDED',
 				job.id,
 				replaces,
-				`${usd(claim.spentNanoUsd)} of the ${usd(claim.limitNanoUsd)} per ${claim.limit} is spent; this one is quoted at ${usd(prepared.price?.quote.nanoUsd ?? 0)}.`,
+				`${formatUsd(claim.spentNanoUsd)} of the ${formatUsd(claim.limitNanoUsd)} per ${claim.limit} is spent; this one is quoted at ${formatUsd(prepared.price?.quote.nanoUsd ?? 0)}.`,
 			)
 		}
 		return await this.#submit(

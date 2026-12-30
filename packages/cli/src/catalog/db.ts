@@ -178,6 +178,29 @@ function findMissingModelIds(dbPath: string, ids: readonly string[]): string[] {
 	}
 }
 
+/**
+ * One price to compare every model by: what the catalog has in credits counts
+ * in dollars at the rate this folder's config gives them.
+ */
+function priceInUsd(
+	db: Database,
+	catalog: 'main' | 'cat',
+	usdPerCredit: number | null,
+): void {
+	if (usdPerCredit === null) return
+	const columns = db
+		.query<{ name: string }, []>(`PRAGMA ${catalog}.table_info(models)`)
+		.all()
+		.map(({ name }) =>
+			name === 'default_usd'
+				? `coalesce(default_usd, round(default_credits * ${usdPerCredit}, 6)) AS default_usd`
+				: name,
+		)
+	db.run(
+		`CREATE TEMP VIEW models AS SELECT ${columns.join(', ')} FROM ${catalog}.models`,
+	)
+}
+
 type SpecFunctionHandle = {
 	renderedToId: Map<string, string>
 	close: () => void
@@ -301,6 +324,8 @@ type ExecuteQueryOptions = {
 	addAccounts: (db: Database) => Promise<void>
 	/** Writes what `pica.config.ts` says into the database; asked only when named. */
 	addConfig: (db: Database) => Promise<void>
+	/** What a Higgsfield credit costs here; asked for every question about models. */
+	usdPerCredit?: () => Promise<number | null>
 	/** Optional cache overrides (for tests). */
 	catalog?: EnsureCatalogOptions & {
 		checkIntervalMs?: number
@@ -486,10 +511,12 @@ async function runQuery(
 			}
 		}
 
+		const usdPerCredit = (await options.usdPerCredit?.()) ?? null
 		if (usage.usesLedger || loaded.size > 0) {
 			db = await openMemory()
 			// A plain path: SQLite on Linux is built without file: URIs.
 			db.query('ATTACH DATABASE ? AS cat').run(dbPath)
+			priceInUsd(db, 'cat', usdPerCredit)
 			db.run('PRAGMA query_only = ON;')
 			const metaRow = db
 				.query("SELECT value FROM cat.catalog_meta WHERE key = 'generated_at'")
@@ -497,6 +524,7 @@ async function runQuery(
 			snapshotAt = typeof metaRow?.value === 'string' ? metaRow.value : null
 		} else {
 			db = new Database(dbPath, { readonly: true, strict: true })
+			priceInUsd(db, 'main', usdPerCredit)
 			snapshotAt = readSnapshotAt(db)
 		}
 

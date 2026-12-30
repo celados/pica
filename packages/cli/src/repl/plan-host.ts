@@ -44,6 +44,7 @@ import {
 } from '../bench.ts'
 import { loadConfig } from '../config/load.ts'
 import { Ledger } from '../ledger/ledger.ts'
+import { formatUsd } from '../money.ts'
 import { dataDir } from '../paths.ts'
 import { machine } from '../run/machine.ts'
 import { mask } from '../secrets.ts'
@@ -758,18 +759,6 @@ export function createPlanHost(
 }
 
 // --- formatting --------------------------------------------------------------
-
-function formatUsd(nanoUsd: number): string {
-	if (nanoUsd === 0) return '$0'
-	const usd = nanoUsd / 1e9
-	if (usd >= 0.01) {
-		const fixed = usd.toFixed(6).replace(/0+$/u, '')
-		const dot = fixed.indexOf('.')
-		const decimals = dot === -1 ? 0 : fixed.length - dot - 1
-		return `$${decimals < 2 ? usd.toFixed(2) : fixed}`
-	}
-	return `$${usd.toFixed(6).replace(/0+$/u, '')}`
-}
 
 function detailOf(step: PlanStep): string {
 	switch (step.kind) {

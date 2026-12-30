@@ -18,5 +18,9 @@
   a time and every one must be noticed. A new safeguard gets a line there.
 - **A new provider passes `providerContract`** (`packages/testkit`) before anything
   is paid through it. A failing simulated world replays with `PICA_SEED=<n>`.
+- After changing help, hints, tables or commands, run `bun run exam`: two agents that
+  know nothing do real tasks for a few cents. Read `calls.jsonl` of what they missed
+  or did in a roundabout way; fix what the tool said, not the task.
+- Every input has a name: no positional arguments.
 - Team TypeScript rules → `~/workspace/docs/guide/typescript.md`; argc CLIs →
   `~/workspace/.agents/skills/argc-celados/SKILL.md`.

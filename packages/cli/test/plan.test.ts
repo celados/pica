@@ -12,6 +12,7 @@ import { join } from 'node:path'
 
 import { Ledger } from '../src/ledger/ledger.ts'
 import { FakeFal } from './fake-fal.ts'
+import { fromFile } from './from-file.ts'
 
 const BIN = join(import.meta.dir, '..', 'dist', 'pica')
 const PRELOAD = join(import.meta.dir, 'fal-preload.ts')
@@ -77,12 +78,12 @@ function snapshotLedger() {
 
 async function planScript(code: string) {
 	writeFileSync(join(dir, 'script.js'), code)
-	return await pica('plan', 'script.js')
+	return await pica('plan', ...fromFile('script.js'))
 }
 
 async function replScript(code: string) {
 	writeFileSync(join(dir, 'script.js'), code)
-	return await pica('repl', 'script.js')
+	return await pica('repl', ...fromFile('script.js'))
 }
 
 describe('pica plan', () => {
@@ -161,7 +162,8 @@ clip
 			join(dir, 'step1.js'),
 			`await generate('fal:acme/draw-exact', { prompt: 'slow boat', num_images: 1 })`,
 		)
-		const pending = await start(['repl', 'step1.js'], { wait: 1 }).done
+		const pending = await start(['repl', ...fromFile('step1.js')], { wait: 1 })
+			.done
 		expect(pending.code).toBe(1)
 		expect(pending.text).toContain('PENDING')
 		const sentBefore = fal.sent.length
@@ -396,6 +398,7 @@ const [a, b] = await Promise.all([
 
 		const spend = await pica(
 			'query',
+			'--sql',
 			'SELECT round(sum(cost_usd), 6) AS total FROM jobs',
 		)
 		expect(spend.code).toBe(0)
