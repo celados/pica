@@ -14,6 +14,7 @@ import type { Attempt } from '../ledger/ledger.ts'
 
 import { extractEdges } from '../boards/provenance.ts'
 import { BoardStore, traceStatus } from '../boards/store.ts'
+import { sourceMapOf, typicalTime } from './history.ts'
 
 type PublicAttempt = {
 	state: Attempt['state']
@@ -93,6 +94,7 @@ export class Reader {
 		const db = this.ledger
 		const latest = this.boards.latest(board)
 		const status = traceStatus(trace)
+		const durations = new Map<string, number | null>()
 		const steps = this.boards.nodes(id).map((node): Step => {
 			const parents = new Set<string>()
 			for (const { from, fromSha256: hash } of extractEdges(
@@ -144,6 +146,12 @@ export class Reader {
 						: a.state === 'claimed'
 							? 'waiting'
 							: 'running'
+			if (
+				db &&
+				(state === 'running' || state === 'trouble') &&
+				!durations.has(node.model)
+			)
+				durations.set(node.model, typicalTime(db, node.model))
 			const parameters = Object.fromEntries(
 				Object.entries({
 					...node.params,
@@ -171,6 +179,7 @@ export class Reader {
 				reason: node.unpricedReason,
 				cost: reused ? null : (a?.cost ?? null),
 				reused,
+				typical: durations.get(node.model) ?? null,
 				started: a?.claimed_at ?? null,
 				ended: a?.settled_at ?? null,
 				state,
@@ -190,6 +199,7 @@ export class Reader {
 			name: trace.name,
 			command: trace.command,
 			code: trace.code,
+			source: sourceMapOf(trace.code, this.boards.previousCode(id)),
 			status,
 			latest: latest === id ? null : latest,
 			budget: trace.perRunNanoUsd,

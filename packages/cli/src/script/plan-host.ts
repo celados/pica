@@ -50,7 +50,7 @@ import {
 	parseJobSource,
 } from '../boards/provenance.ts'
 import { TraceRecorder } from '../boards/recorder.ts'
-import { extractStatements, titleOf } from '../boards/statements.ts'
+import { extractStatements, nextSite, titleOf } from '../boards/statements.ts'
 import { openCatalog } from '../catalog/merged.ts'
 import { loadConfig } from '../config/load.ts'
 import { Ledger } from '../ledger/ledger.ts'
@@ -682,6 +682,7 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 	const unfinishedQuotes = (turn.state.unfinishedQuotes ??= new Map())
 	const runWork = async (): Promise<unknown> => {
 		const callSeq = ++turn.callSeq
+		const stmt = nextSite(turn.statements[call.statement])
 		const taintedAtCall = turn.tainted
 		const prevReg = turn.registerChain
 		const regDone = Promise.withResolvers<void>()
@@ -759,7 +760,6 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 				return existing.wire
 			}
 
-			const stmt = turn.statements[call.statement] ?? null
 			const allowedUnpriced =
 				turn.env.config.budget.allowUnpriced.includes(model)
 			const attempt = hasPlaceholder ? null : turn.env.ledger.current(id)

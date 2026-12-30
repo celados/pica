@@ -1,5 +1,7 @@
 import type { Snapshot, Step } from './protocol.ts'
 
+import { commonTitle } from './choices.ts'
+
 type Group = { id: string; column: number; steps: Step[] }
 type Box = { x: number; y: number; w: number; h: number }
 const head = 26
@@ -125,7 +127,8 @@ export function layout(page: Pick<Snapshot, 'steps' | 'inputs'>, room: number) {
 				boxes.set(s.id, { x: cx, y, w, h })
 				cx += w + gap
 			}
-			y += h + 79
+			y +=
+				h + 79 + (group.steps.length > 1 && !commonTitle(group.steps) ? 24 : 0)
 			bottom = Math.max(bottom, y - head)
 		}
 		x += sizes[i]! + columnGap
@@ -167,6 +170,7 @@ export function layout(page: Pick<Snapshot, 'steps' | 'inputs'>, room: number) {
 					(s) => s.state === 'running' || s.state === 'trouble',
 				)
 				edges.push({
+					statement: step.statement,
 					id: parent + '>' + (common ? group.id : step.id),
 					d,
 					live,

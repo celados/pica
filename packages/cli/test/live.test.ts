@@ -410,3 +410,29 @@ test('a long result hides neither the link nor what the person said', async () =
 	expect(answer.out).toContain('nothing to run again')
 	expect(answer.out).toContain('row 1')
 }, 10000)
+
+test('both commands preserve per-call comments and a handover without a choice names the unpicked group', async () => {
+	const script = `const [wide, street, window]=await Promise.all([
+ // Front
+ generate('fal:acme/draw',{prompt:'far'}),
+ generate('fal:acme/draw',{prompt:'close'}),
+ // Glass
+ generate('fal:acme/draw',{prompt:'near'})])`
+	for (const verb of ['plan', 'run']) {
+		const answer = await start(verb, script).done
+		const url = urlOf(answer.out)
+		const page = await state(url)
+		expect(page.steps.map((s) => [s.prompt, s.title])).toEqual([
+			['far', 'Front'],
+			['close', 'street'],
+			['near', 'Glass'],
+		])
+		if (verb === 'run') {
+			await edit(url, { kind: 'hand', revision: 0 })
+			const receipt = await review('live', '', (await state(url)).review!.id)
+			expect(receipt.out).toContain(
+				'No pick among 3 candidates: Front / street / Glass',
+			)
+		}
+	}
+}, 10000)

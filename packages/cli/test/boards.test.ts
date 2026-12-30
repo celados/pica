@@ -25,7 +25,11 @@ import {
 	formatSourceLabel,
 	recordedFile,
 } from '../src/boards/provenance.ts'
-import { extractStatements, titleOf } from '../src/boards/statements.ts'
+import {
+	extractStatements,
+	nextSite,
+	titleOf,
+} from '../src/boards/statements.ts'
 import {
 	BoardStore,
 	defaultBoardName,
@@ -1049,4 +1053,50 @@ export default definePica({
 			"file('./hero.png')",
 		)
 	})
+})
+
+test('candidate titles follow direct calls and bindings, never guesses about helper invocations', async () => {
+	const stmts =
+		await extractViaRepl(`const [wide, street, window] = await Promise.all([
+ // Front
+ generate('img',{}),
+ generate('img',{}),
+ /* Glass */
+ generate('img',{})])
+ const {night:moon,day:sun} = {
+ // Daylight
+ day: await generate('img',{}),
+ night: await generate('img',{})}
+ const [a,b] = await Promise.all([1,2].map(n=>generate('img',{n})))
+ const [c,d]=await Promise.all([
+ // Not the helper
+ generate('img',{}),helper()])
+ const e=await
+ // Rain
+ generate('img',{})
+ const [
+ // Silhouette
+ lead,other
+ ] = await Promise.all([generate('img',{}),generate('img',{})])`)
+	const read = (i: number) => {
+		const stmt = nextSite(stmts[i])
+		return [stmt?.variable, titleOf(stmt, { prompt: 'fallback' })]
+	}
+	expect([read(0), read(0), read(0)]).toEqual([
+		['wide', 'Front'],
+		['street', 'street'],
+		['window', 'Glass'],
+	])
+	expect([read(1), read(1)]).toEqual([
+		['sun', 'Daylight'],
+		['moon', 'moon'],
+	])
+	expect([read(2), read(2), read(3), read(3)]).toEqual(
+		Array(4).fill([null, 'fallback']),
+	)
+	expect(read(4)).toEqual(['e', 'Rain'])
+	expect([read(5), read(5)]).toEqual([
+		['lead', 'Silhouette'],
+		['other', 'other'],
+	])
 })

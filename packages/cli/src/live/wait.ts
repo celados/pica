@@ -4,6 +4,7 @@ import * as v from 'valibot'
 
 import type { Mark } from '../../../live/src/protocol.ts'
 
+import { commonTitle, unpicked } from '../../../live/src/choices.ts'
 import { groupsOf } from '../../../live/src/layout.ts'
 import { BoardStore } from '../boards/store.ts'
 import { dataDir } from '../paths.ts'
@@ -64,6 +65,18 @@ function summary(
 	const lines = ['Review ' + id + ': ' + counts]
 	let unmarked = 0
 	for (const group of groupsOf(page.steps)) {
+		const missing = unpicked(group.steps, marks)
+		if (missing)
+			lines.push(
+				'No pick among ' +
+					missing +
+					' candidates: ' +
+					(commonTitle(group.steps) ??
+						group.steps.map((s) => s.title || s.model).join(' / ')) +
+					' (line ' +
+					(group.steps[0]!.line ?? '?') +
+					')',
+			)
 		for (const [i, step] of group.steps.entries()) {
 			const node = nodes.find((n) => String(n.seq) === step.id)!
 			const label =

@@ -517,6 +517,19 @@ export class BoardStore {
 		)
 	}
 
+	previousCode(traceId: string) {
+		return (
+			this.#db
+				.query<
+					{ code: string },
+					[string]
+				>(`SELECT p.code FROM trace t JOIN trace p ON p.board_id=t.board_id
+ WHERE t.id=? AND (p.started_at,p.rowid)<(t.started_at,t.rowid)
+ ORDER BY p.started_at DESC,p.rowid DESC LIMIT 1`)
+				.get(traceId)?.code ?? null
+		)
+	}
+
 	page(boardId: string, traceId: string) {
 		const row = this.#db
 			.query<TraceRow & { name: string }, [string, string]>(

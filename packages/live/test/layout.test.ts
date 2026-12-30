@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 
 import type { Step } from '../src/protocol.ts'
 
+import { unpicked } from '../src/choices.ts'
 import { description, groupsOf, layout } from '../src/layout.ts'
 
 function step(id: string, statement: number, parents: string[] = []): Step {
@@ -18,6 +19,7 @@ function step(id: string, statement: number, parents: string[] = []): Step {
 		reason: null,
 		cost: null,
 		reused: false,
+		typical: null,
 		started: null,
 		ended: null,
 		state: 'planned',
@@ -75,4 +77,36 @@ test('sources are averaged and colliding rows pushed down', () => {
 	const y = (id: string) => boxes.get(id)!.y
 	expect(y('c')).toBe((y('a') + y('b')) / 2)
 	expect(y('d')).toBeGreaterThan(y('c') + boxes.get('c')!.h)
+})
+
+test('a note, a drop and a pick in a different group all leave the choice open', () => {
+	const steps = [step('1', 0), step('2', 0), step('3', 0)]
+	for (const s of steps) s.state = 'done'
+	const note = { seq: 1, pointer: null, verdict: null, note: 'more fog' }
+	expect(unpicked(steps, [])).toBe(3)
+	expect(
+		unpicked(steps, [
+			note,
+			{ ...note, seq: 2, verdict: 'drop' },
+			{ ...note, seq: 4, verdict: 'pick' },
+		]),
+	).toBe(3)
+	expect(
+		unpicked(steps, [{ ...note, pointer: '/images/0', verdict: 'pick' }]),
+	).toBe(0)
+	expect(unpicked([steps[0]!], [])).toBe(0)
+	const pair = {
+		...steps[0]!,
+		outputs: ['/a', '/b'].map((pointer) => ({
+			hash: 'hash',
+			type: 'image/png',
+			bytes: null,
+			ratio: null,
+			pointer,
+		})),
+	}
+	expect(unpicked([pair], [])).toBe(2)
+	expect(unpicked([pair], [{ ...note, pointer: '/a', verdict: 'pick' }])).toBe(
+		0,
+	)
 })

@@ -1,5 +1,6 @@
 import { Button } from '@celados/glaze/button'
 import {
+	createEffect,
 	createMemo,
 	createSignal,
 	For,
@@ -11,6 +12,7 @@ import {
 
 import type { Media, Step } from './protocol.ts'
 
+import { synchronize } from './playback.ts'
 import { Actions, type Desk } from './review.tsx'
 import { Wax } from './wax.tsx'
 import { elapsed, file, price, t } from './words.ts'
@@ -35,6 +37,51 @@ function target(item: Item) {
 				: null,
 	}
 }
+function Playback(props: { stage: () => HTMLElement; count: number }) {
+	const [playing, setPlaying] = createSignal(false)
+	const [duration, setDuration] = createSignal(0)
+	let bar!: HTMLInputElement
+	let controls: ReturnType<typeof synchronize>
+	createEffect(
+		() => props.count,
+		() => {
+			const clips = Array.from(
+				props.stage().querySelectorAll<HTMLVideoElement>('.pair video'),
+			)
+			controls = synchronize(
+				clips,
+				(active, time, length) => {
+					setPlaying(active)
+					setDuration(length)
+					bar.value = String((time / length) * 1000)
+				},
+				!matchMedia('(prefers-reduced-motion: reduce)').matches,
+			)
+			return () => controls.dispose()
+		},
+	)
+	return (
+		<div class="play">
+			<button disabled={!duration()} onClick={() => controls.toggle()}>
+				{playing() ? t('暂停', 'Pause') : t('播放', 'Play')}
+			</button>
+			<input
+				ref={bar}
+				disabled={!duration()}
+				aria-label={t('进度', 'Playback position')}
+				type="range"
+				min="0"
+				max="1000"
+				value="0"
+				onInput={(e) =>
+					controls.seek((e.currentTarget.valueAsNumber * duration()) / 1000)
+				}
+			/>
+			<span>{elapsed(duration() * 1000)}</span>
+		</div>
+	)
+}
+
 export function Viewer(props: {
 	desk: Desk
 	list: Item[]
@@ -51,6 +98,7 @@ export function Viewer(props: {
 				i.media?.type.startsWith('video/'),
 		)
 	const mark = (item: Item) => props.desk.find(target(item))?.verdict
+	let stage!: HTMLDivElement
 	let dialog!: HTMLDialogElement
 	const position = createMemo(() =>
 		props.list.findIndex(
@@ -96,7 +144,7 @@ export function Viewer(props: {
 			}}
 		>
 			<div class="look">
-				<div class="stage">
+				<div ref={stage} class="stage">
 					<div class={{ view: true, compare: compare() }}>
 						<Show
 							when={compare()}
@@ -163,6 +211,14 @@ export function Viewer(props: {
 							</For>
 						</Show>
 					</div>
+					<Show
+						when={
+							compare() &&
+							props.list.some((item) => item.media?.type.startsWith('video/'))
+						}
+					>
+						<Playback count={props.list.length} stage={() => stage} />
+					</Show>
 					<Show when={props.list.length > 1}>
 						<nav class="film">
 							<For each={props.list} keyed={false}>

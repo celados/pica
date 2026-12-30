@@ -28,7 +28,7 @@ import {
 } from '../bench.ts'
 import { parseFileSource, parseJobSource } from '../boards/provenance.ts'
 import { TraceRecorder } from '../boards/recorder.ts'
-import { extractStatements, titleOf } from '../boards/statements.ts'
+import { extractStatements, nextSite, titleOf } from '../boards/statements.ts'
 import { exportFile, exportJob } from '../export.ts'
 import { mask } from '../secrets.ts'
 import {
@@ -199,6 +199,7 @@ async function generate(
 	const turn = call.context
 	// Assign call-order seq immediately so independent calls never wait in line.
 	const candidateSeq = ++turn.nextSeq
+	const stmt = nextSite(turn.statements[call.statement])
 	const { model, params, take } = parseGenerateArgs(args)
 	const resolved = await resolveParams(
 		turn.files,
@@ -234,7 +235,6 @@ async function generate(
 
 	const { recorder } = turn
 	if (recorder) {
-		const stmt = turn.statements[call.statement] ?? null
 		const statement = Number.isInteger(call.statement) ? call.statement : null
 		const line = stmt?.line ?? null
 		const variable = stmt?.variable ?? null

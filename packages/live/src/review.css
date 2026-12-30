@@ -227,6 +227,7 @@
 	position: relative;
 }
 .view.compare {
+	padding: 8px;
 	display: flex;
 	overflow: auto;
 	align-items: center;
@@ -247,8 +248,9 @@
 	max-height: 70vh;
 }
 .pair[aria-current='true'] {
-	outline: 2px solid var(--ink);
-	outline-offset: 5px;
+	box-shadow:
+		0 0 0 3px var(--well),
+		0 0 0 5px var(--ink);
 }
 @media (prefers-reduced-motion: reduce) {
 	.wax path {
@@ -285,4 +287,91 @@
 }
 .side .said {
 	overflow-wrap: anywhere;
+}
+.candidateName {
+	margin: 7px 0 0;
+	line-height: 18px;
+	font-size: 13px;
+	font-weight: 500;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.shot .candidate {
+	opacity: 1;
+}
+.shot .candidate .pick {
+	font-weight: 550;
+	padding: 3px 8px;
+}
+.pick span {
+	font-size: 1.1em;
+	line-height: 1;
+}
+@media (hover: hover) {
+	.shot:not(:hover):not(:focus-within) .candidate button:not(.pick) {
+		position: absolute;
+		opacity: 0;
+		pointer-events: none;
+	}
+}
+.side .act .pick {
+	background: var(--solid);
+	color: var(--on-solid);
+	font-weight: 600;
+	flex: 1;
+}
+.side .act .pick[aria-pressed='true'] {
+	background: var(--well);
+	color: var(--ink);
+}
+.side .act button {
+	white-space: nowrap;
+}
+@media (prefers-color-scheme: dark) {
+	:root {
+		--table: #1c1c1c;
+		--card: #292929;
+		--pop: #2d2d2d;
+		--well: #141414;
+		--ink: #f0f0f0;
+		--soft: #a6a6a6;
+		--line: #3d3d3d;
+		--edge: #5c5c5c;
+		--wax: #ff5d58;
+		--solid: #f0f0f0;
+		--on-solid: #1d1d1d;
+		--print: 0 0 0 1px #ffffff14;
+		color-scheme: dark;
+	}
+}
+.saveError {
+	color: var(--table);
+}
+.say input {
+	color: var(--ink);
+}
+.play {
+	display: flex;
+	align-items: center;
+	gap: 16px;
+	width: min(460px, 100%);
+	margin: 14px auto 0;
+	font-variant-numeric: tabular-nums;
+}
+.play input {
+	accent-color: var(--ink);
+	flex: 1;
+	min-width: 0;
+	cursor: pointer;
+}
+.play button {
+	min-width: 54px;
+	background: var(--pop);
+	padding: 5px 10px;
+	border-radius: 8px;
+	box-shadow: var(--print);
+}
+.play span {
+	color: var(--soft);
 }
