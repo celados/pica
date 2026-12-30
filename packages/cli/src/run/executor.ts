@@ -965,33 +965,15 @@ export class Run {
 	async #missingBytes(
 		attempt: Attempt & { state: 'done' },
 	): Promise<Outcome | null> {
-		const { files, ledger, storage } = this.#o
+		const { files, ledger } = this.#o
 		for (const sha256 of filesOf(attempt.result)) {
 			if (await files.has(sha256)) continue
 			let storageError: string | null = null
-			if (storage) {
-				try {
-					const body = await storage.get(sha256, this.#abort.signal)
-					if (body !== null) {
-						const facts = ledger.file(sha256)
-						if (facts) {
-							await files.put(
-								sha256,
-								body,
-								{ contentType: facts.contentType, size: facts.size },
-								this.#abort.signal,
-							)
-							ledger.addCopy(sha256, storage.id, this.#o.machine.now())
-							continue
-						}
-						await body.cancel().catch(() => {})
-					} else {
-						ledger.deleteCopy(sha256, storage.id)
-					}
-				} catch (error) {
-					if (this.#over()) return this.#pending(attempt.jobId, attempt)
-					storageError = messageOf(error)
-				}
+			try {
+				if (await this.#restoreFromStorage(sha256)) continue
+			} catch (error) {
+				if (this.#over()) return this.#pending(attempt.jobId, attempt)
+				storageError = messageOf(error)
 			}
 			const source = ledger.sourceOf(sha256)
 			const contentType = ledger.file(sha256)?.contentType
@@ -1013,6 +995,17 @@ export class Run {
 						)
 						if (refreshed.kind === 'restored') restored = true
 						else if (refreshed.kind === 'stop') return refreshed.outcome
+						// Asking took seconds: another run may have brought it since.
+						else if (await files.has(sha256)) restored = true
+						else {
+							storageError = null
+							try {
+								restored = await this.#restoreFromStorage(sha256)
+							} catch (error) {
+								if (this.#over()) return this.#pending(attempt.jobId, attempt)
+								storageError = messageOf(error)
+							}
+						}
 					} else if (fetched.kind === 'refused') {
 						fetchFailed = fetched.message
 					}
@@ -1046,6 +1039,30 @@ export class Run {
 			)
 		}
 		return null
+	}
+
+	/** False when storage has no such file; throws when it does not answer. */
+	async #restoreFromStorage(sha256: string): Promise<boolean> {
+		const { files, ledger, machine, storage } = this.#o
+		if (!storage) return false
+		const body = await storage.get(sha256, this.#abort.signal)
+		if (body === null) {
+			ledger.deleteCopy(sha256, storage.id)
+			return false
+		}
+		const facts = ledger.file(sha256)
+		if (!facts) {
+			await body.cancel().catch(() => {})
+			return false
+		}
+		await files.put(
+			sha256,
+			body,
+			{ contentType: facts.contentType, size: facts.size },
+			this.#abort.signal,
+		)
+		ledger.addCopy(sha256, storage.id, machine.now())
+		return true
 	}
 
 	async #refetchDoneFile(
