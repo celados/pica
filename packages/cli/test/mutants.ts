@@ -422,7 +422,14 @@ async function tryNext(): Promise<void> {
 		trouble.push(`stale: "${breaks}" must match ${file} once; update it`)
 	} else {
 		const run = Bun.spawn(
-			['bun', 'test', '--preload', join(import.meta.dir, 'mutate.ts'), test],
+			[
+				'bun',
+				'test',
+				...['testkit/test/own-home.ts', 'cli/test/mutate.ts'].flatMap(
+					(each) => ['--preload', join(packages, each)],
+				),
+				test,
+			],
 			{
 				cwd: packages,
 				env: { ...process.env, PICA_MUTANT: JSON.stringify(mutant) },
