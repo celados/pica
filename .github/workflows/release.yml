@@ -1,0 +1,77 @@
+# Releases pica when "version" in packages/cli/package.json changes on main: tags
+# v<version> and attaches the Bun bundle `pica` with its checksum `pica.sha256`.
+# install.sh and `hq tool.update` install that asset.
+# Idempotent: a release is done once a published (non-draft) release exists for
+# the tag; a run that finds a tag without release, or a draft, finishes it.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - packages/cli/package.json
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+# Releases cut tags: queue them instead of cancelling, so a superseded run
+# never leaves a half-published version.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: celados-linux
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version packages/cli/package.json)
+          tag="v$version"
+          draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo missing)
+          echo "version $version, release state: $draft"
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            [ "$draft" = false ] && echo "due=false" || echo "due=true"
+          } >> "$GITHUB_OUTPUT"
+      - if: steps.version.outputs.due == 'true'
+        uses: ./.github/actions/setup-bun
+        with:
+          bun-version: '1.4.5'
+      - if: steps.version.outputs.due == 'true'
+        run: bun install --frozen-lockfile
+      - if: steps.version.outputs.due == 'true'
+        run: bun run check
+      - name: Publish the release
+        if: steps.version.outputs.due == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd packages/cli/dist
+          test "$(./pica --version)" = "$VERSION"
+          sha256sum pica > pica.sha256
+          # A tag on another commit means the version was not raised.
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null || true)
+          if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "Tag $TAG already exists on $tagged, not on $GITHUB_SHA."
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" pica pica.sha256 --clobber
+            gh release edit "$TAG" --draft=false
+          else
+            gh release create "$TAG" pica pica.sha256 --generate-notes --target "$GITHUB_SHA" --title "$TAG"
+          fi

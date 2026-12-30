@@ -18,10 +18,19 @@ pica repl hero.js                      # generate; run it again to pick it up
 pica query "SELECT id, prompt, cost_usd FROM jobs"
 ```
 
-Status: `peek`, `repl`, `job.*` and `query` work with fal. The model catalog, `plan`,
-R2 and Pica Cloud are the next phases of
-[the proposal](docs/proposals/2026-12-29-pica-standalone.md). Until the last one the
-`pica` on team machines is still the one in Delta (`apps/pica/cli`).
+Status: fal and Higgsfield, the model catalog, `plan`, `repl`, `job.*`, `query` and R2
+work. Pica Cloud is the next phase of
+[the proposal](docs/proposals/2026-12-29-pica-standalone.md).
+
+## Install
+
+`hq tool.update "{ tools: ['pica'] }"`, or [`install.sh`](install.sh): the latest
+release as one Bun bundle in `~/.local/bin`. The team's accounts are in
+`~/workspace/config/pica/pica.config.ts`, linked from `~/.pica/pica.config.ts`.
+
+Raising `version` in [`packages/cli/package.json`](packages/cli/package.json) on `main`
+releases it ([`release.yml`](.github/workflows/release.yml)). The CLI of the cloud
+service in Delta is installed as `pica-cloud`.
 
 ## Packages
 
@@ -31,6 +40,10 @@ R2 and Pica Cloud are the next phases of
 - [`packages/fal`](packages/fal) (`@celados/pica-fal`): the fal provider: queue,
   uploads, native schemas, request lookup, webhooks, billing, and price formulas for
   endpoints whose unit price alone cannot quote a request.
+- [`packages/higgsfield`](packages/higgsfield) (`@celados/pica-higgsfield`): the
+  Higgsfield provider, through an account signed in to `mcpx`.
+- [`packages/catalog`](packages/catalog): collects the model catalog in CI and
+  publishes it.
 - [`packages/cli`](packages/cli): the `pica` command.
 
 Pica Cloud (organizations, credits, the web pages) lives in Delta's `apps/pica`.

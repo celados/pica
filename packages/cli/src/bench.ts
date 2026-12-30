@@ -25,6 +25,7 @@ import {
 	maybeSpawnBackgroundRefresh,
 } from './catalog/cache.ts'
 import { lookupCatalogModel } from './catalog/db.ts'
+import { ConfigError } from './config/define.ts'
 import { loadConfig } from './config/load.ts'
 import { LocalFiles } from './files/local.ts'
 import { R2Storage } from './files/r2.ts'
@@ -32,7 +33,7 @@ import { Ledger } from './ledger/ledger.ts'
 import { cacheDir, dataDir } from './paths.ts'
 import { Run } from './run/executor.ts'
 import { machine } from './run/machine.ts'
-import { readSecret } from './secrets.ts'
+import { mask, readSecret } from './secrets.ts'
 import { similarModelsInCatalog } from './similar.ts'
 
 /** How long one command waits for results, below the two minutes agents allow. */
@@ -128,6 +129,18 @@ async function requireKey(config: PicaConfig, prefix: string) {
 			hint: 'Set it, or point apiKey in pica.config.ts at it (env:, file: or latch://).',
 		})
 	})
+}
+
+/** The config, or what is wrong with it said as a command's own failure. */
+export async function readConfig(cwd: string) {
+	try {
+		return await loadConfig(cwd)
+	} catch (error) {
+		if (!(error instanceof ConfigError)) throw error
+		throw domainError('INVALID_CONFIG', mask(error.message), {
+			hint: 'Fix pica.config.ts (pica @doc.peek config.d.ts).',
+		})
+	}
 }
 
 /** Everything one command works with: the machine's ledger and files, the project's config. */

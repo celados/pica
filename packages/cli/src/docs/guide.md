@@ -10,8 +10,9 @@ description: Generate with a script that can be run again, find past work with S
 
 Run `pica config.init` to write a `pica.config.ts` from what this machine already
 has (`FAL_KEY` and `mcpx` Higgsfield accounts), then `pica config.check` to verify
-every account and storage with free reads. Without a `pica.config.ts`, `FAL_KEY`
-in the environment is enough to start. See `pica @doc.peek config.d.ts` for all
+every account and storage with free reads. Accounts a whole team or machine shares
+go into `~/.pica/pica.config.ts`; a project's own file then holds only what differs.
+Without either, `FAL_KEY` in the environment is enough to start. See `pica @doc.peek config.d.ts` for all
 options, including R2.
 
 ## Find a model and its parameters
@@ -75,6 +76,9 @@ await clip.result.video.pull('./public/boat.mp4')
   to `mcpx`. Both, and several accounts of one, are declared in `pica.config.ts`.
 - With several accounts the next one gets a request only when the one before certainly
   refused it. The result belongs to all of them.
+- `pica query "SELECT * FROM accounts"` reads what is left on each account now, in
+  dollars (`fal`) or credits (`hf`), and why one is not ready. `accounts.id` joins
+  `spend.provider`.
 - A Higgsfield request whose answer is lost cannot be found again by Pica: it stops
   with `CHECK_BY_HAND` instead of paying twice.
 

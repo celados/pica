@@ -13,6 +13,18 @@ export function dataDir(): string {
 }
 
 /**
+ * The accounts and budget every project on this machine starts from:
+ * `~/.pica/pica.config.ts`, often a link to a file a team shares.
+ */
+export function sharedConfigPath(): string {
+	const own = process.env.PICA_HOME
+	return join(
+		own && isAbsolute(own) ? own : join(homedir(), '.pica'),
+		'pica.config.ts',
+	)
+}
+
+/**
  * Where the deletable model catalog cache lives (`$XDG_CACHE_HOME/pica`).
  * Respects `PICA_CACHE_DIR` first, then `XDG_CACHE_HOME`, then `PICA_HOME/cache`
  * (so isolated test homes stay self-contained), then `~/.cache/pica`.

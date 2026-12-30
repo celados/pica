@@ -1,4 +1,9 @@
-import type { Polled, Submitted, Ticket } from '@celados/pica-core/provider'
+import type {
+	Balance,
+	Polled,
+	Submitted,
+	Ticket,
+} from '@celados/pica-core/provider'
 
 import { canonical } from '@celados/pica-core/canonical'
 import { sha256Hex } from '@celados/pica-core/digest'
@@ -14,6 +19,7 @@ import { extractFalDelivery } from './delivery.ts'
 
 export const FAL_QUEUE_BASE = 'https://queue.fal.run'
 const API_BASE = 'https://api.fal.ai/v1'
+const FAL_BALANCE_URL = 'https://rest.fal.ai/billing/user_balance'
 const REST_BASE = 'https://rest.fal.ai'
 const JWKS_URL = 'https://rest.fal.ai/.well-known/jwks.json'
 const JWKS_TTL_MS = 24 * 60 * 60 * 1000
@@ -233,6 +239,40 @@ function extensionFromContentType(contentType: string): string {
 	if (!sub) return 'bin'
 	const clean = sub.split('+')[0]?.replace(/[^a-z0-9]/gu, '') ?? ''
 	return clean || 'bin'
+}
+
+/**
+ * The account's prepaid dollars. The documented read (`/v1/account/billing`)
+ * wants a key with a billing permission, which a key that generates does not
+ * have; this one, behind fal's own dashboard, takes any key.
+ */
+export async function fetchBalance(
+	apiKey: string,
+	options: RequestOptions,
+): Promise<Balance> {
+	const fetchImpl = options.fetch ?? fetch
+	try {
+		const response = await fetchImpl(FAL_BALANCE_URL, {
+			headers: { Authorization: `Key ${apiKey}` },
+			redirect: 'error',
+			...(options.signal ? { signal: options.signal } : {}),
+		})
+		const text = await response.text()
+		if (response.status === 401 || response.status === 403)
+			return {
+				kind: 'account',
+				message: `fal refused the key (HTTP ${response.status}): ${sanitizeError(detailOf(text), apiKey)}`,
+			}
+		const usd = response.ok ? Number(text.trim() || Number.NaN) : Number.NaN
+		return Number.isFinite(usd)
+			? { kind: 'ok', usd, credits: null, plan: null }
+			: {
+					kind: 'no_answer',
+					reason: `fal did not tell the balance (HTTP ${response.status}).`,
+				}
+	} catch (error) {
+		return { kind: 'no_answer', reason: sanitizeError(error, apiKey) }
+	}
 }
 
 export async function readStreamBytes(

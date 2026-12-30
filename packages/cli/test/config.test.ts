@@ -10,7 +10,14 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { definePica, fal, parseConfig, r2 } from '../src/config/define.ts'
+import {
+	definePica,
+	fal,
+	higgsfield,
+	parseLayer,
+	r2,
+	resolveConfig,
+} from '../src/config/define.ts'
 import { loadConfig } from '../src/config/load.ts'
 import { mask, readSecret } from '../src/secrets.ts'
 import { FakeFal } from './fake-fal.ts'
@@ -92,17 +99,41 @@ describe('config', () => {
 
 	test('has a budget unless told otherwise, and tells accounts apart by name', () => {
 		const account = fal({ apiKey: 'env:FAL_KEY' })
-		expect(definePica({ providers: [account] }).budget).toMatchObject({
+		expect(resolveConfig({ providers: [account] }, {}).budget).toMatchObject({
 			perRunUsd: 5,
 			perDayUsd: 20,
 		})
 		expect(
-			thrown(() => parseConfig({ providers: [account, account] })),
+			thrown(() => parseLayer({ providers: [account, account] })),
 		).toContain('different names')
 		const second = fal({ account: 'second', apiKey: 'env:FAL_KEY_2' })
 		expect(definePica({ providers: [account, second] }).providers).toHaveLength(
 			2,
 		)
+	})
+})
+
+test('a project file over the shared one: a list replaces the other, a limit stands alone', () => {
+	const shared = definePica({
+		providers: [
+			fal({ account: 'team', apiKey: 'env:FAL_KEY' }),
+			higgsfield({ account: 'one', usdPerCredit: 0.05 }),
+		],
+		outDir: './shared-out',
+		budget: { perDayUsd: 8, allowUnpriced: ['fal:acme/odd'] },
+	})
+	expect(
+		resolveConfig(definePica({ budget: { perRunUsd: 1 } }), shared),
+	).toEqual({
+		providers: shared.providers!,
+		outDir: './shared-out',
+		storage: undefined,
+		budget: { perRunUsd: 1, perDayUsd: 8, allowUnpriced: ['fal:acme/odd'] },
+	})
+	const own = [fal({ apiKey: 'env:OTHER' })]
+	expect(resolveConfig(definePica({ providers: own }), shared)).toMatchObject({
+		providers: own,
+		budget: { perDayUsd: 8 },
 	})
 })
 
@@ -220,6 +251,102 @@ describe('pica config.init and pica config.check', () => {
 		expect(again.code).toBe(1)
 		expect(again.text).toContain('CONFIG_EXISTS')
 		expect(readFileSync(join(dir, 'pica.config.ts'), 'utf8')).toBe(written)
+	})
+
+	const SHARED = `import { definePica, fal, higgsfield } from '@celados/pica/config'
+export default definePica({
+	providers: [
+		fal({ account: 'team', apiKey: 'env:FAL_KEY' }),
+		higgsfield({ account: 'work', usdPerCredit: 0.05 }),
+		higgsfield({ account: 'spare', usdPerCredit: 0.04 }),
+	],
+})`
+
+	/** As a team shares it: `$PICA_HOME/pica.config.ts` is a link to its file. */
+	const share = () => {
+		mkdirSync(join(dir, 'home'), { recursive: true })
+		mkdirSync(join(dir, 'team'))
+		writeFileSync(join(dir, 'team', 'pica.config.ts'), SHARED)
+		symlinkSync(
+			join(dir, 'team', 'pica.config.ts'),
+			join(dir, 'home', 'pica.config.ts'),
+		)
+	}
+
+	test('the accounts table tells what each shared account has left, and why one is not ready', async () => {
+		share()
+		const all = await pica(
+			[
+				'query',
+				`SELECT a.id, a.priority, a.plan, a.balance_usd, a.credits, a.usd_per_credit, a.state, a.trouble, sum(s.usd) AS spent
+FROM accounts a LEFT JOIN spend s ON s.provider = a.id GROUP BY a.id ORDER BY a.provider, a.priority`,
+			],
+			{ FAL_KEY: FAL_SECRET, PICA_TEST_HF_SIGNED_OUT: 'spare' },
+		)
+		expect(all.code).toBe(0)
+		const { rows } = Bun.YAML.parse(all.stdout) as {
+			rows: Record<string, unknown>[]
+		}
+		expect(rows).toEqual([
+			{
+				id: 'fal:team',
+				priority: 1,
+				plan: null,
+				balance_usd: 9.75,
+				credits: null,
+				usd_per_credit: null,
+				state: 'ready',
+				trouble: null,
+				spent: null,
+			},
+			{
+				id: 'hf:work',
+				priority: 1,
+				plan: 'plus',
+				balance_usd: null,
+				credits: 120.5,
+				usd_per_credit: 0.05,
+				state: 'ready',
+				trouble: null,
+				spent: null,
+			},
+			{
+				id: 'hf:spare',
+				priority: 2,
+				plan: null,
+				balance_usd: null,
+				credits: null,
+				usd_per_credit: 0.04,
+				state: 'refused',
+				trouble: expect.stringContaining('sign in again'),
+				spent: null,
+			},
+		])
+
+		fakeFal.invalidKeys.add(FAL_SECRET)
+		const refused = await pica(
+			[
+				'query',
+				`SELECT a.state, a.trouble, (SELECT count(*) FROM models m WHERE m.provider = a.provider) AS n FROM accounts a WHERE a.provider = 'fal'`,
+			],
+			{ FAL_KEY: FAL_SECRET },
+		)
+		expect(refused.stdout).toContain('state: refused')
+		expect(refused.stdout).toContain('HTTP 401')
+		expect(refused.stdout).not.toContain('n: 0')
+	})
+
+	test('config.init over a shared config writes only what is the project’s own', async () => {
+		share()
+		const init = await pica(['config.init'], { FAL_KEY: FAL_SECRET })
+		expect(init.code).toBe(0)
+		expect(readFileSync(join(dir, 'pica.config.ts'), 'utf8')).not.toContain(
+			'fal(',
+		)
+		const check = await pica(['config.check'], { FAL_KEY: FAL_SECRET })
+		expect(check.code).toBe(0)
+		expect(check.stdout).toContain(join('team', 'pica.config.ts'))
+		expect(check.stdout).toContain('hf:spare')
 	})
 
 	test('config.init works with only Higgsfield accounts or with nothing configured', async () => {

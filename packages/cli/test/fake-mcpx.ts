@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 // Higgsfield as the CLI sees it through `mcpx repl --code -` and
 // `mcpx account.list`. Every repl call is appended to PICA_TEST_MCPX_LOG when
-// set; an account listed in PICA_TEST_HF_BROKE has no credits, one in
+// set; an account listed in PICA_TEST_HF_BROKE is refused for its credits, one
+// in PICA_TEST_HF_POOR says beforehand that it has too few, one in
 // PICA_TEST_HF_DEAF takes the job and never answers, and one in
 // PICA_TEST_HF_SIGNED_OUT answers nothing at all.
 import { appendFileSync } from 'node:fs'
@@ -76,6 +77,13 @@ switch (tool) {
 			parameters: [],
 			medias: [],
 			aspect_ratios: ['1:1'],
+		})
+		break
+	case 'balance':
+		answer({
+			credits: process.env.PICA_TEST_HF_POOR === account ? 0.1 : 120.5,
+			subscription_plan_type: 'plus',
+			free_gens: [],
 		})
 		break
 	case 'estimate_image_cost':

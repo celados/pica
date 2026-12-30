@@ -107,6 +107,19 @@ test('the second account takes over when the first has no credits', async () => 
 	expect(generated()).toEqual(['one', 'two'])
 })
 
+test('an account with too few credits is passed over before anything is sent', async () => {
+	const env = { PICA_TEST_HF_POOR: 'one' }
+	expect(await pica(['repl', 'script.js'], env)).toMatchObject({ code: 0 })
+	expect(generated()).toEqual(['two'])
+	const poor = await pica(['repl', 'script.js'], {
+		...env,
+		PICA_HOME: join(dir, 'other'),
+		PICA_TEST_HF_BROKE: 'two',
+	})
+	expect(poor.text).toContain('ACCOUNT_REFUSED')
+	expect(poor.text).toContain('it costs 0.5, 0.1 are left')
+})
+
 test("a signed-out account stands in nobody's way", async () => {
 	const env = { PICA_TEST_HF_SIGNED_OUT: 'one' }
 	expect((await pica(['peek', 'hf:draw'], env)).text).toContain('rawUrl: File')

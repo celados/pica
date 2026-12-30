@@ -282,6 +282,8 @@ type QueryResult = {
 
 type ExecuteQueryOptions = {
 	openLedgerAndFiles: () => { ledger: Ledger; files: LocalFiles }
+	/** Reads the configured accounts into the database; asked only when named. */
+	addAccounts: (db: Database) => Promise<void>
 	/** Optional cache overrides (for tests). */
 	catalog?: EnsureCatalogOptions & {
 		checkIntervalMs?: number
@@ -293,8 +295,8 @@ type ExecuteQueryOptions = {
 
 /**
  * Executes a read-only SQL query over the local model catalog cache and/or this
- * machine's ledger. Loads the catalog only when named (or when `spec(...)` is
- * called), and loads the ledger only when named.
+ * machine's ledger and accounts. Loads the catalog only when named (or when
+ * `spec(...)` is called), and the ledger and accounts only when named.
  */
 export async function executeQuery(
 	sql: string,
@@ -325,6 +327,16 @@ export async function executeQuery(
 		)
 	}
 
+	const openMemory = async () => {
+		let opened: Database
+		if (usage.usesLedger) {
+			const { ledger, files } = options.openLedgerAndFiles()
+			opened = openViews(ledger, files)
+		} else opened = new Database(':memory:', { strict: true })
+		if (usage.usesAccounts) await options.addAccounts(opened)
+		return opened
+	}
+
 	let db: Database
 	let specHandle: SpecFunctionHandle | null = null
 	let snapshotAt: string | null = null
@@ -352,9 +364,8 @@ export async function executeQuery(
 			}
 		}
 
-		if (usage.usesLedger) {
-			const { ledger, files } = options.openLedgerAndFiles()
-			db = openViews(ledger, files)
+		if (usage.usesLedger || usage.usesAccounts) {
+			db = await openMemory()
 			// A plain path: SQLite on Linux is built without file: URIs.
 			db.query('ATTACH DATABASE ? AS cat').run(ensured.dbPath)
 			db.run('PRAGMA query_only = ON;')
@@ -370,11 +381,8 @@ export async function executeQuery(
 		if (usage.usesSpec) {
 			specHandle = attachSpecFunction(db, ensured.dbPath)
 		}
-	} else if (usage.usesLedger) {
-		const { ledger, files } = options.openLedgerAndFiles()
-		db = openViews(ledger, files)
 	} else {
-		db = new Database(':memory:', { strict: true })
+		db = await openMemory()
 	}
 
 	try {

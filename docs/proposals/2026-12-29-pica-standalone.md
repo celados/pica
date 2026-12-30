@@ -203,10 +203,12 @@ export default definePica({
 ```
 
 - 这就是项目级配置，不另设 `pica.json`。
+- **团队共用一份**：`~/.pica/pica.config.ts` 是本机公共配置，团队把它软链到 `~/workspace/config/pica/pica.config.ts`（与 tap、vox 同一约定）。项目自己的文件盖在上面，只写不同的字段：`providers`、`storage`、`outDir` 整项替换；`budget` 逐个限额替换，只改单次上限不会放宽每日上限。只有公共配置时，`outDir` 从当前目录算。
+- **密钥与登录怎么共用**：fal 的 key 是 `latch://` 引用，谁有保险库权限谁就能用。Higgsfield 没有 key，登录留在每台机器的 `mcpx` 里，各自登一次、账号名一致即可；没登的账号会被跳过。不做集中存放的 Higgsfield 令牌：它的刷新令牌只能用一次，几台机器共用一份会互相吊销。
 - 密钥只能是引用：`env:`、`file:`、`latch://`，写明文直接拒绝。做法照搬 tap。
 - 没有配置文件时，若有 `FAL_KEY` 环境变量，等价于上面的默认配置。装完就能用。
 - **尝试绑定账号名**（`fal:main`，来自 `fal({ account: 'main', … })`，不写就是 `main`），轮换 key 不影响恢复。配置里找不到原账号时报错并说明缺哪个，不会换到别的账号继续。
-- **同一家可以配几个账号**，写在前面的先用。只有**确定没被接受**（`account`：余额或 key 有问题；`busy`：并发已满）才换下一个；`unknown` 绝不换，否则可能付两次。全部账号都被拒，才停掉本轮的新发送。任务身份不含账号，所以用哪个账号做出来的结果都能复用，已提交的始终由原账号读回。
+- **同一家可以配几个账号**，写在前面的先用。只有**确定没被接受**（`account`：余额或 key 有问题；`busy`：并发已满）才换下一个。Higgsfield 积分不够时的真实文案没有实测过，所以提交前先读一次余额，不够就直接换号，不靠认文案；`unknown` 绝不换，否则可能付两次。全部账号都被拒，才停掉本轮的新发送。任务身份不含账号，所以用哪个账号做出来的结果都能复用，已提交的始终由原账号读回。
 - **预算**在 §5 第 3 步的事务里核对，并发进程不会一起越线。
   - `perDayUsd` 是主要的闸门：累计当天全部尝试，含作废的；花费未知的按报价计。
   - `perRunUsd` 只管一次命令，防一段脚本写错。重跑会重新计，由每日上限兜底。
@@ -367,6 +369,8 @@ type Job<Response> = {
 - 目录：`models`（含跨 provider 统一的 `task`、`takes`、`makes` 三列，后两列是输入、输出的媒介，只用于查找，不参与调用；同时直接带 `unit_price`、`unit`、`default_credits`、`quotable`、`popularity_rank`、`released_at`、`updated_at`、`tags`、`family`、`kind`、`license` 便于单表筛选，不再另拆 `rates` 表；`unit_price` 为美元单价，`default_credits` 为积分计费厂商的默认请求估算积分）、`model_fields`（`dir`、`path`、`type`、`required`、`is_file`、`default_value`、`enum_values`、`description`）、`examples`（厂商自带的示例提示词与输入）、`models_fts`（对 `id`、名称、说明、标签、示例全文检索）、`model_schemas`（每个模型的原生 `inputSchema` / `outputSchema` JSON，供 `spec(id)` 与 `peek`/`generate` 使用）。
 - **`spec(id)` 同步 SQL 函数**：在 `SELECT`、`WHERE`、`ORDER BY`、`JOIN` 中均可调用，直接读取本机目录并用与 `pica peek` 相同的 `renderSpecs` 渲染 TypeScript 签名（带目录价格，单次查询内按 id 缓存，未知 id 返回 `NULL`）。限制只在输出阶段生效：单次查询结果超过 10 个不同签名时，只完整输出前 10 个，其余显示 id 并提示 `pica peek`，不报错。
 - 账本：`jobs`（提示词单独成列）、`attempts`、`files`（含本地 `path`）、`job_files`、`spend`、`jobs_fts`（对历史提示词全文检索）。
+- 账号：`accounts`（`id`、`provider`、`account`、`priority`、`plan`、`balance_usd`、`credits`、`usd_per_credit`、`state`、`trouble`），来自配置，余额在查询时实时向厂商读，不缓存；读不到的账号照样有一行，并写明原因。`id` 就是 `attempts.provider`，可以直接和 `spend` 连。余额经 `Provider.balance` 读取；fal 有文档的账单接口要专门权限，普通 key 用的是它网页后台那个接口（`rest.fal.ai/billing/user_balance`），失效时只影响这一列。美元和积分各占一列，不折算成一个数。
+- **脚本里没有 `query()`**：查询结果每次可能不同，拿它拼参数会让重跑变成新任务、再付一次。先查，再把选中的 `job_…`、`sha256:…` 写进脚本。
 - 目录表（含 `spec(id)`）与账本表按 SQL 实际引用惰性加载：只查账本时不打开目录也不联网；查目录时返回附 `snapshot_at`。
 - `pica query --help` 直接列出全部视图、列说明、`spec(id)` 与检索示例；常见报错（未知列、未知表、FTS5 语法）附直接可改写的提示。
 
@@ -415,9 +419,9 @@ type Job<Response> = {
    - 目录采集已在 CI 启用（2026-12-30）：采集账号免费且积分为零，仍能看到全部 201 个模型，签名与 credits 同付费账号一致；令牌连续轮换两次成功。登录与重新授权见 `packages/catalog/README.md`。
    - 未实测：视频、音频、3D 的付费返回；额度用尽和并发超限时的真实文案（认不出就停下，不会重复付费）。
 5. **云端接入**：发布两个包，`apps/pica` 改用它们，积分与加价移到 Convex 侧；`picaCloud` provider 与 `auth.*`；云端按尝试 id 幂等。
-6. **切换团队 CLI**：先查云端近期是否还有直接调用 `job.submit` 或 HTTP 接口的；有，就为它们保留旧身份的查找。再停收新的 YAML 清单，等在途的跑完，再删 Delta 的 `cli/` 和清单后端（`reconcile.ts`、`manifests` 等表）。
+6. **切换团队 CLI**：命令名已先行切换（2026-12-30）：`pica` 由本仓库的 GitHub release 安装，Delta 的云端 CLI 改名 `pica-cloud`，两者并存。剩下的：先查云端近期是否还有直接调用 `job.submit` 或 HTTP 接口的；有，就为它们保留旧身份的查找。再停收新的 YAML 清单，等在途的跑完，再删 Delta 的 `cli/` 和清单后端（`reconcile.ts`、`manifests` 等表）。
 
-第 6 步之前，Delta 里的旧 `pica` 照常可用，fal 协议代码会短暂重复，改动只在本仓库做。精选目录始终归 Delta。
+第 6 步之前，Delta 里的旧 CLI（`pica-cloud`）照常可用，fal 协议代码会短暂重复，改动只在本仓库做。精选目录始终归 Delta。
 
 不迁移云端的旧任务身份：旧清单在新 CLI 里跑不了，不会有人原样重跑；旧成品可以当素材引用。Delta 仓库里除 `apps/pica` 自身外没有调用方，仓库外的由第 6 步检查。
 

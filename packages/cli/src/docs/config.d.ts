@@ -1,6 +1,9 @@
 /**
- * @file `pica.config.ts`, found from the current folder upward. Run
- * `pica config.init` to create one and `pica config.check` to verify it.
+ * @file `pica.config.ts`, found from the current folder upward, over the shared
+ * `~/.pica/pica.config.ts` of this machine (a team links it to one file). What
+ * the project's file leaves out comes from the shared one: a field replaces the
+ * whole field, a budget limit only that limit. Run `pica config.init` to create
+ * one and `pica config.check` to see which files apply and verify them.
  * Optional: with `FAL_KEY` in the environment the defaults below apply.
  *
  * ```ts
@@ -81,10 +84,14 @@ export declare function definePica(config: {
 	 * The model id's prefix picks the vendor. Several accounts of one vendor are
 	 * asked in this order: the next one gets a request only when the one before
 	 * certainly did not take it (no balance, a refused key, busy). What any of
-	 * them made is reused by all.
+	 * them made is reused by all. What is left on each:
+	 * `pica query "SELECT * FROM accounts"`.
 	 */
-	providers: Provider[]
-	/** Where `job.pull()` writes, from this file's folder. Default `./pica-files`. */
+	providers?: Provider[]
+	/**
+	 * Where `job.pull()` writes, from the project's config, or from the current
+	 * folder when only the shared one applies. Default `./pica-files`.
+	 */
 	outDir?: string
 	/** Optional remote copy (`r2(...)`); the local copy always exists. */
 	storage?: StorageConfig
