@@ -1,6 +1,7 @@
 import type { Machine } from './executor.ts'
 
 const DOWNLOAD_MS = 10 * 60_000
+const DEAD_ADDRESS_STATUS = new Set([401, 403, 404, 410])
 
 function isAlive(pid: number): boolean {
 	try {
@@ -31,7 +32,7 @@ export const machine: Machine = {
 		const response = await fetch(url, {
 			signal: AbortSignal.any([signal, AbortSignal.timeout(DOWNLOAD_MS)]),
 		})
-		if (response.status === 404 || response.status === 410) return null
+		if (DEAD_ADDRESS_STATUS.has(response.status)) return null
 		if (!response.ok || !response.body)
 			throw new Error(`HTTP ${response.status} from ${new URL(url).host}`)
 		const contentType = response.headers.get('content-type')

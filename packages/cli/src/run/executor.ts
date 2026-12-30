@@ -3,16 +3,19 @@ import type {
 	Delivered,
 	FileFacts,
 	InputFile,
+	Polled,
 	Prepared,
 	PreparedRequest,
 	Provider,
 	ProviderRequest,
 	Submitted,
+	Ticket,
 } from '@celados/pica-core/provider'
 import type { Storage } from '@celados/pica-core/storage'
 
 import { filesOf, replaceValues } from '@celados/pica-core/file'
 import { identityOf } from '@celados/pica-core/identity'
+import { matchDeliveredUrls, matchResultUrls } from '@celados/pica-core/result'
 
 import type { FileStore } from '../files/local.ts'
 import type {
@@ -33,7 +36,7 @@ export type Machine = {
 	/** This process, and whether another one still runs. */
 	pid: number
 	isAlive(pid: number): boolean
-	/** Null when the server says the file is gone; throws when it cannot tell. */
+	/** Null when the server explicitly says the address is dead (401/403/404/410); throws otherwise. */
 	download(
 		url: string,
 		signal: AbortSignal,
@@ -108,18 +111,30 @@ const LOOKUP_MS = 15_000
 const MIRROR_WAIT_MS = 5_000
 const MIRRORS_AT_ONCE = 3
 const BUSY_MAX_MS = 30_000
+/** Max re-reads when a vendor keeps handing out dead download addresses. */
+const MAX_ADDRESS_REFRESHES = 3
 
 const backoffOf = (tries: number) => Math.min(1000 * 2 ** tries, BUSY_MAX_MS)
+
+function replaceDraftUrls(
+	draft: Draft,
+	urls: ReadonlyMap<number, string>,
+): Draft {
+	return {
+		...draft,
+		files: draft.files.map((file, index) => {
+			if (!('url' in file)) return file
+			const next = urls.get(index)
+			return next === undefined ? file : { ...file, url: next }
+		}),
+	}
+}
 
 /** What each account said; its name is left out when there is only one. */
 const reasonsOf = (reasons: ReadonlyMap<string, string>) =>
 	reasons.size === 1
 		? [...reasons.values()][0]!
 		: [...reasons].map(([id, why]) => `${id}: ${why}`).join('; ')
-
-const fail = (message: string): never => {
-	throw new Error(message)
-}
 
 const messageOf = (error: unknown) =>
 	error instanceof Error ? error.message : String(error)
@@ -151,6 +166,10 @@ export class Run {
 	readonly #mirrorFailed = new Map<string, string>()
 	/** Set once a copy was slow: later results wait for none. */
 	#mirrorSlow = false
+	/** Dead-address refresh reads already spent on a delivering attempt in this run. */
+	readonly #refreshes = new Map<string, number>()
+	/** Consecutive failed refresh reads on a delivering attempt, for backoff. */
+	readonly #refreshTroubles = new Map<string, number>()
 
 	/** The `run_…` id written onto every attempt claimed by this run. */
 	readonly runId: string
@@ -673,41 +692,173 @@ export class Run {
 		const { ledger, machine } = this.#o
 		const { draft } = attempt
 		if (this.#over()) return this.#pending(attempt.jobId, attempt)
-		let stored: FileFacts[]
-		try {
-			stored = await Promise.all(
-				draft.files.map(async (file) => {
-					if ('url' in file)
-						return (
-							(await this.#fetch(file.url, file.contentType)) ??
-							fail('The provider no longer has the file.')
-						)
-					return (
-						ledger.file(file.sha256) ??
-						fail(`The ledger lost file ${file.sha256}.`)
-					)
-				}),
+		type FileOutcome =
+			| { kind: 'ok'; facts: FileFacts }
+			| { kind: 'dead'; url: string }
+			| { kind: 'error'; error: unknown }
+		const outcomes: FileOutcome[] = await Promise.all(
+			draft.files.map(async (file): Promise<FileOutcome> => {
+				try {
+					if ('url' in file) {
+						const facts = await this.#fetch(file.url, file.contentType)
+						return facts
+							? { kind: 'ok', facts }
+							: { kind: 'dead', url: file.url }
+					}
+					const facts = ledger.file(file.sha256)
+					return facts
+						? { kind: 'ok', facts }
+						: {
+								kind: 'error',
+								error: new Error(`The ledger lost file ${file.sha256}.`),
+							}
+				} catch (error) {
+					return { kind: 'error', error }
+				}
+			}),
+		)
+		if (outcomes.every((each) => each.kind === 'ok')) {
+			this.#refreshes.delete(attempt.id)
+			this.#refreshTroubles.delete(attempt.id)
+			const stored = outcomes.map((each) => each.facts)
+			const result = replaceValues(draft.data, (value) => {
+				const index = value.$output
+				if (typeof index !== 'number') return undefined
+				const file = stored[index]
+				if (!file) throw new Error(`The result names no file ${index}.`)
+				const extra = draft.files[index]?.extra
+				return { $file: file.sha256, ...(extra ? { extra } : {}) }
+			})
+			ledger.done(
+				attempt.id,
+				result,
+				draft.costNanoUsd ?? this.#measure(attempt, stored),
+				machine.now(),
 			)
-		} catch (error) {
-			if (!this.#closed)
-				ledger.trouble(attempt.id, messageOf(error), machine.now())
+			return null
+		}
+		if (this.#over()) return this.#pending(attempt.jobId, attempt)
+		const hasDead = outcomes.some((each) => each.kind === 'dead')
+		if (!hasDead) {
+			const failed = outcomes.find((each) => each.kind === 'error')!
+			ledger.trouble(attempt.id, messageOf(failed.error), machine.now())
 			return await this.#wait(attempt, POLL_MS)
 		}
-		const result = replaceValues(draft.data, (value) => {
-			const index = value.$output
-			if (typeof index !== 'number') return undefined
-			const file = stored[index]
-			if (!file) throw new Error(`The result names no file ${index}.`)
-			const extra = draft.files[index]?.extra
-			return { $file: file.sha256, ...(extra ? { extra } : {}) }
-		})
-		ledger.done(
-			attempt.id,
-			result,
-			draft.costNanoUsd ?? this.#measure(attempt, stored),
-			machine.now(),
+		if (!this.#stillSameDraft(attempt)) return null
+		if (!attempt.ticket) {
+			ledger.trouble(
+				attempt.id,
+				'The provider no longer has the file.',
+				machine.now(),
+			)
+			return await this.#wait(attempt, POLL_MS)
+		}
+		return await this.#refreshDelivering(
+			{ ...attempt, ticket: attempt.ticket },
+			outcomes,
 		)
+	}
+
+	#stillSameDraft(attempt: Attempt & { state: 'delivering' }): boolean {
+		const latest = this.#o.ledger.attempt(attempt.id)
+		return (
+			latest !== null &&
+			latest.state === 'delivering' &&
+			latest.draftRaw === attempt.draftRaw
+		)
+	}
+
+	async #refreshDelivering(
+		attempt: Attempt & { state: 'delivering'; ticket: Ticket },
+		outcomes: readonly (
+			| { kind: 'ok'; facts: FileFacts }
+			| { kind: 'dead'; url: string }
+			| { kind: 'error'; error: unknown }
+		)[],
+	): Promise<Outcome | null> {
+		const { ledger, machine } = this.#o
+		const refreshes = this.#refreshes.get(attempt.id) ?? 0
+		if (refreshes >= MAX_ADDRESS_REFRESHES) {
+			ledger.trouble(
+				attempt.id,
+				'The provider no longer has the file.',
+				machine.now(),
+			)
+			return this.#stop(
+				'BYTES_LOST',
+				attempt.jobId,
+				attempt,
+				'The provider no longer has the file.',
+			)
+		}
+		if (refreshes > 0) {
+			const paused = await this.#wait(attempt, backoffOf(refreshes))
+			if (paused) return paused
+			if (!this.#stillSameDraft(attempt)) return null
+		}
+		const provider = this.#providerOf(attempt)
+		if (!provider) return this.#missing(attempt)
+		let polled: Polled
+		try {
+			polled = await provider.poll(
+				attempt.wire,
+				attempt.ticket,
+				this.#abort.signal,
+			)
+		} catch (error) {
+			if (this.#over()) return this.#pending(attempt.jobId, attempt)
+			return await this.#refreshTrouble(attempt, messageOf(error))
+		}
+		if (polled.kind !== 'done') {
+			if (this.#over()) return this.#pending(attempt.jobId, attempt)
+			const why =
+				polled.kind === 'no_answer'
+					? polled.reason
+					: polled.kind === 'waiting'
+						? 'The provider reported a finished job as still running when refreshing its download address.'
+						: `The provider reported a finished job as failed when refreshing its download address: ${polled.message}`
+			return await this.#refreshTrouble(attempt, why)
+		}
+		const matched = matchDeliveredUrls(attempt.draft, polled)
+		if (!matched.ok) {
+			return await this.#refreshTrouble(
+				attempt,
+				`The provider returned a different result when refreshing its download address: ${matched.reason}`,
+			)
+		}
+		const changed = outcomes.some(
+			(outcome, index) =>
+				outcome.kind === 'dead' && matched.urls.get(index) !== outcome.url,
+		)
+		if (!changed) {
+			if (!this.#stillSameDraft(attempt)) return null
+			ledger.trouble(
+				attempt.id,
+				'The provider no longer has the file.',
+				machine.now(),
+			)
+			return this.#stop(
+				'BYTES_LOST',
+				attempt.jobId,
+				attempt,
+				'The provider no longer has the file.',
+			)
+		}
+		this.#refreshes.set(attempt.id, refreshes + 1)
+		this.#refreshTroubles.delete(attempt.id)
+		const nextDraft = replaceDraftUrls(attempt.draft, matched.urls)
+		ledger.refreshDraft(attempt.id, attempt.draftRaw, nextDraft)
 		return null
+	}
+
+	async #refreshTrouble(
+		attempt: Attempt & { state: 'delivering' },
+		message: string,
+	): Promise<Outcome | null> {
+		const tries = this.#refreshTroubles.get(attempt.id) ?? 0
+		this.#refreshTroubles.set(attempt.id, tries + 1)
+		this.#o.ledger.trouble(attempt.id, message, this.#o.machine.now())
+		return await this.#wait(attempt, backoffOf(tries))
 	}
 
 	/** A price that cannot be worked out must not keep a paid result from being stored. */
@@ -796,19 +947,36 @@ export class Run {
 				}
 			}
 			const source = ledger.sourceOf(sha256)
-			try {
-				const facts =
-					source === null
-						? null
-						: await this.#fetch(source, ledger.file(sha256)?.contentType)
-				if (facts?.sha256 === sha256) continue
-			} catch (error) {
-				if (this.#over()) return this.#pending(attempt.jobId, attempt)
+			const contentType = ledger.file(sha256)?.contentType
+			let fetchFailed: string | null = null
+			let restored = false
+			if (source !== null) {
+				try {
+					const facts = await this.#fetch(source, contentType)
+					if (facts?.sha256 === sha256) restored = true
+					else if (facts === null && attempt.ticket) {
+						const refreshed = await this.#refetchDoneFile(
+							attempt,
+							attempt.ticket,
+							sha256,
+							source,
+							contentType,
+						)
+						if (refreshed.kind === 'restored') restored = true
+						else if (refreshed.kind === 'stop') return refreshed.outcome
+					}
+				} catch (error) {
+					if (this.#over()) return this.#pending(attempt.jobId, attempt)
+					fetchFailed = messageOf(error)
+				}
+			}
+			if (restored) continue
+			if (fetchFailed !== null) {
 				return this.#stop(
 					'PROVIDER_UNREACHABLE',
 					attempt.jobId,
 					attempt,
-					`Its files are not on this machine and cannot be fetched now: ${messageOf(error)}`,
+					`Its files are not on this machine and cannot be fetched now: ${fetchFailed}`,
 				)
 			}
 			if (storageError !== null) {
@@ -827,6 +995,103 @@ export class Run {
 			)
 		}
 		return null
+	}
+
+	async #refetchDoneFile(
+		attempt: Attempt & { state: 'done' },
+		ticket: Ticket,
+		sha256: string,
+		deadUrl: string,
+		contentType: string | undefined,
+	): Promise<
+		{ kind: 'restored' } | { kind: 'gone' } | { kind: 'stop'; outcome: Outcome }
+	> {
+		const provider = this.#providerOf(attempt)
+		if (!provider) return { kind: 'stop', outcome: this.#missing(attempt) }
+		let lastUrl = deadUrl
+		for (let refreshes = 0; refreshes < MAX_ADDRESS_REFRESHES; refreshes += 1) {
+			if (refreshes > 0) {
+				const paused = await this.#wait(attempt, backoffOf(refreshes))
+				if (paused) return { kind: 'stop', outcome: paused }
+			}
+			let polled: Polled
+			try {
+				polled = await provider.poll(attempt.wire, ticket, this.#abort.signal)
+			} catch (error) {
+				if (this.#over())
+					return {
+						kind: 'stop',
+						outcome: this.#pending(attempt.jobId, attempt),
+					}
+				return {
+					kind: 'stop',
+					outcome: this.#stop(
+						'PROVIDER_UNREACHABLE',
+						attempt.jobId,
+						attempt,
+						`Its files are not on this machine and cannot be fetched now: ${messageOf(error)}`,
+					),
+				}
+			}
+			if (polled.kind !== 'done') {
+				if (this.#over())
+					return {
+						kind: 'stop',
+						outcome: this.#pending(attempt.jobId, attempt),
+					}
+				const why =
+					polled.kind === 'no_answer'
+						? polled.reason
+						: polled.kind === 'waiting'
+							? 'provider reported finished job as still running'
+							: `provider reported finished job as failed: ${polled.message}`
+				return {
+					kind: 'stop',
+					outcome: this.#stop(
+						'PROVIDER_UNREACHABLE',
+						attempt.jobId,
+						attempt,
+						`Its files are not on this machine and cannot be fetched now: ${why}`,
+					),
+				}
+			}
+			const matched = matchResultUrls(attempt.result, polled)
+			if (!matched.ok) {
+				return {
+					kind: 'stop',
+					outcome: this.#stop(
+						'PROVIDER_UNREACHABLE',
+						attempt.jobId,
+						attempt,
+						`Its files are not on this machine and cannot be fetched now: ${matched.reason}`,
+					),
+				}
+			}
+			const nextUrl = matched.urls.get(sha256)
+			if (!nextUrl || nextUrl === lastUrl) return { kind: 'gone' }
+			lastUrl = nextUrl
+			try {
+				const facts = await this.#fetch(nextUrl, contentType)
+				if (facts?.sha256 === sha256) return { kind: 'restored' }
+				if (facts !== null) return { kind: 'gone' }
+			} catch (error) {
+				if (this.#over())
+					return {
+						kind: 'stop',
+						outcome: this.#pending(attempt.jobId, attempt),
+					}
+				return {
+					kind: 'stop',
+					outcome: this.#stop(
+						'PROVIDER_UNREACHABLE',
+						attempt.jobId,
+						attempt,
+						`Its files are not on this machine and cannot be fetched now: ${messageOf(error)}`,
+					),
+				}
+			}
+		}
+		return { kind: 'gone' }
 	}
 
 	/** Copies locally safe files to remote storage without ever failing a result. */

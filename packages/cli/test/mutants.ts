@@ -16,6 +16,7 @@ type Mutant = {
 }
 
 const SIMULATION = 'cli/test/run.oracle.test.ts'
+const REFETCH = 'cli/test/refetch.test.ts'
 const GRAPH_ORACLE = 'cli/test/graph.oracle.test.ts'
 
 const graph = (
@@ -42,6 +43,18 @@ const executor = (breaks: string, find: string, put: string): Mutant => ({
 	breaks,
 	file: 'cli/src/run/executor.ts',
 	test: SIMULATION,
+	find,
+	put,
+})
+const refetch = (
+	breaks: string,
+	file: string,
+	find: string,
+	put: string,
+): Mutant => ({
+	breaks: `refetch: ${breaks}`,
+	file,
+	test: REFETCH,
 	find,
 	put,
 })
@@ -138,6 +151,11 @@ const MUTANTS: Mutant[] = [
 		'.get(canonical(wire), id) !== null',
 		'.get(canonical(wire), id) === undefined',
 	),
+	ledger(
+		'refetch: a stale draft refresh overwrites a newer draft',
+		"WHERE id = ? AND state = 'delivering' AND draft = ?`",
+		"WHERE id = ? AND state = 'delivering' AND (? IS NOT NULL OR draft IS NULL)`",
+	),
 	executor(
 		'a sender that died never sent',
 		`ledger.unknown(attempt.id, attempt)`,
@@ -212,6 +230,72 @@ const MUTANTS: Mutant[] = [
 		'a storage that does not answer has lost the file',
 		'if (storageError !== null) {',
 		'if (false) {',
+	),
+	executor(
+		'refetch: a transient download error triggers a job re-read',
+		'if (!hasDead) {',
+		'if (false) {',
+	),
+	executor(
+		'refetch: a re-read overwrites the whole draft instead of only its addresses',
+		'const nextDraft = replaceDraftUrls(attempt.draft, matched.urls)',
+		"const nextDraft = { data: polled.data, files: polled.files.map((f) => ({ ...(f.contentType ? { contentType: f.contentType } : {}), ...(f.extra ? { extra: f.extra } : {}), url: 'url' in f ? f.url : '' })), ...(polled.costNanoUsd === undefined ? {} : { costNanoUsd: polled.costNanoUsd }) }",
+	),
+	executor(
+		'refetch: a re-read matches addresses by array index instead of field position',
+		'const nextDraft = replaceDraftUrls(attempt.draft, matched.urls)\n		ledger.refreshDraft',
+		"const nextDraft = replaceDraftUrls(attempt.draft, new Map(polled.files.map((f, i) => [i, 'url' in f ? f.url : ''])))\n		ledger.refreshDraft",
+	),
+	executor(
+		'refetch: a failed re-read declares BYTES_LOST instead of recording trouble',
+		'return await this.#refreshTrouble(attempt, why)',
+		"return polled.kind === 'failed' ? this.#stop('BYTES_LOST', attempt.jobId, attempt, why) : await this.#refreshTrouble(attempt, why)",
+	),
+	executor(
+		'refetch: a vendor handing out dead addresses loops past the refresh bound',
+		'if (refreshes >= MAX_ADDRESS_REFRESHES) {',
+		'if (false) {',
+	),
+	executor(
+		'refetch: a done attempt with an expired address skips refresh and reports BYTES_LOST',
+		'else if (facts === null && attempt.ticket) {',
+		'else if (false) {',
+	),
+	refetch(
+		'a done attempt whose refresh poll fails reports BYTES_LOST',
+		'cli/src/run/executor.ts',
+		"const why =\n					polled.kind === 'no_answer'",
+		"if (polled.kind === 'no_answer') return { kind: 'gone' }\n				const why =\n					polled.kind === 'no_answer'",
+	),
+	refetch(
+		'a 401 or 403 download address is not treated as dead',
+		'cli/src/run/machine.ts',
+		'const DEAD_ADDRESS_STATUS = new Set([401, 403, 404, 410])',
+		'const DEAD_ADDRESS_STATUS = new Set([404, 410])',
+	),
+	refetch(
+		'a 5xx download error is treated as a dead address',
+		'cli/src/run/machine.ts',
+		'const DEAD_ADDRESS_STATUS = new Set([401, 403, 404, 410])',
+		'const DEAD_ADDRESS_STATUS = new Set([401, 403, 404, 410, 503])',
+	),
+	refetch(
+		'a vendor returning the same dead address keeps refreshing instead of BYTES_LOST',
+		'cli/src/run/executor.ts',
+		'if (!changed) {',
+		'if (false) {',
+	),
+	refetch(
+		'a synchronous attempt without a receipt tries to re-read',
+		'cli/src/run/executor.ts',
+		'if (!attempt.ticket) {',
+		'if (false) {',
+	),
+	refetch(
+		'a re-read with another shape or missing file is accepted',
+		'core/src/result.ts',
+		'if (error) return { ok: false, reason: error }',
+		'if (error && false) return { ok: false, reason: error }',
 	),
 	falProvider(
 		'a broken connection means it was not sent',

@@ -1,5 +1,6 @@
 import { isFileRef, type FileRef } from './file.ts'
 import { isRecord, parsePointer, pointerOf } from './pointer.ts'
+import { isOutputRef } from './schema.ts'
 
 /**
  * A result document: where its files are, by JSON Pointer in a deterministic
@@ -95,4 +96,134 @@ export function fileStemsOf(pointers: readonly string[]): Map<string, string> {
 			]
 		}),
 	)
+}
+
+export type MatchedUrls<K> =
+	| { ok: true; urls: Map<K, string> }
+	| { ok: false; reason: string }
+
+type FreshFile = { url: string } | { bytes: Uint8Array }
+
+/**
+ * Walks a frozen result document alongside a fresh delivery, verifying that
+ * every container, key, array length, primitive kind and file position matches.
+ */
+function matchShape(
+	frozenDoc: unknown,
+	fresh: { data: unknown; files: readonly FreshFile[] },
+	isFrozenFile: (value: unknown) => boolean,
+	onFile: (
+		frozenFile: unknown,
+		freshFile: FreshFile,
+		pointer: string,
+	) => string | null,
+): string | null {
+	const matchedFresh = new Set<number>()
+	const visit = (
+		frozenNode: unknown,
+		freshNode: unknown,
+		path: (string | number)[],
+	): string | null => {
+		const at = () => pointerOf(path) || '/'
+		if (isFrozenFile(frozenNode)) {
+			if (!isOutputRef(freshNode)) return `missing file at ${at()}`
+			const file = fresh.files[freshNode.$output]
+			if (!file) return `missing file ${freshNode.$output} at ${at()}`
+			matchedFresh.add(freshNode.$output)
+			return onFile(frozenNode, file, at())
+		}
+		if (isOutputRef(freshNode)) return `unexpected file at ${at()}`
+		if (Array.isArray(frozenNode)) {
+			if (!Array.isArray(freshNode)) return `different shape at ${at()}`
+			if (frozenNode.length !== freshNode.length)
+				return `different length at ${at()}`
+			for (let i = 0; i < frozenNode.length; i += 1) {
+				const err = visit(frozenNode[i], freshNode[i], [...path, i])
+				if (err) return err
+			}
+			return null
+		}
+		if (isRecord(frozenNode)) {
+			if (!isRecord(freshNode)) return `different shape at ${at()}`
+			const frozenKeys = Object.keys(frozenNode)
+			const freshKeys = Object.keys(freshNode)
+			if (frozenKeys.length !== freshKeys.length)
+				return `different shape at ${at()}`
+			for (const key of frozenKeys) {
+				if (!Object.hasOwn(freshNode, key)) return `different shape at ${at()}`
+				const err = visit(frozenNode[key], freshNode[key], [...path, key])
+				if (err) return err
+			}
+			return null
+		}
+		if (frozenNode === null)
+			return freshNode === null ? null : `different shape at ${at()}`
+		return freshNode !== null && typeof frozenNode === typeof freshNode
+			? null
+			: `different shape at ${at()}`
+	}
+	const error = visit(frozenDoc, fresh.data, [])
+	if (error) return error
+	if (matchedFresh.size !== fresh.files.length) return 'unexpected extra files'
+	return null
+}
+
+/**
+ * Matches a fresh delivery against a frozen `delivering` draft by each file's
+ * JSON Pointer in the result. Returns only the replacement URLs for URL-backed
+ * draft slots; shape, file list, metadata and cost stay frozen in the draft.
+ */
+export function matchDeliveredUrls(
+	draft: {
+		data: unknown
+		files: readonly ({ url: string } | { sha256: string })[]
+	},
+	fresh: { data: unknown; files: readonly FreshFile[] },
+): MatchedUrls<number> {
+	const urls = new Map<number, string>()
+	const seen = new Set<number>()
+	const error = matchShape(draft.data, fresh, isOutputRef, (node, file, at) => {
+		const index = (node as { $output: number }).$output
+		const existing = draft.files[index]
+		if (!existing) return `missing draft file ${index} at ${at}`
+		seen.add(index)
+		if (!('url' in existing)) return null
+		if (!('url' in file) || typeof file.url !== 'string' || !file.url)
+			return `missing address at ${at}`
+		const prev = urls.get(index)
+		if (prev !== undefined && prev !== file.url)
+			return `conflicting addresses at ${at}`
+		urls.set(index, file.url)
+		return null
+	})
+	if (error) return { ok: false, reason: error }
+	for (let i = 0; i < draft.files.length; i += 1) {
+		if (!seen.has(i)) return { ok: false, reason: `missing file ${i}` }
+		if ('url' in draft.files[i]! && !urls.has(i))
+			return { ok: false, reason: `missing address for file ${i}` }
+	}
+	return { ok: true, urls }
+}
+
+/**
+ * Matches a fresh delivery against a finished `done` result document by JSON
+ * Pointer, returning a fresh download URL for each `$file` hash that has one.
+ */
+export function matchResultUrls(
+	result: unknown,
+	fresh: { data: unknown; files: readonly FreshFile[] },
+): MatchedUrls<string> {
+	const urls = new Map<string, string>()
+	const error = matchShape(result, fresh, isFileRef, (node, file) => {
+		const sha256 = (node as FileRef).$file
+		if (
+			!urls.has(sha256) &&
+			'url' in file &&
+			typeof file.url === 'string' &&
+			file.url
+		)
+			urls.set(sha256, file.url)
+		return null
+	})
+	return error ? { ok: false, reason: error } : { ok: true, urls }
 }

@@ -2,7 +2,13 @@ import { describe, expect, it } from 'bun:test'
 
 import { extensionOf, isExtensionOf, typeOfUrl } from '../src/media-type.ts'
 import { parsePointer, valueAt } from '../src/pointer.ts'
-import { filesAt, fileStemsOf, replaceAt } from '../src/result.ts'
+import {
+	filesAt,
+	fileStemsOf,
+	matchDeliveredUrls,
+	matchResultUrls,
+	replaceAt,
+} from '../src/result.ts'
 
 describe('filesAt and replaceAt', () => {
 	it('finds every file in deterministic key order', () => {
@@ -115,5 +121,162 @@ describe('extensions', () => {
 				isExtensionOf(extension, typeOfUrl(`https://x.test/a${extension}`)),
 				extension,
 			).toBe(true)
+	})
+})
+
+describe('matchDeliveredUrls and matchResultUrls', () => {
+	it('matches replacement addresses by field position even when $output indices are reordered', () => {
+		const draft = {
+			data: {
+				primary: { $output: 0 },
+				layers: [{ image: { $output: 1 }, z: 1 }],
+				seed: 7,
+			},
+			files: [
+				{ url: 'https://cdn.example/p?sig=1' },
+				{ url: 'https://cdn.example/l?sig=1' },
+			],
+		}
+		const fresh = {
+			data: {
+				layers: [{ z: 99, image: { $output: 0 } }],
+				primary: { $output: 1 },
+				seed: 42,
+			},
+			files: [
+				{ url: 'https://cdn.example/l?sig=2' },
+				{ url: 'https://cdn.example/p?sig=2' },
+			],
+		}
+		const matched = matchDeliveredUrls(draft, fresh)
+		expect(matched).toEqual({
+			ok: true,
+			urls: new Map([
+				[0, 'https://cdn.example/p?sig=2'],
+				[1, 'https://cdn.example/l?sig=2'],
+			]),
+		})
+	})
+
+	it('keeps already-ingested sha256 slots untouched while matching URL slots', () => {
+		const draft = {
+			data: { a: { $output: 0 }, b: { $output: 1 } },
+			files: [{ sha256: 'a'.repeat(64) }, { url: 'https://cdn.example/b?1' }],
+		}
+		const fresh = {
+			data: { a: { $output: 0 }, b: { $output: 1 } },
+			files: [
+				{ bytes: new Uint8Array([1, 2, 3]) },
+				{ url: 'https://cdn.example/b?2' },
+			],
+		}
+		expect(matchDeliveredUrls(draft, fresh)).toEqual({
+			ok: true,
+			urls: new Map([[1, 'https://cdn.example/b?2']]),
+		})
+	})
+
+	it('rejects missing files, extra files, missing URLs, and different shapes', () => {
+		const draft = {
+			data: { out: [{ $output: 0 }, { $output: 1 }], seed: 1 },
+			files: [
+				{ url: 'https://cdn.example/0?1' },
+				{ url: 'https://cdn.example/1?1' },
+			],
+		}
+		// Fewer files
+		expect(
+			matchDeliveredUrls(draft, {
+				data: { out: [{ $output: 0 }], seed: 1 },
+				files: [{ url: 'https://cdn.example/0?2' }],
+			}).ok,
+		).toBe(false)
+		// Extra file in array
+		expect(
+			matchDeliveredUrls(draft, {
+				data: {
+					out: [{ $output: 0 }, { $output: 1 }, { $output: 2 }],
+					seed: 1,
+				},
+				files: [
+					{ url: 'https://cdn.example/0?2' },
+					{ url: 'https://cdn.example/1?2' },
+					{ url: 'https://cdn.example/2?2' },
+				],
+			}).ok,
+		).toBe(false)
+		// Dangling extra file in files array
+		expect(
+			matchDeliveredUrls(draft, {
+				data: { out: [{ $output: 0 }, { $output: 1 }], seed: 1 },
+				files: [
+					{ url: 'https://cdn.example/0?2' },
+					{ url: 'https://cdn.example/1?2' },
+					{ url: 'https://cdn.example/extra?2' },
+				],
+			}).ok,
+		).toBe(false)
+		// Different key name
+		expect(
+			matchDeliveredUrls(draft, {
+				data: { images: [{ $output: 0 }, { $output: 1 }], seed: 1 },
+				files: [
+					{ url: 'https://cdn.example/0?2' },
+					{ url: 'https://cdn.example/1?2' },
+				],
+			}).ok,
+		).toBe(false)
+		// Different scalar type
+		expect(
+			matchDeliveredUrls(draft, {
+				data: { out: [{ $output: 0 }, { $output: 1 }], seed: 'one' },
+				files: [
+					{ url: 'https://cdn.example/0?2' },
+					{ url: 'https://cdn.example/1?2' },
+				],
+			}).ok,
+		).toBe(false)
+		// Inline bytes instead of URL for URL-backed slot
+		expect(
+			matchDeliveredUrls(draft, {
+				data: { out: [{ $output: 0 }, { $output: 1 }], seed: 1 },
+				files: [
+					{ bytes: new Uint8Array([1]) },
+					{ url: 'https://cdn.example/1?2' },
+				],
+			}).ok,
+		).toBe(false)
+	})
+
+	it('matches finished done results by pointer for missing-byte recovery', () => {
+		const a = 'a'.repeat(64)
+		const b = 'b'.repeat(64)
+		const result = {
+			out: [
+				{ $file: a, extra: { at: 0 } },
+				{ $file: b, extra: { at: 1 } },
+			],
+			seed: 1,
+		}
+		const matched = matchResultUrls(result, {
+			data: { out: [{ $output: 1 }, { $output: 0 }], seed: 1 },
+			files: [
+				{ url: 'https://cdn.example/b?2' },
+				{ url: 'https://cdn.example/a?2' },
+			],
+		})
+		expect(matched).toEqual({
+			ok: true,
+			urls: new Map([
+				[a, 'https://cdn.example/a?2'],
+				[b, 'https://cdn.example/b?2'],
+			]),
+		})
+		expect(
+			matchResultUrls(result, {
+				data: { out: [{ $output: 0 }], seed: 1 },
+				files: [{ url: 'https://cdn.example/a?2' }],
+			}).ok,
+		).toBe(false)
 	})
 })

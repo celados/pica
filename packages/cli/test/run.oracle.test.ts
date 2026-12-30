@@ -11,6 +11,7 @@ import type {
 	FakeModel,
 	Link,
 	Received,
+	RereadFault,
 	Troubles,
 } from '@celados/pica-testkit/vendor'
 
@@ -109,6 +110,12 @@ type Proc = {
 	run: Run
 	/** What turned this process away: an account for all, or for one job. */
 	refusals: Set<string>
+	/** Request ids this process has tried to download. */
+	downloaded: Set<string>
+	/** Request ids for which this process received a dead (null) download. */
+	sawDead: Set<string>
+	/** Valid `done` re-reads this process performed while an attempt was `delivering`. */
+	deliveringRereads: Map<string, number>
 }
 
 type Parked = { proc: Proc; at: number; go: () => void }
@@ -126,6 +133,8 @@ class World {
 	readonly vendors: FakeVendor[]
 	/** Who holds the receipt of a request, as the ledger first had it. */
 	readonly #holders = new Map<string, string>()
+	/** Attempts that ever entered `delivering`: they must never revert to `failed` or `accepted`. */
+	readonly #deliveredAttempts = new Set<string>()
 	readonly grants = new Map<string, number>()
 	readonly seen: Record<string, number> = {}
 	readonly wrong: string[] = []
@@ -167,6 +176,28 @@ class World {
 				this.#holders.set(ticket.id, id)
 			return taken
 		}
+		const delivering = this.ledger.delivering.bind(this.ledger)
+		this.ledger.delivering = (id, draft) => {
+			delivering(id, draft)
+			if (this.ledger.attempt(id)?.state === 'delivering')
+				this.#deliveredAttempts.add(id)
+		}
+		const refreshDraft = this.ledger.refreshDraft.bind(this.ledger)
+		this.ledger.refreshDraft = (id, previous, next) => {
+			const before = this.ledger.attempt(id)
+			const swapped = refreshDraft(id, previous, next)
+			const after = this.ledger.attempt(id)
+			if (
+				before?.state === 'delivering' &&
+				before.draftRaw !== previous &&
+				after?.state === 'delivering' &&
+				after.draftRaw !== before.draftRaw
+			)
+				this.wrong.push('a stale draft refresh overwrote a newer draft')
+			if (before?.state === 'delivering' && before.draftRaw !== previous)
+				this.saw('concurrent draft refresh avoided')
+			return swapped
+		}
 		this.vendors = Object.entries(VENDORS).map(
 			([prefix, recovery]) =>
 				new FakeVendor({
@@ -181,6 +212,27 @@ class World {
 						listedAt: this.now + this.rnd(40_000),
 					}),
 					onReceived: (received) => this.#arrived(prefix, received),
+					// Rotating signed URLs on `list` and `key`; static URLs on `mute`.
+					...(prefix !== 'mute'
+						? {
+								urlTtlMs: (deliveryCount) => {
+									if (this.calm) return 1_000_000
+									if (deliveryCount === 1)
+										return this.rnd(2) === 0 ? 0 : this.rnd(200)
+									if (deliveryCount === 2)
+										return this.rnd(4) === 0 ? 0 : 1_000_000
+									return 1_000_000
+								},
+							}
+						: {}),
+					reread: (): RereadFault | null => {
+						if (!this.fault(2)) return null
+						const fault = (
+							['failed', 'waiting', 'missing_file', 'wrong_shape'] as const
+						)[this.rnd(4)]!
+						this.saw(`reread: ${fault}`)
+						return fault
+					},
 				}),
 		)
 	}
@@ -212,6 +264,23 @@ class World {
 	kill(proc: Proc) {
 		proc.alive = false
 		this.#parked = this.#parked.filter((each) => each.proc !== proc)
+		for (const job of this.jobs) {
+			const attempt = this.ledger.current(idOf(job))
+			if (attempt?.state === 'delivering' && attempt.ticket) {
+				for (const file of attempt.draft.files) {
+					if ('url' in file) {
+						const name = this.#fileOfUrl(file.url)
+						for (const vendor of this.vendors) vendor.expireUrlsOf(name)
+					}
+				}
+				this.saw('killed with expired delivering url')
+			}
+		}
+	}
+
+	#fileOfUrl(url: string): string {
+		const last = url.split('/').at(-1) ?? ''
+		return last.split('?')[0] ?? ''
 	}
 
 	#arrived(prefix: string, received: Received) {
@@ -312,6 +381,39 @@ class World {
 				if (answer.kind === 'accepted' || answer.kind === 'done')
 					this.#answered(proc, attempt, answer, this.now - sentAt)
 				return answer
+			},
+			poll: async (wire, ticket, signal) => {
+				const holder = this.#holders.get(ticket.id)
+				const before = holder ? this.ledger.attempt(holder) : null
+				const isReread = proc.downloaded.has(ticket.id)
+				if (isReread) {
+					if (!proc.sawDead.has(ticket.id))
+						this.wrong.push(
+							'a transient download error triggered a job re-read',
+						)
+					this.saw('address refreshed')
+				}
+				const polled = await provider.poll(wire, ticket, signal)
+				if (isReread && before?.state === 'delivering') {
+					if (polled.kind === 'failed') this.saw('delivering reread: failed')
+					if (polled.kind === 'done') {
+						// Only valid-shape deliveries count toward the dead-address refresh bound
+						// (missing_file / wrong_shape faults are recorded as trouble and backed off).
+						const data = polled.data as { out?: unknown[] }
+						if (
+							Array.isArray(data.out) &&
+							data.out.length === before.draft.files.length
+						) {
+							const count = (proc.deliveringRereads.get(ticket.id) ?? 0) + 1
+							proc.deliveringRereads.set(ticket.id, count)
+							if (count > 3)
+								this.wrong.push('dead address refresh looped past bound')
+						}
+					}
+				}
+				if (isReread && before?.state === 'done' && polled.kind === 'no_answer')
+					this.saw('done reread: no_answer')
+				return polled
 			},
 		}
 	}
@@ -467,6 +569,9 @@ class World {
 			calm: this.calm,
 			doubted: false,
 			refusals: new Set(),
+			downloaded: new Set(),
+			sawDead: new Set(),
+			deliveringRereads: new Map(),
 			run: undefined as never,
 		}
 		proc.run = new Run({
@@ -489,10 +594,27 @@ class World {
 					return false
 				},
 				download: async (url) => {
+					const name = this.#fileOfUrl(url)
+					const reqId = name.replace(/-\d+$/u, '')
+					proc.downloaded.add(reqId)
 					await this.park(proc, this.rnd(500))
-					if (this.fault(5)) throw new Error('HTTP 503')
-					const name = url.split('/').at(-1)!
-					if (this.#expired.has(name)) return null
+					if (this.fault(5)) {
+						this.saw('download: 503')
+						throw new Error('HTTP 503')
+					}
+					const vendor = this.vendors.find((v) =>
+						reqId.startsWith(`${v.prefix}_`),
+					)
+					const urlExpired = vendor ? !vendor.isUrlLive(url) : false
+					if (this.#expired.has(name) || urlExpired) {
+						proc.sawDead.add(reqId)
+						this.saw(
+							this.#expired.has(name)
+								? 'download: gone'
+								: 'download: expired url',
+						)
+						return null
+					}
 					return {
 						body: new ReadableStream({
 							start(controller) {
@@ -557,11 +679,24 @@ class World {
 		if (attempt?.state !== 'done') return
 		for (const sha256 of filesOf(attempt.result)) {
 			this.#bytes.delete(sha256)
-			if (this.rnd(3) === 0) this.#expired.add(this.#names.get(sha256)!)
+			const name = this.#names.get(sha256)!
+			for (const vendor of this.vendors) vendor.expireUrlsOf(name)
+			if (this.rnd(3) === 0) this.#expired.add(name)
+			else this.saw('done url expired')
 			if (this.rnd(5) === 0 && this.#usedAt.get(sha256) !== this.now)
 				if (this.#remote.delete(sha256)) this.#vanished.add(sha256)
 		}
 		this.saw('bytes lost')
+	}
+
+	/** The provider permanently deletes a delivering file before it is downloaded. */
+	expireDelivering(jobId: string) {
+		const attempt = this.ledger.current(jobId)
+		if (attempt?.state !== 'delivering' || !attempt.ticket) return
+		const first = attempt.draft.files.find((each) => 'url' in each)
+		if (!first || !('url' in first)) return
+		this.#expired.add(this.#fileOfUrl(first.url))
+		this.saw('delivering file gone')
 	}
 
 	/** A person gives up on an attempt that has nowhere to go. */
@@ -595,6 +730,11 @@ class World {
 			this.wrong.push('over the daily budget')
 		for (const vendor of this.vendors)
 			this.wrong.push(...vendor.misuse.splice(0))
+		for (const id of this.#deliveredAttempts) {
+			const attempt = this.ledger.attempt(id)
+			if (attempt?.state === 'failed' || attempt?.state === 'accepted')
+				this.wrong.push('a delivering attempt reverted after a re-read')
+		}
 		for (const request of this.jobs) {
 			const jobId = idOf(request)
 			const paid = received.filter(
@@ -638,18 +778,24 @@ class World {
 		}
 		if (code === 'BYTES_LOST') {
 			const gone =
-				attempt?.state === 'done' &&
-				filesOf(attempt.result).some((sha256) => {
-					const source = this.ledger.sourceOf(sha256)
-					if (source && !this.#expired.has(this.#names.get(sha256)!))
-						return false
-					// A copy that arrived while it was looking may have been missed.
-					const used = this.#usedAt.get(sha256) ?? -Infinity
-					return (
-						this.now - used <= LOOKING_MS ||
-						(!this.#bytes.has(sha256) && !this.#remote.has(sha256))
-					)
-				})
+				attempt?.state === 'done'
+					? filesOf(attempt.result).some((sha256) => {
+							const source = this.ledger.sourceOf(sha256)
+							const name = this.#names.get(sha256)!
+							if (source && !this.#expired.has(name)) return false
+							// A copy that arrived while it was looking may have been missed.
+							const used = this.#usedAt.get(sha256) ?? -Infinity
+							return (
+								this.now - used <= LOOKING_MS ||
+								(!this.#bytes.has(sha256) && !this.#remote.has(sha256))
+							)
+						})
+					: attempt?.state === 'delivering'
+						? attempt.draft.files.some(
+								(file) =>
+									'url' in file && this.#expired.has(this.#fileOfUrl(file.url)),
+							)
+						: false
 			if (!gone)
 				this.wrong.push('a file that can be fetched again was called lost')
 		}
@@ -735,10 +881,11 @@ async function live(
 		})
 	}
 	spawn(100_000, false)
-	for (let i = 0; i < 60 && world.wrong.length === 0; i++) {
+	for (let i = 0; i < 80 && world.wrong.length === 0; i++) {
 		if (world.rnd(12) === 0) spawn(100_000, world.rnd(2) === 0)
 		if (world.rnd(25) === 0) world.retry(anyJob())
-		if (world.rnd(12) === 0) world.lose(anyJob())
+		if (world.rnd(8) === 0) world.lose(anyJob())
+		if (world.rnd(20) === 0) world.expireDelivering(anyJob())
 		if (!(await world.step())) spawn(100_000, true)
 	}
 	// Calm weather: every job reaches an end, and whoever is in doubt asks a person.
@@ -843,6 +990,19 @@ describe('a job is paid for once', () => {
 			'PRICE_UNKNOWN',
 			'ACCOUNT_REFUSED',
 			'BUDGET_EXCEEDED',
+			'download: expired url',
+			'download: 503',
+			'address refreshed',
+			'concurrent draft refresh avoided',
+			'killed with expired delivering url',
+			'delivering file gone',
+			'done url expired',
+			'reread: failed',
+			'reread: waiting',
+			'reread: missing_file',
+			'reread: wrong_shape',
+			'delivering reread: failed',
+			'done reread: no_answer',
 		])
 	}, 60_000)
 
