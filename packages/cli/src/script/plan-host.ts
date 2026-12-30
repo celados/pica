@@ -17,6 +17,7 @@ import { ReplError, type Call, type ReplHost } from '@celados/argc-repl'
 import { filesOf } from '@celados/pica-core/file'
 import { identityOf } from '@celados/pica-core/identity'
 import { externalAdvice, externalRateCard } from '@celados/pica-core/pricing'
+import { filesAt } from '@celados/pica-core/result'
 import {
 	formatExternalPrice,
 	hasPricingSupplement,
@@ -25,7 +26,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type { EndReason } from '../boards/fingerprint.ts'
+import type { EndReason, StoppedAt } from '../boards/fingerprint.ts'
 import type { FileSource, JobSource } from '../boards/provenance.ts'
 import type { StatementInfo } from '../boards/statements.ts'
 import type { BoardStoreOptions } from '../boards/store.ts'
@@ -79,6 +80,8 @@ import { buildPlaceholders } from './placeholder.ts'
 
 /** Same claim lease as executor.ts: an alive claim counts as running. */
 const CLAIM_LEASE_MS = 10 * 60_000
+
+const UNFINISHED_QUOTE_REASON = 'quote did not finish before plan stopped'
 
 type ReadOnlyLedger = Pick<
 	Ledger,
@@ -170,14 +173,9 @@ type PlanStep =
 			allowedUnpriced: boolean
 			dependsOnUpstream: boolean
 			duplicate: boolean
+			/** True while its quote is still running or timed out on early stop. */
+			quotePending?: boolean
 	  })
-
-type PlanStop = {
-	step: number
-	model: string
-	jobId: string | null
-	field: string
-}
 
 type PlanJobMeta = {
 	step: number
@@ -217,12 +215,14 @@ type ExistingNode =
 export type PlanState = {
 	env: PlanEnv | null
 	steps: PlanStep[]
-	stopped: PlanStop | null
+	stopped: StoppedAt | null
 	stopController: AbortController
 	recorder?: TraceRecorder | null
 	finished?: boolean
 	/** In-flight quote tasks started before an early stop; awaited before fingerprinting. */
 	pendingQuotes?: Set<Promise<void>>
+	/** Callbacks to mark still-running quote nodes as unfinished when the grace cap elapses. */
+	unfinishedQuotes?: Map<number, () => void>
 }
 
 type PlanHostOptions = {
@@ -251,6 +251,8 @@ type PlanTurn = {
 	tainted: boolean
 	/** Distinct request key (`identityOf`) -> already-allocated node + wire. */
 	nodeByKey: Map<string, ExistingNode>
+	/** Running external `job(id)` -> cached placeholder wire so repeated `job(id)` hands out the same placeholders. */
+	runningJobWires: Map<string, unknown>
 	/** Serializes node allocation in guest call order without serializing quoting. */
 	registerChain: Promise<void>
 	/** Placeholder id -> synthetic sha256 + metadata. */
@@ -264,23 +266,36 @@ const syntheticSha = (id: string) =>
 
 /**
  * Waits for any in-flight quotes started before an early stop (bounded by
- * `endGraceMs`), then finalizes the trace recorded for a `plan` turn.
+ * `quoteGraceMs`, default 5 s), then finalizes the trace recorded for a `plan`
+ * turn. If any quote did not finish, marks those nodes with that reason and
+ * leaves `fingerprint` null so the incomplete trace never matches.
  */
 export async function finishPlanTrace(
 	state: PlanState,
 	error: ReplError | undefined,
+	options: { quoteGraceMs?: number } = {},
 ): Promise<void> {
 	if (state.finished) return
 	state.finished = true
+	const graceMs = options.quoteGraceMs ?? 5_000
 	if (state.pendingQuotes && state.pendingQuotes.size > 0) {
 		let timer: ReturnType<typeof setTimeout> | undefined
 		await Promise.race([
 			Promise.allSettled([...state.pendingQuotes]),
 			new Promise<void>((resolve) => {
-				timer = setTimeout(resolve, 5_000)
+				timer = setTimeout(resolve, graceMs)
 			}),
 		])
 		clearTimeout(timer)
+	}
+	const incomplete =
+		(state.unfinishedQuotes !== undefined && state.unfinishedQuotes.size > 0) ||
+		(state.pendingQuotes !== undefined && state.pendingQuotes.size > 0)
+	if (state.unfinishedQuotes) {
+		for (const markUnfinished of state.unfinishedQuotes.values()) {
+			markUnfinished()
+		}
+		state.unfinishedQuotes.clear()
 	}
 	if (!state.recorder) return
 	let endReason: EndReason = 'done'
@@ -298,6 +313,7 @@ export async function finishPlanTrace(
 		endReason,
 		endCode,
 		stoppedAt: state.stopped,
+		incomplete,
 	})
 }
 
@@ -323,36 +339,47 @@ const isRunningAttempt = (attempt: Attempt): boolean => {
 	}
 }
 
+function doneFileOf(
+	env: PlanEnv,
+	sha256: string,
+	pointer: string,
+	jobSource: JobSource,
+	extra?: unknown,
+) {
+	const facts = env.ledger.file(sha256)
+	const path = env.files.pathOf(sha256) ?? ''
+	const base = facts
+		? {
+				contentType: facts.contentType,
+				size: facts.size,
+				...(facts.width === undefined ? {} : { width: facts.width }),
+				...(facts.height === undefined ? {} : { height: facts.height }),
+				...(facts.durationSeconds === undefined
+					? {}
+					: { durationSeconds: facts.durationSeconds }),
+				...(facts.fps === undefined ? {} : { fps: facts.fps }),
+				path,
+			}
+		: { contentType: 'application/octet-stream', size: 0, path }
+	return {
+		...(extra as object | undefined),
+		...base,
+		$file: sha256,
+		$source: fileSourceOf(jobSource, pointer),
+	}
+}
+
 function doneViewOf(
 	env: PlanEnv,
 	jobId: string,
 	attempt: Attempt & { state: 'done' },
 	jobSource: JobSource,
 ) {
-	const fileOf = (sha256: string, pointer: string, extra?: unknown) => {
-		const facts = env.ledger.file(sha256)
-		const path = env.files.pathOf(sha256) ?? ''
-		const base = facts
-			? {
-					contentType: facts.contentType,
-					size: facts.size,
-					...(facts.width === undefined ? {} : { width: facts.width }),
-					...(facts.height === undefined ? {} : { height: facts.height }),
-					...(facts.durationSeconds === undefined
-						? {}
-						: { durationSeconds: facts.durationSeconds }),
-					...(facts.fps === undefined ? {} : { fps: facts.fps }),
-					path,
-				}
-			: { contentType: 'application/octet-stream', size: 0, path }
-		return {
-			...(extra as object | undefined),
-			...base,
-			$file: sha256,
-			$source: fileSourceOf(jobSource, pointer),
-		}
-	}
-	const { result, assets } = hydrateJobResult(attempt.result, fileOf)
+	const { result, assets } = hydrateJobResult(
+		attempt.result,
+		(sha256, pointer, extra) =>
+			doneFileOf(env, sha256, pointer, jobSource, extra),
+	)
 	return {
 		$job: jobId,
 		$jobSource: jobSource,
@@ -613,6 +640,7 @@ function recordDuplicateStep(
 async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 	const turn = call.context
 	const pendingQuotes = (turn.state.pendingQuotes ??= new Set())
+	const unfinishedQuotes = (turn.state.unfinishedQuotes ??= new Map())
 	const runWork = async (): Promise<unknown> => {
 		const callSeq = ++turn.callSeq
 		const taintedAtCall = turn.tainted
@@ -626,13 +654,14 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 			take: number
 			request: JobRequest
 			recordedParams: Record<string, unknown>
-			sources: FileSource[]
 			placeholderShas: Set<string>
 			described: CatalogModelRecord
 			visibleId: string | null
 			wire: unknown
 			stmt: StatementInfo | null
 			planKind: 'known' | 'estimated'
+			allowedUnpriced: boolean
+			step: Extract<PlanStep, { kind: 'known' | 'estimated' }>
 		}
 
 		let newJob: NewJobWork | null = null
@@ -692,6 +721,8 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 			}
 
 			const stmt = turn.statements[call.statement] ?? null
+			const allowedUnpriced =
+				turn.env.config.budget.allowUnpriced.includes(model)
 			const attempt = hasPlaceholder ? null : turn.env.ledger.current(id)
 
 			if (attempt?.state === 'done') {
@@ -752,6 +783,7 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 					quoteNanoUsd: null,
 					quoteBound: null,
 					unpricedReason: null,
+					allowedUnpriced,
 					dependsOnUpstream: false,
 					jobId: id,
 					attemptId: attempt.id,
@@ -798,6 +830,7 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 					quoteNanoUsd: null,
 					quoteBound: null,
 					unpricedReason: null,
+					allowedUnpriced,
 					dependsOnUpstream: false,
 					jobId: id,
 					attemptId: attempt.id,
@@ -878,6 +911,7 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 					quoteNanoUsd: attempt.price?.quote.nanoUsd ?? null,
 					quoteBound: attempt.price?.quote.bound ?? null,
 					unpricedReason: null,
+					allowedUnpriced,
 					dependsOnUpstream: false,
 					jobId: id,
 					attemptId: attempt.id,
@@ -912,19 +946,81 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 				ledgerState: null,
 				wire,
 			})
+
+			// Record the node and step immediately before quoting so an early stop
+			// whose quote cap elapses never drops the step from the trace or report.
+			const step: Extract<PlanStep, { kind: 'known' | 'estimated' }> = {
+				seq: callSeq,
+				nodeSeq,
+				sources,
+				kind: planKind,
+				jobId: visibleId,
+				model,
+				ledgerState: null,
+				quote: null,
+				unpricedReason: UNFINISHED_QUOTE_REASON,
+				allowedUnpriced,
+				dependsOnUpstream: false,
+				duplicate: false,
+				quotePending: true,
+			}
+			turn.state.steps.push(step)
+			const recordSnapshot = (args: {
+				quoteNanoUsd: number | null
+				quoteBound: 'exact' | 'upper' | 'estimate' | null
+				unpricedReason: string | null
+				dependsOnUpstream: boolean
+			}) => {
+				turn.recorder?.recordNode({
+					seq: nodeSeq,
+					model,
+					take,
+					params: resolved.recorded,
+					statement: Number.isInteger(call.statement) ? call.statement : null,
+					line: stmt?.line ?? null,
+					variable: stmt?.variable ?? null,
+					title: titleOf(stmt, resolved.input),
+					planKind,
+					quoteNanoUsd: args.quoteNanoUsd,
+					quoteBound: args.quoteBound,
+					unpricedReason: args.unpricedReason,
+					allowedUnpriced,
+					dependsOnUpstream: args.dependsOnUpstream,
+					jobId: visibleId,
+					attemptId: null,
+				})
+			}
+			recordSnapshot({
+				quoteNanoUsd: null,
+				quoteBound: null,
+				unpricedReason: null,
+				dependsOnUpstream: false,
+			})
+			unfinishedQuotes.set(nodeSeq, () => {
+				step.quotePending = true
+				step.unpricedReason = UNFINISHED_QUOTE_REASON
+				recordSnapshot({
+					quoteNanoUsd: null,
+					quoteBound: null,
+					unpricedReason: UNFINISHED_QUOTE_REASON,
+					dependsOnUpstream: false,
+				})
+			})
+
 			newJob = {
 				nodeSeq,
 				model,
 				take,
 				request,
 				recordedParams: resolved.recorded,
-				sources,
 				placeholderShas,
 				described,
 				visibleId,
 				wire,
 				stmt,
 				planKind,
+				allowedUnpriced,
+				step,
 			}
 		} finally {
 			regDone.resolve()
@@ -944,42 +1040,33 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 			turn.quoteSignal,
 		)
 
-		const allowedUnpriced = turn.env.config.budget.allowUnpriced.includes(
-			newJob.model,
-		)
-
-		turn.state.steps.push({
-			seq: callSeq,
-			nodeSeq: newJob.nodeSeq,
-			sources: newJob.sources,
-			kind: newJob.planKind,
-			jobId: newJob.visibleId,
-			model: newJob.model,
-			ledgerState: null,
-			quote,
-			unpricedReason,
-			allowedUnpriced,
-			dependsOnUpstream,
-			duplicate: false,
-		})
-
-		turn.recorder?.recordNode({
-			seq: newJob.nodeSeq,
-			model: newJob.model,
-			take: newJob.take,
-			params: newJob.recordedParams,
-			statement: Number.isInteger(call.statement) ? call.statement : null,
-			line: newJob.stmt?.line ?? null,
-			variable: newJob.stmt?.variable ?? null,
-			title: titleOf(newJob.stmt, newJob.request.input),
-			planKind: newJob.planKind,
-			quoteNanoUsd: quote?.nanoUsd ?? null,
-			quoteBound: quote?.bound ?? null,
-			unpricedReason,
-			dependsOnUpstream,
-			jobId: newJob.visibleId,
-			attemptId: null,
-		})
+		// If `finishPlanTrace` already timed out waiting for this quote, leave
+		// its unfinished marker intact instead of mutating closed state.
+		if (!turn.state.finished) {
+			unfinishedQuotes.delete(newJob.nodeSeq)
+			newJob.step.quote = quote
+			newJob.step.unpricedReason = unpricedReason
+			newJob.step.dependsOnUpstream = dependsOnUpstream
+			newJob.step.quotePending = false
+			turn.recorder?.recordNode({
+				seq: newJob.nodeSeq,
+				model: newJob.model,
+				take: newJob.take,
+				params: newJob.recordedParams,
+				statement: Number.isInteger(call.statement) ? call.statement : null,
+				line: newJob.stmt?.line ?? null,
+				variable: newJob.stmt?.variable ?? null,
+				title: titleOf(newJob.stmt, newJob.request.input),
+				planKind: newJob.planKind,
+				quoteNanoUsd: quote?.nanoUsd ?? null,
+				quoteBound: quote?.bound ?? null,
+				unpricedReason,
+				allowedUnpriced: newJob.allowedUnpriced,
+				dependsOnUpstream,
+				jobId: newJob.visibleId,
+				attemptId: null,
+			})
+		}
 
 		return newJob.wire
 	}
@@ -1007,6 +1094,17 @@ async function planDispatch(
 			return await planGenerate(call, args)
 		case 'job': {
 			const id = String(args[0])
+			const planned = turn.nodeByKey.get(id)
+			if (planned) {
+				if (planned.kind === 'failed')
+					throw jobFailedError({
+						model: planned.model,
+						jobId: planned.jobId,
+						attemptId: planned.attemptId,
+						message: planned.message,
+					})
+				return planned.wire
+			}
 			const req = turn.env.ledger.request(id)
 			if (!req) throw jobNotFoundError(id)
 			const attempt = turn.env.ledger.current(id)
@@ -1025,10 +1123,12 @@ async function planDispatch(
 					message: attempt.failure.message,
 				})
 			if (attempt && isRunningAttempt(attempt)) {
+				const cached = turn.runningJobWires.get(id)
+				if (cached) return cached
 				const described = turn.env.describe
 					? await turn.env.describe(req.model)
 					: await describeModel(turn.env.providers, req.model)
-				return makePlanJobWire(
+				const wire = makePlanJobWire(
 					turn,
 					described.model,
 					req.input,
@@ -1036,6 +1136,8 @@ async function planDispatch(
 					id,
 					jobSource,
 				)
+				turn.runningJobWires.set(id, wire)
+				return wire
 			}
 			throw domainError('NOT_SENT', 'Nothing was sent for it.', {
 				hint: 'Run the script that asks for it.',
@@ -1064,7 +1166,10 @@ async function planDispatch(
 				kind: 'job' as const,
 				jobId: idOrToken,
 			}
-			return doneViewOf(turn.env, idOrToken, attempt, jobSource).assets
+			// Return one file per place in the result, matching `exportJob` in `run`.
+			return filesAt(attempt.result).map(({ pointer, file }) =>
+				doneFileOf(turn.env, file.$file, pointer, jobSource, file.extra),
+			)
 		}
 		case 'file.pull': {
 			const [ref, to] = args as [Record<string, unknown>, unknown]
@@ -1133,6 +1238,7 @@ export function createPlanHost(
 					code: options.code,
 					cwd,
 					projectConfigPath: env.projectConfig,
+					perRunNanoUsd: nano(env.config.budget.perRunUsd),
 					boardName: options.board,
 					runId: null,
 					...(options.boardsDbPath ? { dbPath: options.boardsDbPath } : {}),
@@ -1158,6 +1264,7 @@ export function createPlanHost(
 				placeholderSeq: 0,
 				tainted: false,
 				nodeByKey: new Map(),
+				runningJobWires: new Map(),
 				registerChain: Promise.resolve(),
 				placeholderSha: new Map(),
 				placeholderInfo: new Map(),
@@ -1185,13 +1292,22 @@ export function createPlanHost(
 			view: VIEW,
 			sync(name, args) {
 				if (name === 'stop') {
-					const [step, model, jobId, field] = args as [
+					const [step, model, jobId, field, rawStatement] = args as [
 						number,
 						string,
 						string | null,
 						string,
+						unknown,
 					]
-					state.stopped ??= { step, model, jobId, field }
+					const statement =
+						typeof rawStatement === 'number' &&
+						Number.isInteger(rawStatement) &&
+						rawStatement >= 0
+							? rawStatement
+							: null
+					const line =
+						statement !== null ? (statements[statement]?.line ?? null) : null
+					state.stopped ??= { step, model, jobId, field, statement, line }
 					state.stopController.abort()
 					throw new ReplError(
 						'PLAN_STOP',
@@ -1227,6 +1343,8 @@ function detailOf(step: PlanStep): string {
 			if (step.duplicate) return '$0 (same job as above)'
 			if (step.ledgerState === 'hit') return '$0 (hit if reached)'
 			if (step.ledgerState === 'running') return '$0 (running if reached)'
+			if (step.quotePending)
+				return `no price: ${step.unpricedReason ?? UNFINISHED_QUOTE_REASON}`
 			if (step.quote) {
 				const notes = [
 					step.quote.bound,
@@ -1310,7 +1428,8 @@ export function formatPlanReport(state: PlanState): string {
 		if (step.quote) totalNano += step.quote.nanoUsd
 		else {
 			unpricedCount += 1
-			if (!step.allowedUnpriced) blockedModels.add(step.model)
+			if (!step.allowedUnpriced && !step.quotePending)
+				blockedModels.add(step.model)
 		}
 	}
 

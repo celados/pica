@@ -16,6 +16,7 @@ import { canonical } from '@celados/pica-core/canonical'
 import { identityOf } from '@celados/pica-core/identity'
 import { isRecord } from '@celados/pica-core/pointer'
 import { FakeVendor, type FakeModel } from '@celados/pica-testkit/vendor'
+import { Database } from 'bun:sqlite'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import {
@@ -50,6 +51,7 @@ import {
 import {
 	createPlanHost,
 	finishPlanTrace,
+	formatPlanReport,
 	type PlanEnv,
 	type PlanState,
 } from '../src/script/plan-host.ts'
@@ -306,13 +308,14 @@ function makeWorld(seed: number, rootDir: string, seededJobId: string) {
 		storage: null,
 		outDir: join(rootDir, 'out'),
 		projectConfig: null,
+		budget: CONFIG.budget,
 		run: (options) =>
 			new Run({
 				ledger,
 				files,
 				providers: [provider],
 				machine,
-				runId: `run_sim_${++runCounter}`,
+				runId: options?.runId ?? `run_sim_${++runCounter}`,
 				budget: {
 					perRunNanoUsd: 100e9,
 					perDayNanoUsd: 1000e9,
@@ -1124,6 +1127,570 @@ await generate('sim:one', { prompt: 'never-' + x })
 			expect(traces[0]!.fingerprint).not.toBeNull()
 			expect(store.nodes(traces[0]!.id)).toHaveLength(2)
 			expect(store.nodes(traces[1]!.id)).toHaveLength(2)
+		} finally {
+			store.close()
+		}
+	})
+
+	test('a locked boards.db opens before the run deadline starts counting', async () => {
+		const caseDir = join(tempRoot, 'locked-deadline-check')
+		mkdirSync(caseDir, { recursive: true })
+		const dbPath = join(caseDir, 'boards.db')
+		const init = new BoardStore(dbPath)
+		init.close()
+		const locker = new Database(dbPath)
+		locker.run('BEGIN EXCLUSIVE')
+		try {
+			const world = makeWorld(15, caseDir, SEEDED_JOB_ID)
+			const baseProvider = world.planEnv.providers[0]!
+			const realClockMachine: Machine = {
+				now: () => Date.now(),
+				sleep: async (ms) => await Bun.sleep(Math.min(ms, 5)),
+				pid: process.pid,
+				isAlive: () => true,
+				download: async (url) => ({
+					body: new Blob([new TextEncoder().encode(url)]).stream(),
+					contentType: 'image/png',
+				}),
+			}
+			const realClockBench: Bench = {
+				...world.bench,
+				run: (opts) =>
+					new Run({
+						ledger: world.ledger,
+						files: world.bench.files,
+						providers: [baseProvider],
+						machine: realClockMachine,
+						runId: opts?.runId ?? 'run_tight',
+						budget: {
+							perRunNanoUsd: 100e9,
+							perDayNanoUsd: 1000e9,
+							dayStart: 0,
+						},
+						allowUnpriced: new Set(),
+						// Tight 80 ms real-clock deadline, shorter than the 140 ms lock timeout.
+						deadline: Date.now() + 80,
+						catalogSchema: (id) => {
+							const rec = catalogRecordOf(id.slice('sim:'.length))
+							return {
+								inputSchema: rec.model.inputSchema,
+								outputSchema: rec.model.outputSchema,
+								category: rec.category,
+							}
+						},
+						...(opts?.onAttempt ? { onAttempt: opts.onAttempt } : {}),
+					}),
+			}
+			const code = `const a = await generate('sim:one', { prompt: 'must submit' })\na.id`
+			const state: RunTraceState = {
+				recorder: null,
+				bench: null,
+				finished: false,
+			}
+			const facts = await runTurn({
+				root: 'pica',
+				code,
+				host: createRunHost(code, {
+					cwd: caseDir,
+					state,
+					boardsDbPath: dbPath,
+					boardStoreOptions: { busyTimeoutMs: 140 },
+					openBench: async () => realClockBench,
+					skipHarvest: true,
+				}),
+			})
+			finishRunTrace(state, facts.error)
+			expect(facts.error).toBeUndefined()
+			expect(world.vendor.received).toHaveLength(1)
+			expect(state.recorder?.notice).toContain('Board recording skipped')
+		} finally {
+			locker.run('ROLLBACK')
+			locker.close()
+		}
+	})
+
+	test('swapping input file bytes across two top-level statements changes the fingerprint', async () => {
+		const caseDir = join(tempRoot, 'swapped-statements-fp')
+		mkdirSync(caseDir, { recursive: true })
+		const frontPath = join(caseDir, 'front.png')
+		const backPath = join(caseDir, 'back.png')
+		const bytesFront = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 1, 1, 1])
+		const bytesBack = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 2, 2, 2, 2])
+		const code = `
+const front = await generate('sim:edit', { prompt: 'same', image_url: file(${JSON.stringify(frontPath)}) })
+const back = await generate('sim:edit', { prompt: 'same', image_url: file(${JSON.stringify(backPath)}) })
+{ front, back }
+`
+		const dbPath = join(caseDir, 'boards.db')
+		// Run once first so both jobs exist as `hit` in the shared ledger — then
+		// both nodes in `plan` have identical `planKind: 'hit'` and differ ONLY by
+		// their top-level statement index and input file bytes.
+		const world = makeWorld(16, caseDir, SEEDED_JOB_ID)
+		writeFileSync(frontPath, bytesFront)
+		writeFileSync(backPath, bytesBack)
+		await runTurn({
+			root: 'pica',
+			code,
+			host: createRunHost(code, {
+				cwd: caseDir,
+				record: false,
+				openBench: async () => world.bench,
+				skipHarvest: true,
+			}),
+		})
+
+		const planOnce = async (f: Uint8Array, b: Uint8Array) => {
+			writeFileSync(frontPath, f)
+			writeFileSync(backPath, b)
+			const planState: PlanState = {
+				env: null,
+				steps: [],
+				stopped: null,
+				stopController: new AbortController(),
+			}
+			const facts = await runTurn({
+				root: 'pica',
+				code,
+				host: createPlanHost(caseDir, planState, {
+					code,
+					board: 'swap-test',
+					boardsDbPath: dbPath,
+					openEnv: async () => world.planEnv,
+				}),
+			})
+			await finishPlanTrace(planState, facts.error)
+			expect(facts.error).toBeUndefined()
+		}
+		await planOnce(bytesFront, bytesBack)
+		await planOnce(bytesBack, bytesFront)
+
+		const store = new BoardStore(dbPath, { readOnly: true })
+		try {
+			const board = store.board(realpathSync(caseDir), 'swap-test')
+			const traces = store.traces(board!.id)
+			expect(traces).toHaveLength(2)
+			expect(traces[0]!.fingerprint).not.toBe(traces[1]!.fingerprint)
+		} finally {
+			store.close()
+		}
+	})
+
+	test('an unfinished quote past the grace cap records the step with a reason and leaves fingerprint null', async () => {
+		const caseDir = join(tempRoot, 'unfinished-quote-check')
+		mkdirSync(caseDir, { recursive: true })
+		const dbPath = join(caseDir, 'boards.db')
+		const code = `
+const slow = generate('sim:one', { prompt: 'never finishes quoting' })
+const fast = await generate('sim:multi', { prompt: 'traps early' })
+fast.result.seed
+`
+		const releaseSlow = Promise.withResolvers<void>()
+		try {
+			const world = makeWorld(17, caseDir, SEEDED_JOB_ID)
+			const baseProvider = world.planEnv.providers[0]!
+			const hangingProvider = {
+				...baseProvider,
+				prepare: async (...args: Parameters<typeof baseProvider.prepare>) => {
+					if (args[0].model === 'one') await releaseSlow.promise
+					return await baseProvider.prepare(...args)
+				},
+			}
+			const planState: PlanState = {
+				env: null,
+				steps: [],
+				stopped: null,
+				stopController: new AbortController(),
+			}
+			const quoteController = new AbortController()
+			const facts = await runTurn({
+				root: 'pica',
+				code,
+				signal: AbortSignal.any([
+					quoteController.signal,
+					planState.stopController.signal,
+				]),
+				host: createPlanHost(caseDir, planState, {
+					code,
+					board: 'unfinished-quote',
+					boardsDbPath: dbPath,
+					quoteSignal: quoteController.signal,
+					openEnv: async () => ({
+						...world.planEnv,
+						providers: [hangingProvider],
+					}),
+				}),
+			})
+			await finishPlanTrace(planState, facts.error, { quoteGraceMs: 40 })
+
+			const report = formatPlanReport(planState)
+			expect(report).toContain('sim:one')
+			expect(report).toContain(
+				'no price: quote did not finish before plan stopped',
+			)
+			expect(report).not.toContain('Unpriced: blocked')
+
+			const store = new BoardStore(dbPath, { readOnly: true })
+			try {
+				const board = store.board(realpathSync(caseDir), 'unfinished-quote')
+				const traces = store.traces(board!.id)
+				expect(traces).toHaveLength(1)
+				expect(traces[0]!.fingerprint).toBeNull()
+				const nodes = store.nodes(traces[0]!.id)
+				expect(nodes).toHaveLength(2)
+				expect(nodes[0]!.model).toBe('sim:one')
+				expect(nodes[0]!.quoteNanoUsd).toBeNull()
+				expect(nodes[0]!.unpricedReason).toBe(
+					'quote did not finish before plan stopped',
+				)
+			} finally {
+				store.close()
+			}
+		} finally {
+			releaseSlow.resolve()
+		}
+	})
+
+	test('stopping on the same field at different lines records distinct stopped_at statement/line and fingerprints', async () => {
+		const caseDir = join(tempRoot, 'stop-line-check')
+		mkdirSync(caseDir, { recursive: true })
+		const dbPath = join(caseDir, 'boards.db')
+		const flagPath = join(caseDir, 'flag.png')
+		// Same script, two different lines stopping on `a.result.seed` depending on input file size.
+		const code = [
+			`const f = file(${JSON.stringify(flagPath)})`,
+			`const a = await generate('sim:edit', { prompt: 'x', image_url: f })`,
+			`const flag = await generate('sim:one', { prompt: 'branch' })`,
+			`let pick = true`,
+			`if (pick) { a.result.seed }`,
+			`// later stop`,
+			`a.result.seed`,
+		].join('\n')
+		const codeAlt = code.replace('let pick = true', 'let pick = false')
+		writeFileSync(flagPath, IDENTICAL_BYTES)
+
+		const runStop = async (script: string, tag: string) => {
+			const world = makeWorld(18, join(caseDir, tag), SEEDED_JOB_ID)
+			const planState: PlanState = {
+				env: null,
+				steps: [],
+				stopped: null,
+				stopController: new AbortController(),
+			}
+			const facts = await runTurn({
+				root: 'pica',
+				code: script,
+				signal: planState.stopController.signal,
+				host: createPlanHost(caseDir, planState, {
+					code: script,
+					board: 'stop-lines',
+					boardsDbPath: dbPath,
+					openEnv: async () => world.planEnv,
+				}),
+			})
+			await finishPlanTrace(planState, facts.error)
+			return planState
+		}
+
+		const s1 = await runStop(code, 'line5')
+		const s2 = await runStop(codeAlt, 'line7')
+		expect(s1.stopped).toMatchObject({
+			field: 'result.seed',
+			statement: 4,
+			line: 5,
+		})
+		expect(s2.stopped).toMatchObject({
+			field: 'result.seed',
+			statement: 5,
+			line: 7,
+		})
+
+		const store = new BoardStore(dbPath, { readOnly: true })
+		try {
+			const board = store.board(realpathSync(caseDir), 'stop-lines')
+			const traces = store.traces(board!.id)
+			expect(traces).toHaveLength(2)
+			expect(traces[0]!.stoppedAt?.line).toBe(5)
+			expect(traces[1]!.stoppedAt?.line).toBe(7)
+			expect(traces[0]!.fingerprint).not.toBe(traces[1]!.fingerprint)
+		} finally {
+			store.close()
+		}
+	})
+
+	test('earliest duplicate call owns line, variable, title and recorded params even when it resolves later', async () => {
+		const caseDir = join(tempRoot, 'duplicate-origin-order')
+		mkdirSync(caseDir, { recursive: true })
+		const world = makeWorld(19, caseDir, SEEDED_JOB_ID)
+		const dbPath = join(caseDir, 'boards.db')
+
+		const releaseSlow = Promise.withResolvers<void>()
+		const server = Bun.serve({
+			port: 0,
+			async fetch() {
+				await releaseSlow.promise
+				return new Response(IDENTICAL_BYTES, {
+					headers: { 'content-type': 'image/png' },
+				})
+			},
+		})
+		try {
+			const slowUrl = `http://127.0.0.1:${server.port}/same.png`
+			const code = [
+				'// Earlier call title',
+				`const first = generate('sim:edit', { prompt: 'dup-origin', image_url: file(${JSON.stringify(slowUrl)}) })`,
+				'// Later call title',
+				`const second = await generate('sim:edit', { prompt: 'dup-origin', image_url: file(${JSON.stringify(localFileA)}) })`,
+				'const firstDone = await first',
+				'{ a: firstDone.id, b: second.id }',
+			].join('\n')
+
+			const baseRun = world.bench.run
+			const observedBench: Bench = {
+				...world.bench,
+				run: (opts) =>
+					baseRun({
+						onAttempt: (attempt) => {
+							opts?.onAttempt?.(attempt)
+							// Release the slow first call only AFTER the second call has already finished!
+							if (attempt.state === 'done') releaseSlow.resolve()
+						},
+					}),
+			}
+			const state: RunTraceState = {
+				recorder: null,
+				bench: null,
+				finished: false,
+			}
+			const facts = await runTurn({
+				root: 'pica',
+				code,
+				host: createRunHost(code, {
+					cwd: caseDir,
+					board: 'dup-origin',
+					state,
+					boardsDbPath: dbPath,
+					openBench: async () => observedBench,
+					skipHarvest: true,
+				}),
+			})
+			finishRunTrace(state, facts.error)
+			expect(facts.error).toBeUndefined()
+			expect(world.vendor.received).toHaveLength(1)
+
+			const store = new BoardStore(dbPath, { readOnly: true })
+			try {
+				const nodes = store.nodes(state.recorder!.traceId!)
+				expect(nodes).toHaveLength(1)
+				expect(nodes[0]).toMatchObject({
+					statement: 0,
+					line: 2,
+					variable: 'first',
+					title: 'Earlier call title',
+				})
+				const edges = extractEdges(nodes[0]!.seq, nodes[0]!.params)
+				expect(edges[0]!.from).toEqual({ kind: 'file', from: slowUrl })
+			} finally {
+				store.close()
+			}
+		} finally {
+			releaseSlow.resolve()
+			await server.stop(true)
+		}
+	})
+
+	test('plan job.pull() returns one file per place on a cached job with byte-identical outputs', async () => {
+		const caseDir = join(tempRoot, 'plan-pull-by-place')
+		mkdirSync(caseDir, { recursive: true })
+		const world = makeWorld(20, caseDir, SEEDED_JOB_ID)
+		// Run `sim:twin` first so it is cached in ledger with two byte-identical files at /out/0 and /out/1.
+		const seedCode = `await generate('sim:twin', { prompt: 'cached-twin' })`
+		await runTurn({
+			root: 'pica',
+			code: seedCode,
+			host: createRunHost(seedCode, {
+				cwd: caseDir,
+				record: false,
+				openBench: async () => world.bench,
+				skipHarvest: true,
+			}),
+		})
+
+		const code = `
+const pic = await generate('sim:twin', { prompt: 'cached-twin' })
+const pulled = await pic.pull()
+await generate('sim:edit', { prompt: 'from-second-slot', image_url: pulled[1] })
+`
+		const dbPath = join(caseDir, 'boards.db')
+		const planState: PlanState = {
+			env: null,
+			steps: [],
+			stopped: null,
+			stopController: new AbortController(),
+		}
+		const facts = await runTurn({
+			root: 'pica',
+			code,
+			host: createPlanHost(caseDir, planState, {
+				code,
+				boardsDbPath: dbPath,
+				openEnv: async () => world.planEnv,
+			}),
+		})
+		await finishPlanTrace(planState, facts.error)
+		expect(facts.error).toBeUndefined()
+		expect(planState.steps).toHaveLength(2)
+		expect(planState.steps[1]!.sources).toEqual([
+			{ kind: 'step', step: 1, pointer: '/out/1' },
+		])
+	})
+
+	test('plan job(id) reuses placeholders for a running job and resolves jobs planned in the same script', async () => {
+		const caseDir = join(tempRoot, 'plan-job-reuse')
+		mkdirSync(caseDir, { recursive: true })
+		const world = makeWorld(21, caseDir, SEEDED_JOB_ID)
+
+		// Seed an accepted (running) job in the ledger.
+		const runningReq = {
+			model: 'sim:one',
+			input: { prompt: 'in-flight-job' },
+			take: 0,
+		}
+		const runningJob = await identityOf(runningReq)
+		const claim = world.ledger.claim({
+			job: runningJob,
+			request: runningReq,
+			provider: 'sim:main',
+			price: null,
+			budget: { perRunNanoUsd: 100e9, perDayNanoUsd: 1000e9, dayStart: 0 },
+			runId: 'run_running',
+			owner: process.pid,
+			replaces: null,
+			now: 1_000_000,
+		})
+		if (claim.kind === 'claimed') {
+			world.ledger.send(
+				claim.attempt.id,
+				{ model: 'one', body: runningReq.input },
+				{ owner: process.pid, sentAt: 1_000_000 },
+				false,
+			)
+			world.ledger.accepted(claim.attempt.id, { id: 'req_running_1' })
+		}
+
+		const code = `
+const r1 = await job(${JSON.stringify(runningJob.id)})
+const r2 = await job(${JSON.stringify(runningJob.id)})
+const d1 = await generate('sim:edit', { prompt: 'same-downstream', image_url: r1.result.out[0] })
+const d2 = await generate('sim:edit', { prompt: 'same-downstream', image_url: r2.result.out[0] })
+const planned = await generate('sim:one', { prompt: 'brand-new-planned' })
+const fetched = await job(planned.id)
+await generate('sim:edit', { prompt: 'from-planned-job', image_url: fetched.result.out[0] })
+`
+		const dbPath = join(caseDir, 'boards.db')
+		const planState: PlanState = {
+			env: null,
+			steps: [],
+			stopped: null,
+			stopController: new AbortController(),
+		}
+		const facts = await runTurn({
+			root: 'pica',
+			code,
+			host: createPlanHost(caseDir, planState, {
+				code,
+				boardsDbPath: dbPath,
+				openEnv: async () => world.planEnv,
+			}),
+		})
+		await finishPlanTrace(planState, facts.error)
+		expect(facts.error).toBeUndefined()
+
+		// d1 and d2 dedupe to ONE node; planned + from-planned-job are 2 more -> 3 distinct nodes total.
+		const store = new BoardStore(dbPath, { readOnly: true })
+		try {
+			const nodes = store.nodes(planState.recorder!.traceId!)
+			expect(nodes).toHaveLength(3)
+			expect(extractEdges(nodes[0]!.seq, nodes[0]!.params)[0]!.from).toEqual({
+				kind: 'job',
+				jobId: runningJob.id,
+				pointer: '/out/0',
+			})
+			expect(extractEdges(nodes[2]!.seq, nodes[2]!.params)[0]!.from).toEqual({
+				kind: 'step',
+				step: nodes[1]!.seq,
+				pointer: '/out/0',
+			})
+		} finally {
+			store.close()
+		}
+		// Only one non-duplicate edit step was priced for r1/r2.
+		expect(
+			planState.steps.filter(
+				(s) => s.model === 'sim:edit' && 'duplicate' in s && !s.duplicate,
+			),
+		).toHaveLength(2)
+	})
+
+	test('shallow file copies ({ ...file } and Object.assign) keep origin, hide $source from output/params, and stripped copies degrade to outside input', async () => {
+		const caseDir = join(tempRoot, 'copy-provenance-check')
+		mkdirSync(caseDir, { recursive: true })
+		const world = makeWorld(22, caseDir, SEEDED_JOB_ID)
+		const dbPath = join(caseDir, 'boards.db')
+		const code = `
+const s = await generate('sim:one', { prompt: 'origin' })
+const spreadCopy = { ...s.result.out[0] }
+const assignCopy = Object.assign({}, file(${JSON.stringify(localFileA)}))
+const strippedCopy = { $file: s.result.out[0].$file }
+await generate('sim:edit', { prompt: 'via-spread', image_url: spreadCopy })
+await generate('sim:edit', { prompt: 'via-assign', image_url: assignCopy })
+await generate('sim:edit', { prompt: 'via-stripped', image_url: strippedCopy })
+{ file: s.result.out[0], copy: spreadCopy }
+`
+		const state: RunTraceState = {
+			recorder: null,
+			bench: null,
+			finished: false,
+		}
+		const facts = await runTurn({
+			root: 'pica',
+			code,
+			host: createRunHost(code, {
+				cwd: caseDir,
+				state,
+				boardsDbPath: dbPath,
+				openBench: async () => world.bench,
+				skipHarvest: true,
+			}),
+		})
+		finishRunTrace(state, facts.error)
+		expect(facts.error).toBeUndefined()
+
+		// Provenance never appears in projected output or vendor payloads.
+		const outputJson = JSON.stringify(facts.output)
+		expect(outputJson).not.toContain('$source')
+		for (const req of world.vendor.received) {
+			expect(req.body).not.toContain('$source')
+		}
+
+		const store = new BoardStore(dbPath, { readOnly: true })
+		try {
+			const nodes = store.nodes(state.recorder!.traceId!)
+			expect(nodes).toHaveLength(4)
+			expect(extractEdges(nodes[1]!.seq, nodes[1]!.params)[0]!.from).toEqual({
+				kind: 'step',
+				step: nodes[0]!.seq,
+				pointer: '/out/0',
+			})
+			expect(extractEdges(nodes[2]!.seq, nodes[2]!.params)[0]!.from).toEqual({
+				kind: 'file',
+				from: localFileA,
+			})
+			// A bare `{ $file }` without provenance falls back to an outside sha256 input.
+			const strippedEdge = extractEdges(nodes[3]!.seq, nodes[3]!.params)[0]!
+			expect(strippedEdge.from.kind).toBe('file')
+			if (strippedEdge.from.kind === 'file') {
+				expect(strippedEdge.from.from).toStartWith('sha256:')
+			}
 		} finally {
 			store.close()
 		}

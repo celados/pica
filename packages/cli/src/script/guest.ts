@@ -16,7 +16,7 @@ const PLAN_EXTRA = String.raw`
 const __placeholders=new WeakMap()
 const __planJobs=new WeakMap()
 const __unknownArrays=new WeakMap()
-const __trap=(step,model,jobId,field)=>{__sync('stop',step,model,jobId,field)}
+const __trap=(step,model,jobId,field)=>{__sync('stop',step,model,jobId,field,typeof __statement==='number'?__statement:-1)}
 const __fileFields=['path','contentType','size','width','height','durationSeconds','fps','url','file_name','file_size','content_type']
 const __arrayMethods=['map','forEach','filter','slice','reduce','reduceRight','flatMap','find','findIndex','some','every','at','join','concat','includes','indexOf','lastIndexOf','entries','values','keys','flat','toString','valueOf','toJSON']
 const __hydrate=(node,step,model,jobId)=>{
@@ -94,7 +94,6 @@ export function guestPrelude(mode: 'run' | 'plan'): string {
 	const isPlan = mode === 'plan'
 	return String.raw`
 ${isPlan ? PLAN_EXTRA : ''}
-const __sources=new WeakMap()
 const __jobSources=new WeakMap()
 const __fileProto={
  pull(to){
@@ -111,7 +110,7 @@ const __jobProto={
 const __made=(proto,x)=>Object.assign(Object.create(proto),x)
 const __is=(x,m)=>!!x&&typeof x==='object'&&typeof x[m]==='string'
 const __ref=x=>{
- const s=__sources.get(x)
+ const s=x.$source
  return __is(x,'$file')?(s?{$file:x.$file,$source:s}:{$file:x.$file}):(s?{$from:x.$from,$source:s}:{$from:x.$from})
 }
 const __take=(x,d)=>{
@@ -127,7 +126,7 @@ const __take=(x,d)=>{
  if(__is(x,'$job'))return {$job:x.id}
  if(Array.isArray(x))return x.map(v=>__take(v,d+1))
  const o={}
- for(const k of Object.keys(x))o[k]=__take(x[k],d+1)
+ for(const k of Object.keys(x))if(k!=='$source')o[k]=__take(x[k],d+1)
  return o
 }
 const __give=x=>{
@@ -143,7 +142,7 @@ const __give=x=>{
   const o={}
   for(const k of Object.keys(x))if(k!=='$source')o[k]=__give(x[k])
   const f=__made(__fileProto,o)
-  if(x.$source)__sources.set(f,x.$source)
+  if(x.$source)f.$source=x.$source
   return f
  }
  if(__is(x,'$job')){
@@ -160,7 +159,7 @@ const __give=x=>{
 const file=from=>{
  if(typeof from!=='string'||!from)throw new TypeError("file(from): a path, an https:// address or 'sha256:…'")
  const f=__made(__fileProto,{$from:from})
- __sources.set(f,{kind:'file',from})
+ f.$source={kind:'file',from}
  return f
 }
 const generate=async(model,params,options)=>__give(await __async('generate',model,__take(params,0),options))
@@ -173,7 +172,7 @@ const ${VIEW}=x=>{
  if(__unknownArrays.has(x))return '<unknown-length array>'`
 			: ''
  }
- if(__is(x,'$file')){const {$file,...rest}=x;return rest}
+ if(__is(x,'$file')){const {$file,$source,...rest}=x;return rest}
  if(__is(x,'$from'))return 'file('+x.$from+')'
  if(__is(x,'$job'))return {job:x.id,result:x.result,costUsd:x.costUsd}
 }

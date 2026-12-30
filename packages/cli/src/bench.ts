@@ -151,8 +151,10 @@ export type Bench = {
 	outDir: string
 	/** The project's `pica.config.ts` path, or null when none applies. */
 	projectConfig: string | null
+	/** Effective budget limits and allowUnpriced list in force for this run. */
+	budget: PicaConfig['budget']
 	/** One run of a command: it stops waiting after `waitMs`. */
-	run(options?: { onAttempt?: (attempt: Attempt) => void }): Run
+	run(options?: { runId?: string; onAttempt?: (attempt: Attempt) => void }): Run
 	/** Refuses what the model would, before anything is recorded or paid. */
 	validate(request: JobRequest, signal: AbortSignal): Promise<void>
 }
@@ -201,6 +203,7 @@ export async function openBench(cwd: string): Promise<Bench> {
 		storage,
 		outDir: resolve(root, config.outDir),
 		projectConfig,
+		budget: config.budget,
 		run: (options) =>
 			new Run({
 				ledger,
@@ -208,7 +211,7 @@ export async function openBench(cwd: string): Promise<Bench> {
 				...(storage ? { storage } : {}),
 				providers,
 				machine,
-				runId: `run_${randomUUID()}`,
+				runId: options?.runId ?? `run_${randomUUID()}`,
 				budget: {
 					perRunNanoUsd: nano(config.budget.perRunUsd),
 					perDayNanoUsd: nano(config.budget.perDayUsd),

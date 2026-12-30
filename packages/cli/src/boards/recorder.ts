@@ -1,5 +1,6 @@
 import { canonical } from '@celados/pica-core/canonical'
 import { createHash } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { Ledger } from '../ledger/ledger.ts'
@@ -26,6 +27,7 @@ type RecorderOptions = {
 	code: string
 	cwd: string
 	projectConfigPath: string | null
+	perRunNanoUsd: number
 	boardName?: string | undefined
 	runId: string | null
 	pid?: number
@@ -36,6 +38,7 @@ type RecorderOptions = {
 
 type RecordedNodeEntry = {
 	seq: number
+	statement: number | null
 	model: string
 	take: number
 	params: Record<string, unknown>
@@ -69,7 +72,8 @@ export class TraceRecorder {
 		this.#now = options.now ?? (() => Date.now())
 		try {
 			const dbPath = options.dbPath ?? join(dataDir(), 'boards.db')
-			const root = resolveBoardRoot(options.cwd, options.projectConfigPath)
+			const cwd = realpathSync(options.cwd)
+			const root = resolveBoardRoot(cwd, options.projectConfigPath)
 			const custom = options.boardName?.trim()
 			const name = custom || defaultBoardName(root)
 			const store = new BoardStore(dbPath, options.storeOptions)
@@ -81,6 +85,8 @@ export class TraceRecorder {
 				command: options.command,
 				code: options.code,
 				codeSha256: this.#codeSha256,
+				cwd,
+				perRunNanoUsd: options.perRunNanoUsd,
 				runId: options.runId,
 				pid: options.pid ?? process.pid,
 				startedAt: now,
@@ -114,23 +120,26 @@ export class TraceRecorder {
 		quoteNanoUsd: number | null
 		quoteBound: NodeRecord['quoteBound']
 		unpricedReason: string | null
+		allowedUnpriced: boolean
 		dependsOnUpstream: boolean
 		jobId: string | null
 		attemptId: string | null
 	}): void {
 		if (this.#disabled || !this.#store || !this.#traceId) return
+		const prev = this.#nodes.get(args.seq)
 		this.#nodes.set(args.seq, {
 			seq: args.seq,
+			statement: args.statement,
 			model: args.model,
 			take: args.take,
 			params: args.params,
-			planKind: args.planKind,
-			quoteNanoUsd: args.quoteNanoUsd,
-			quoteBound: args.quoteBound,
+			planKind: args.planKind ?? prev?.planKind ?? null,
+			quoteNanoUsd: args.quoteNanoUsd ?? prev?.quoteNanoUsd ?? null,
+			quoteBound: args.quoteBound ?? prev?.quoteBound ?? null,
 			unpricedReason: args.unpricedReason,
 			dependsOnUpstream: args.dependsOnUpstream,
-			jobId: args.jobId,
-			attemptId: args.attemptId,
+			jobId: args.jobId ?? prev?.jobId ?? null,
+			attemptId: args.attemptId ?? prev?.attemptId ?? null,
 		})
 		try {
 			this.#store.recordNode({
@@ -147,9 +156,40 @@ export class TraceRecorder {
 				quoteNanoUsd: args.quoteNanoUsd,
 				quoteBound: args.quoteBound,
 				unpricedReason: args.unpricedReason,
+				allowedUnpriced: args.allowedUnpriced,
 				dependsOnUpstream: args.dependsOnUpstream,
 				jobId: args.jobId,
 				attemptId: args.attemptId,
+			})
+		} catch (error) {
+			this.#fail(error)
+		}
+	}
+
+	/** Overwrites statement, line, variable, title and params when an earlier duplicate call resolves later. */
+	updateNodeOrigin(args: {
+		seq: number
+		params: Record<string, unknown>
+		statement: number | null
+		line: number | null
+		variable: string | null
+		title: string | null
+	}): void {
+		if (this.#disabled || !this.#store || !this.#traceId) return
+		const entry = this.#nodes.get(args.seq)
+		if (entry) {
+			entry.params = args.params
+			entry.statement = args.statement
+		}
+		try {
+			this.#store.updateNodeOrigin({
+				traceId: this.#traceId,
+				seq: args.seq,
+				paramsJson: canonical(args.params),
+				statement: args.statement,
+				line: args.line,
+				variable: args.variable,
+				title: args.title,
 			})
 		} catch (error) {
 			this.#fail(error)
@@ -196,57 +236,63 @@ export class TraceRecorder {
 		endCode: string | null
 		stoppedAt: StoppedAt | null
 		ledger?: Pick<Ledger, 'attempt'> | null
+		/** When true (e.g. a quote did not finish in time), fingerprint stays null so it never matches. */
+		incomplete?: boolean
 	}): void {
 		if (this.#disabled || !this.#store || !this.#traceId) {
 			this.close()
 			return
 		}
 		try {
-			const nodes: FingerprintNode[] = [...this.#nodes.values()].map(
-				(entry) => {
-					let outcome: RunNodeOutcome | null = null
-					if (this.#command === 'run') {
-						const attempt =
-							entry.attemptId && args.ledger
-								? args.ledger.attempt(entry.attemptId)
-								: null
-						if (attempt?.state === 'done') {
-							outcome = { state: 'done', result: attempt.result }
-						} else if (attempt?.state === 'failed') {
-							outcome = {
-								state: 'failed',
-								kind: attempt.failure.kind,
-								message: attempt.failure.message,
-							}
-						} else {
-							outcome = {
-								state: 'pending',
-								attemptState: attempt?.state ?? null,
+			let fingerprint: string | null = null
+			if (!args.incomplete) {
+				const nodes: FingerprintNode[] = [...this.#nodes.values()].map(
+					(entry) => {
+						let outcome: RunNodeOutcome | null = null
+						if (this.#command === 'run') {
+							const attempt =
+								entry.attemptId && args.ledger
+									? args.ledger.attempt(entry.attemptId)
+									: null
+							if (attempt?.state === 'done') {
+								outcome = { state: 'done', result: attempt.result }
+							} else if (attempt?.state === 'failed') {
+								outcome = {
+									state: 'failed',
+									kind: attempt.failure.kind,
+									message: attempt.failure.message,
+								}
+							} else {
+								outcome = {
+									state: 'pending',
+									attemptState: attempt?.state ?? null,
+								}
 							}
 						}
-					}
-					return {
-						seq: entry.seq,
-						model: entry.model,
-						take: entry.take,
-						params: entry.params,
-						planKind: entry.planKind,
-						quoteNanoUsd: entry.quoteNanoUsd,
-						quoteBound: entry.quoteBound,
-						unpricedReason: entry.unpricedReason,
-						dependsOnUpstream: entry.dependsOnUpstream,
-						outcome,
-					}
-				},
-			)
-			const fingerprint = traceFingerprint({
-				command: this.#command,
-				codeSha256: this.#codeSha256,
-				endReason: args.endReason,
-				endCode: args.endCode,
-				stoppedAt: args.stoppedAt,
-				nodes,
-			})
+						return {
+							seq: entry.seq,
+							statement: entry.statement,
+							model: entry.model,
+							take: entry.take,
+							params: entry.params,
+							planKind: entry.planKind,
+							quoteNanoUsd: entry.quoteNanoUsd,
+							quoteBound: entry.quoteBound,
+							unpricedReason: entry.unpricedReason,
+							dependsOnUpstream: entry.dependsOnUpstream,
+							outcome,
+						}
+					},
+				)
+				fingerprint = traceFingerprint({
+					command: this.#command,
+					codeSha256: this.#codeSha256,
+					endReason: args.endReason,
+					endCode: args.endCode,
+					stoppedAt: args.stoppedAt,
+					nodes,
+				})
+			}
 			this.#store.finishTrace({
 				traceId: this.#traceId,
 				endedAt: this.#now(),

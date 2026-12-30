@@ -155,6 +155,7 @@ describe('trace content fingerprint', () => {
 	const makeNode = (
 		overrides: Partial<FingerprintNode> & { seq: number },
 	): FingerprintNode => ({
+		statement: overrides.seq,
 		model: 'fal:acme/draw',
 		take: 0,
 		params: { prompt: 'hello' },
@@ -283,7 +284,7 @@ describe('trace content fingerprint', () => {
 		}
 		expect(traceFingerprint(planA)).not.toBe(traceFingerprint(planB))
 
-		// 8. where it stopped (stoppedAt, endReason, endCode)
+		// 8. where it stopped (stoppedAt incl. statement, endReason, endCode)
 		const diffStopped = {
 			...planA,
 			stoppedAt: {
@@ -291,9 +292,26 @@ describe('trace content fingerprint', () => {
 				model: 'fal:acme/draw',
 				jobId: null,
 				field: 'result.description',
+				statement: 2,
+				line: 5,
 			},
 		}
 		expect(traceFingerprint(diffStopped)).not.toBe(traceFingerprint(planA))
+
+		const diffStoppedStmt = {
+			...planA,
+			stoppedAt: {
+				step: 1,
+				model: 'fal:acme/draw',
+				jobId: null,
+				field: 'result.description',
+				statement: 4,
+				line: 8,
+			},
+		}
+		expect(traceFingerprint(diffStoppedStmt)).not.toBe(
+			traceFingerprint(diffStopped),
+		)
 
 		const diffEnd = { ...baseInput(), endReason: 'interrupted' as const }
 		expect(traceFingerprint(diffEnd)).not.toBe(base)
@@ -313,9 +331,10 @@ describe('trace content fingerprint', () => {
 		expect(traceFingerprint(diffResult)).not.toBe(base)
 	})
 
-	test('invariant to parallel finishing order that changes no input, sensitive when it changes an input', () => {
+	test('invariant to parallel finishing order within one statement, sensitive to swapped inputs across statements', () => {
 		const codeSha = shaOf('Promise.all([branchA(), branchB()])')
 
+		// All four nodes belong to the same top-level statement (statement: 0).
 		// Branch A: seq 1 -> seq 3; Branch B: seq 2 -> seq 4
 		const orderAB = traceFingerprint({
 			command: 'run',
@@ -324,10 +343,11 @@ describe('trace content fingerprint', () => {
 			endCode: null,
 			stoppedAt: null,
 			nodes: [
-				makeNode({ seq: 1, params: { prompt: 'A1' } }),
-				makeNode({ seq: 2, params: { prompt: 'B1' } }),
+				makeNode({ seq: 1, statement: 0, params: { prompt: 'A1' } }),
+				makeNode({ seq: 2, statement: 0, params: { prompt: 'B1' } }),
 				makeNode({
 					seq: 3,
+					statement: 0,
 					model: 'fal:acme/edit',
 					params: {
 						prompt: 'A2',
@@ -339,6 +359,7 @@ describe('trace content fingerprint', () => {
 				}),
 				makeNode({
 					seq: 4,
+					statement: 0,
 					model: 'fal:acme/edit',
 					params: {
 						prompt: 'B2',
@@ -351,7 +372,7 @@ describe('trace content fingerprint', () => {
 			],
 		})
 
-		// Opposite completion order: B2 gets seq 3, A2 gets seq 4; inputs unchanged.
+		// Opposite completion order inside the same statement: B2 gets seq 3, A2 gets seq 4; inputs unchanged.
 		const orderBA = traceFingerprint({
 			command: 'run',
 			codeSha256: codeSha,
@@ -359,10 +380,11 @@ describe('trace content fingerprint', () => {
 			endCode: null,
 			stoppedAt: null,
 			nodes: [
-				makeNode({ seq: 1, params: { prompt: 'A1' } }),
-				makeNode({ seq: 2, params: { prompt: 'B1' } }),
+				makeNode({ seq: 1, statement: 0, params: { prompt: 'A1' } }),
+				makeNode({ seq: 2, statement: 0, params: { prompt: 'B1' } }),
 				makeNode({
 					seq: 3,
+					statement: 0,
 					model: 'fal:acme/edit',
 					params: {
 						prompt: 'B2',
@@ -374,6 +396,7 @@ describe('trace content fingerprint', () => {
 				}),
 				makeNode({
 					seq: 4,
+					statement: 0,
 					model: 'fal:acme/edit',
 					params: {
 						prompt: 'A2',
@@ -386,6 +409,78 @@ describe('trace content fingerprint', () => {
 			],
 		})
 		expect(orderBA).toBe(orderAB)
+
+		// Two distinct top-level statements (Front vs Back), same model and prompt:
+		// swapping the two input files' bytes MUST change the fingerprint.
+		const frontBack = traceFingerprint({
+			command: 'plan',
+			codeSha256: shaOf('front & back'),
+			endReason: 'done',
+			endCode: null,
+			stoppedAt: null,
+			nodes: [
+				makeNode({
+					seq: 1,
+					statement: 0,
+					model: 'fal:acme/edit',
+					planKind: 'hit',
+					outcome: null,
+					params: {
+						prompt: 'clean up',
+						image_url: recordedFile(
+							{ kind: 'file', from: './front.png' },
+							shaA,
+						),
+					},
+				}),
+				makeNode({
+					seq: 2,
+					statement: 1,
+					model: 'fal:acme/edit',
+					planKind: 'hit',
+					outcome: null,
+					params: {
+						prompt: 'clean up',
+						image_url: recordedFile({ kind: 'file', from: './back.png' }, shaB),
+					},
+				}),
+			],
+		})
+		const swappedFrontBack = traceFingerprint({
+			command: 'plan',
+			codeSha256: shaOf('front & back'),
+			endReason: 'done',
+			endCode: null,
+			stoppedAt: null,
+			nodes: [
+				makeNode({
+					seq: 1,
+					statement: 0,
+					model: 'fal:acme/edit',
+					planKind: 'hit',
+					outcome: null,
+					params: {
+						prompt: 'clean up',
+						image_url: recordedFile(
+							{ kind: 'file', from: './front.png' },
+							shaB,
+						),
+					},
+				}),
+				makeNode({
+					seq: 2,
+					statement: 1,
+					model: 'fal:acme/edit',
+					planKind: 'hit',
+					outcome: null,
+					params: {
+						prompt: 'clean up',
+						image_url: recordedFile({ kind: 'file', from: './back.png' }, shaA),
+					},
+				}),
+			],
+		})
+		expect(swappedFrontBack).not.toBe(frontBack)
 
 		// Race winner changes downstream input (even with byte-identical outputs!).
 		const raceA = traceFingerprint({
@@ -866,6 +961,81 @@ clip.id
 			store.close()
 		}
 	})
+
+	test('stores trace cwd, per_run_nano_usd, and node allowed_unpriced without putting rules into the fingerprint', async () => {
+		const sub = join(dir, 'scenes', 'intro')
+		mkdirSync(sub, { recursive: true })
+		copyFileSync(PIXEL, join(sub, 'hero.png'))
+		const code = `await generate('fal:acme/edit', { prompt: 'clean', image_url: file('./hero.png') })`
+
+		writeFileSync(
+			join(dir, 'pica.config.ts'),
+			`import { definePica, fal } from '@celados/pica/config'
+export default definePica({
+	providers: [fal({ apiKey: 'env:FAL_KEY' })],
+	budget: { perRunUsd: 5, perDayUsd: 20, allowUnpriced: [] },
+})`,
+		)
+		const plan1 = await start(['plan', '--board', 'rules', '--code', '-'], {
+			cwd: sub,
+			stdin: code,
+		}).done
+		expect(plan1.code).toBe(0)
+
+		writeFileSync(
+			join(dir, 'pica.config.ts'),
+			`import { definePica, fal } from '@celados/pica/config'
+export default definePica({
+	providers: [fal({ apiKey: 'env:FAL_KEY' })],
+	budget: { perRunUsd: 12.5, perDayUsd: 50, allowUnpriced: ['fal:acme/edit'] },
+})`,
+		)
+		const plan2 = await start(['plan', '--board', 'rules', '--code', '-'], {
+			cwd: sub,
+			stdin: code,
+		}).done
+		expect(plan2.code).toBe(0)
+
+		const store = new BoardStore(boardsPath(), { readOnly: true })
+		try {
+			const board = store.board(realpathSync(dir), 'rules')
+			expect(board).not.toBeNull()
+			const traces = store.traces(board!.id)
+			expect(traces).toHaveLength(2)
+			expect(traces[0]!.cwd).toBe(realpathSync(sub))
+			expect(traces[1]!.cwd).toBe(realpathSync(sub))
+			expect(traces[0]!.perRunNanoUsd).toBe(5_000_000_000)
+			expect(traces[1]!.perRunNanoUsd).toBe(12_500_000_000)
+			// Budget rules do not change the content fingerprint.
+			expect(traces[0]!.fingerprint).toBe(traces[1]!.fingerprint)
+			expect(traces[0]!.fingerprint).not.toBeNull()
+
+			const n1 = store.nodes(traces[0]!.id)
+			const n2 = store.nodes(traces[1]!.id)
+			expect(n1[0]!.allowedUnpriced).toBe(false)
+			expect(n2[0]!.allowedUnpriced).toBe(true)
+		} finally {
+			store.close()
+		}
+	})
+
+	test('locked boards.db with PICA_WAIT_SECONDS=1 still submits cleanly', async () => {
+		const store = new BoardStore(boardsPath())
+		store.close()
+		const locker = new Database(boardsPath())
+		locker.run('BEGIN EXCLUSIVE')
+		try {
+			const ran = await start(['run', '--code', '-'], {
+				stdin: `const a = await generate('fal:acme/draw-exact', { prompt: 'tight wait', num_images: 1 })\na.id`,
+				wait: 1,
+			}).done
+			expect(ran.code).toBe(0)
+			expect(fal.sent).toHaveLength(1)
+		} finally {
+			locker.run('ROLLBACK')
+			locker.close()
+		}
+	}, 10_000)
 
 	test('formatSourceLabel masks secrets and formats all source kinds', () => {
 		expect(

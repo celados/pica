@@ -21,6 +21,8 @@ type TraceRecord = {
 	command: 'plan' | 'run'
 	code: string
 	codeSha256: string
+	cwd: string
+	perRunNanoUsd: number
 	runId: string | null
 	pid: number
 	fingerprint: string | null
@@ -45,6 +47,7 @@ export type NodeRecord = {
 	quoteNanoUsd: number | null
 	quoteBound: 'exact' | 'upper' | 'estimate' | null
 	unpricedReason: string | null
+	allowedUnpriced: boolean
 	dependsOnUpstream: boolean
 	jobId: string | null
 	attemptId: string | null
@@ -128,6 +131,8 @@ type TraceRow = {
 	command: 'plan' | 'run'
 	code: string
 	code_sha256: string
+	cwd: string
+	per_run_nano_usd: number
 	run_id: string | null
 	pid: number
 	fingerprint: string | null
@@ -152,6 +157,7 @@ type NodeRow = {
 	quote_nano_usd: number | null
 	quote_bound: NodeRecord['quoteBound']
 	unpriced_reason: string | null
+	allowed_unpriced: number
 	depends_on_upstream: number
 	job_id: string | null
 	attempt_id: string | null
@@ -171,6 +177,8 @@ const traceOf = (row: TraceRow): TraceRecord => ({
 	command: row.command,
 	code: row.code,
 	codeSha256: row.code_sha256,
+	cwd: row.cwd,
+	perRunNanoUsd: row.per_run_nano_usd,
 	runId: row.run_id,
 	pid: row.pid,
 	fingerprint: row.fingerprint,
@@ -196,6 +204,7 @@ const nodeOf = (row: NodeRow): NodeRecord => ({
 	quoteNanoUsd: row.quote_nano_usd,
 	quoteBound: row.quote_bound,
 	unpricedReason: row.unpriced_reason,
+	allowedUnpriced: row.allowed_unpriced === 1,
 	dependsOnUpstream: row.depends_on_upstream === 1,
 	jobId: row.job_id,
 	attemptId: row.attempt_id,
@@ -288,6 +297,8 @@ export class BoardStore {
 		command: 'plan' | 'run'
 		code: string
 		codeSha256: string
+		cwd: string
+		perRunNanoUsd: number
 		runId: string | null
 		pid: number
 		startedAt: number
@@ -295,14 +306,16 @@ export class BoardStore {
 		const id = `trc_${randomUUID()}`
 		this.#db.run(
 			`INSERT INTO trace (
-				id, board_id, command, code, code_sha256, run_id, pid, started_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				id, board_id, command, code, code_sha256, cwd, per_run_nano_usd, run_id, pid, started_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			[
 				id,
 				args.boardId,
 				args.command,
 				args.code,
 				args.codeSha256,
+				args.cwd,
+				args.perRunNanoUsd,
 				args.runId,
 				args.pid,
 				args.startedAt,
@@ -314,6 +327,8 @@ export class BoardStore {
 			command: args.command,
 			code: args.code,
 			codeSha256: args.codeSha256,
+			cwd: args.cwd,
+			perRunNanoUsd: args.perRunNanoUsd,
 			runId: args.runId,
 			pid: args.pid,
 			fingerprint: null,
@@ -339,6 +354,7 @@ export class BoardStore {
 		quoteNanoUsd: number | null
 		quoteBound: NodeRecord['quoteBound']
 		unpricedReason: string | null
+		allowedUnpriced: boolean
 		dependsOnUpstream: boolean
 		jobId: string | null
 		attemptId: string | null
@@ -347,13 +363,14 @@ export class BoardStore {
 			`INSERT INTO node (
 				trace_id, seq, model, take, params, statement, line, variable, title,
 				plan_kind, quote_nano_usd, quote_bound, unpriced_reason,
-				depends_on_upstream, job_id, attempt_id
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				allowed_unpriced, depends_on_upstream, job_id, attempt_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (trace_id, seq) DO UPDATE SET
 				plan_kind = coalesce(excluded.plan_kind, plan_kind),
 				quote_nano_usd = coalesce(excluded.quote_nano_usd, quote_nano_usd),
 				quote_bound = coalesce(excluded.quote_bound, quote_bound),
-				unpriced_reason = coalesce(excluded.unpriced_reason, unpriced_reason),
+				unpriced_reason = excluded.unpriced_reason,
+				allowed_unpriced = excluded.allowed_unpriced,
 				depends_on_upstream = excluded.depends_on_upstream,
 				job_id = coalesce(excluded.job_id, job_id),
 				attempt_id = coalesce(excluded.attempt_id, attempt_id)`,
@@ -371,9 +388,39 @@ export class BoardStore {
 				args.quoteNanoUsd,
 				args.quoteBound,
 				args.unpricedReason,
+				args.allowedUnpriced ? 1 : 0,
 				args.dependsOnUpstream ? 1 : 0,
 				args.jobId,
 				args.attemptId,
+			],
+		)
+	}
+
+	updateNodeOrigin(args: {
+		traceId: string
+		seq: number
+		paramsJson: string
+		statement: number | null
+		line: number | null
+		variable: string | null
+		title: string | null
+	}): void {
+		this.#db.run(
+			`UPDATE node SET
+				params = ?,
+				statement = ?,
+				line = ?,
+				variable = ?,
+				title = ?
+			 WHERE trace_id = ? AND seq = ?`,
+			[
+				args.paramsJson,
+				args.statement,
+				args.line,
+				args.variable,
+				args.title,
+				args.traceId,
+				args.seq,
 			],
 		)
 	}
@@ -410,7 +457,7 @@ export class BoardStore {
 		endReason: EndReason
 		endCode: string | null
 		stoppedAt: StoppedAt | null
-		fingerprint: string
+		fingerprint: string | null
 	}): void {
 		this.#db.run(
 			`UPDATE trace SET

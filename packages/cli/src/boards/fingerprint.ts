@@ -11,6 +11,8 @@ export type StoppedAt = {
 	model: string
 	jobId: string | null
 	field: string
+	statement: number | null
+	line: number | null
 }
 
 export type RunNodeOutcome =
@@ -20,6 +22,7 @@ export type RunNodeOutcome =
 
 export type FingerprintNode = {
 	seq: number
+	statement: number | null
 	model: string
 	take: number
 	params: unknown
@@ -102,6 +105,7 @@ export function traceFingerprint(input: FingerprintInput): string {
 		if (!node || visiting.has(seq)) return `missing:${seq}`
 		visiting.add(seq)
 		const payload: Record<string, unknown> = {
+			statement: node.statement,
 			model: node.model,
 			take: node.take,
 			params: canonicalizeParams(node.params),
@@ -133,6 +137,7 @@ export function traceFingerprint(input: FingerprintInput): string {
 					model: input.stoppedAt.model,
 					jobId: input.stoppedAt.step === 0 ? input.stoppedAt.jobId : null,
 					field: input.stoppedAt.field,
+					statement: input.stoppedAt.statement,
 				}
 
 	return sha256(

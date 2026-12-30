@@ -300,20 +300,98 @@ const MUTANTS: Mutant[] = [
 	graph(
 		'guest drops file provenance on returned files',
 		'cli/src/script/guest.ts',
-		'if(x.$source)__sources.set(f,x.$source)',
-		'if(false)__sources.set(f,x.$source)',
+		'if(x.$source)f.$source=x.$source',
+		'if(false)f.$source=x.$source',
 	),
 	graph(
 		'duplicate requests create duplicate nodes',
 		'cli/src/script/host.ts',
-		'const duplicate = existingSeq !== undefined',
-		'const duplicate = false && existingSeq !== undefined',
+		'const duplicate = existing !== undefined',
+		'const duplicate = false && existing !== undefined',
 	),
 	graph(
 		'job.assets repeats duplicate files instead of matching 3.1.0 filesOf',
 		'cli/src/script/common.ts',
 		'if (!seen.has(value.$file)) {',
 		'if (true) {',
+	),
+	graph(
+		'locked boards.db consumes the run wait deadline',
+		'cli/src/script/host.ts',
+		`\t\t\tconst recorder =
+				options.record !== false
+					? new TraceRecorder({
+							command: 'run',
+							code,
+							cwd,
+							projectConfigPath: bench.projectConfig,
+							perRunNanoUsd: nano(bench.budget.perRunUsd),
+							boardName: options.board,
+							runId,
+							...(options.boardsDbPath ? { dbPath: options.boardsDbPath } : {}),
+							...(options.boardStoreOptions
+								? { storeOptions: options.boardStoreOptions }
+								: {}),
+						})
+					: null
+			const run = bench.run({
+				runId,
+				onAttempt: (attempt) => {
+					const slot = nodeByJobId.get(attempt.jobId)
+					if (!slot || !recorder) return
+					attemptBySeq.set(slot.seq, attempt)
+					recorder.updateNodeAttempt({
+						seq: slot.seq,
+						jobId: attempt.jobId,
+						attemptId: attempt.id,
+						quoteNanoUsd: attempt.price?.quote.nanoUsd ?? null,
+						quoteBound: attempt.price?.quote.bound ?? null,
+					})
+				},
+			})`,
+		`\t\t\tlet recorder: TraceRecorder | null = null
+			const run = bench.run({
+				runId,
+				onAttempt: (attempt) => {
+					const slot = nodeByJobId.get(attempt.jobId)
+					if (!slot || !recorder) return
+					attemptBySeq.set(slot.seq, attempt)
+					recorder.updateNodeAttempt({
+						seq: slot.seq,
+						jobId: attempt.jobId,
+						attemptId: attempt.id,
+						quoteNanoUsd: attempt.price?.quote.nanoUsd ?? null,
+						quoteBound: attempt.price?.quote.bound ?? null,
+					})
+				},
+			})
+			if (options.record !== false) {
+				recorder = new TraceRecorder({
+					command: 'run',
+					code,
+					cwd,
+					projectConfigPath: bench.projectConfig,
+					perRunNanoUsd: nano(bench.budget.perRunUsd),
+					boardName: options.board,
+					runId,
+					...(options.boardsDbPath ? { dbPath: options.boardsDbPath } : {}),
+					...(options.boardStoreOptions
+						? { storeOptions: options.boardStoreOptions }
+						: {}),
+				})
+			}`,
+	),
+	graph(
+		'swapped inputs across top-level statements keep the same fingerprint',
+		'cli/src/boards/fingerprint.ts',
+		'statement: node.statement,',
+		'statement: null,',
+	),
+	graph(
+		'an unfinished plan quote still seals a non-null fingerprint',
+		'cli/src/script/plan-host.ts',
+		'incomplete,',
+		'incomplete: false,',
 	),
 ]
 

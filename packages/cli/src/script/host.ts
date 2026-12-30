@@ -8,6 +8,7 @@ import { ReplError, type Call, type ReplHost } from '@celados/argc-repl'
 import { filesOf } from '@celados/pica-core/file'
 import { identityOf } from '@celados/pica-core/identity'
 import { filesAt } from '@celados/pica-core/result'
+import { randomUUID } from 'node:crypto'
 
 import type { Bench } from '../bench.ts'
 import type { EndReason } from '../boards/fingerprint.ts'
@@ -17,7 +18,14 @@ import type { BoardStoreOptions } from '../boards/store.ts'
 import type { Attempt } from '../ledger/ledger.ts'
 import type { Outcome, Run } from '../run/executor.ts'
 
-import { adviceOf, openBench, storedFile, turnMs, usdOf } from '../bench.ts'
+import {
+	adviceOf,
+	nano,
+	openBench,
+	storedFile,
+	turnMs,
+	usdOf,
+} from '../bench.ts'
 import { parseFileSource, parseJobSource } from '../boards/provenance.ts'
 import { TraceRecorder } from '../boards/recorder.ts'
 import { extractStatements, titleOf } from '../boards/statements.ts'
@@ -61,14 +69,22 @@ type RunHostOptions = {
 	skipHarvest?: boolean
 }
 
+type NodeSlot = {
+	/** 1-based node seq assigned when first registered (stays fixed even if an earlier duplicate arrives later). */
+	seq: number
+	/** Smallest call-order sequence seen for this job id: owns line, variable, title and recorded params. */
+	ownerCallSeq: number
+	recorded: boolean
+}
+
 type Turn = {
 	bench: Bench
 	run: Run
 	files: ScriptFiles
 	recorder: TraceRecorder | null
 	statements: StatementInfo[]
-	/** Distinct job id -> 1-based node seq in this trace. */
-	nodeByJobId: Map<string, number>
+	/** Distinct job id -> node slot in this trace. */
+	nodeByJobId: Map<string, NodeSlot>
 	/** Latest attempt notified by the executor per seq, in case it arrives before `recordNode`. */
 	attemptBySeq: Map<number, Attempt>
 	nextSeq: number
@@ -189,43 +205,64 @@ async function generate(
 	const { id } = await identityOf(request)
 
 	// Claim the job id synchronously before any await, just like `asked`.
-	const existingSeq = turn.nodeByJobId.get(id)
-	const duplicate = existingSeq !== undefined
-	const seq = duplicate ? existingSeq : candidateSeq
+	// The earliest call in call order owns line, variable, title and recorded params.
+	const existing = turn.nodeByJobId.get(id)
+	const duplicate = existing !== undefined
+	let slot: NodeSlot
 	if (duplicate) {
+		slot = existing
+		if (candidateSeq < slot.ownerCallSeq) slot.ownerCallSeq = candidateSeq
 		call.notice(
 			`${id} was asked for twice and is one job. For another draw: generate(model, params, { take: ${request.take + 1} }).`,
 		)
 	} else {
-		turn.nodeByJobId.set(id, seq)
+		slot = { seq: candidateSeq, ownerCallSeq: candidateSeq, recorded: false }
+		turn.nodeByJobId.set(id, slot)
 	}
+	const { seq } = slot
 
 	const { ledger } = turn.bench
 	const before = ledger.current(id)
 	// What was accepted once stays valid, whatever the vendor changes later.
 	if (!before) await turn.bench.validate(request, call.signal)
 	call.check()
-	if (!duplicate) {
+
+	const { recorder } = turn
+	if (recorder) {
 		const stmt = turn.statements[call.statement] ?? null
-		const { recorder } = turn
-		if (recorder) {
+		const statement = Number.isInteger(call.statement) ? call.statement : null
+		const line = stmt?.line ?? null
+		const variable = stmt?.variable ?? null
+		const title = titleOf(stmt, resolved.input)
+		if (!slot.recorded) {
+			slot.recorded = true
 			const known = turn.attemptBySeq.get(seq) ?? before
 			recorder.recordNode({
 				seq,
 				model,
 				take,
 				params: resolved.recorded,
-				statement: Number.isInteger(call.statement) ? call.statement : null,
-				line: stmt?.line ?? null,
-				variable: stmt?.variable ?? null,
-				title: titleOf(stmt, resolved.input),
+				statement,
+				line,
+				variable,
+				title,
 				planKind: null,
 				quoteNanoUsd: known?.price?.quote.nanoUsd ?? null,
 				quoteBound: known?.price?.quote.bound ?? null,
 				unpricedReason: null,
+				allowedUnpriced: turn.bench.budget.allowUnpriced.includes(model),
 				dependsOnUpstream: false,
 				jobId: id,
 				attemptId: known?.id ?? null,
+			})
+		} else if (slot.ownerCallSeq === candidateSeq) {
+			recorder.updateNodeOrigin({
+				seq,
+				params: resolved.recorded,
+				statement,
+				line,
+				variable,
+				title,
 			})
 		}
 	}
@@ -324,16 +361,35 @@ export function createRunHost(
 		async context() {
 			const cwd = options.cwd ?? process.cwd()
 			const bench = await (options.openBench ?? openBench)(cwd)
-			const nodeByJobId = new Map<string, number>()
+			const nodeByJobId = new Map<string, NodeSlot>()
 			const attemptBySeq = new Map<number, Attempt>()
-			let recorder: TraceRecorder | null = null
+			const runId = `run_${randomUUID()}`
+			// Open the recorder before `bench.run()` so a locked `boards.db`
+			// never consumes the run's wait deadline.
+			const recorder =
+				options.record !== false
+					? new TraceRecorder({
+							command: 'run',
+							code,
+							cwd,
+							projectConfigPath: bench.projectConfig,
+							perRunNanoUsd: nano(bench.budget.perRunUsd),
+							boardName: options.board,
+							runId,
+							...(options.boardsDbPath ? { dbPath: options.boardsDbPath } : {}),
+							...(options.boardStoreOptions
+								? { storeOptions: options.boardStoreOptions }
+								: {}),
+						})
+					: null
 			const run = bench.run({
+				runId,
 				onAttempt: (attempt) => {
-					const seq = nodeByJobId.get(attempt.jobId)
-					if (seq === undefined || !recorder) return
-					attemptBySeq.set(seq, attempt)
+					const slot = nodeByJobId.get(attempt.jobId)
+					if (!slot || !recorder) return
+					attemptBySeq.set(slot.seq, attempt)
 					recorder.updateNodeAttempt({
-						seq,
+						seq: slot.seq,
 						jobId: attempt.jobId,
 						attemptId: attempt.id,
 						quoteNanoUsd: attempt.price?.quote.nanoUsd ?? null,
@@ -341,20 +397,6 @@ export function createRunHost(
 					})
 				},
 			})
-			if (options.record !== false) {
-				recorder = new TraceRecorder({
-					command: 'run',
-					code,
-					cwd,
-					projectConfigPath: bench.projectConfig,
-					boardName: options.board,
-					runId: run.runId,
-					...(options.boardsDbPath ? { dbPath: options.boardsDbPath } : {}),
-					...(options.boardStoreOptions
-						? { storeOptions: options.boardStoreOptions }
-						: {}),
-				})
-			}
 			if (options.state) {
 				options.state.bench = bench
 				options.state.recorder = recorder
