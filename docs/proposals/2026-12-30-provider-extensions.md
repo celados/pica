@@ -4,7 +4,7 @@ title: 自定义 provider 扩展 — 用一个 TypeScript 文件接入新厂商
 description: >
   在 pica.config.ts 里 import 一个扩展文件，就多一家厂商：模型进同一张 SQL 表，generate、预算、去重、取回都一样。
   作者只写厂商知识，付费请求由基座发出，所以扩展写错也难以重复付费。第一个扩展是 Tripo。
-status: draft # draft | accepted | superseded
+status: accepted
 version: 0.2
 generated: { by: claude-code/claude-opus-5-6, at: '2026-12-30T00:00:00+08:00' }
 stale_after: 2027-03-31

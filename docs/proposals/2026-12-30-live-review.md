@@ -4,7 +4,7 @@ title: 画布与审阅 — 看着脚本长成图，把意见交回 Agent
 description: >
   `plan` 和 `run` 给出一个本机链接：脚本实时画成流程图，用户挑选、划掉、写意见；
   `--review` 让命令等到用户看完，并把结果交回 Agent。图从脚本算出，不需要声明 graph。
-status: draft # draft | accepted | superseded
+status: accepted
 version: 0.2
 generated: { by: claude-code/claude-opus-5-6, at: '2026-12-30T18:10:00+08:00' }
 tags: [pica, cli, live, review, canvas]
