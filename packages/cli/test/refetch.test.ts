@@ -12,6 +12,7 @@ import type {
 	Ticket,
 	Wire,
 } from '@celados/pica-core/provider'
+import type { Storage } from '@celados/pica-core/storage'
 
 import { canonical } from '@celados/pica-core/canonical'
 import { describe, expect, test } from 'bun:test'
@@ -1064,5 +1065,74 @@ describe('refetch expired download addresses', () => {
 		expect(lost.kind).toBe('stopped')
 		if (lost.kind === 'stopped') expect(lost.stop.code).toBe('BYTES_LOST')
 		expect(fake.submits).toBe(1)
+	})
+
+	test('a file another run brought back meanwhile is not called lost', async () => {
+		const text = 'done-bytes'
+		const sha256 = sha256Of(text)
+		const outcomeWhen = async (arrives: 'here' | 'in storage' | 'unknown') => {
+			const ledger = new Ledger(':memory:')
+			const { files, bytes } = memoryFiles()
+			const clock = makeClock()
+			const remote = new Map<string, Uint8Array>()
+			let allGone = false
+			let looks = 0
+			const fake = fakeProvider({
+				submit: async () => ({ kind: 'accepted', ticket: { id: 'req_1' } }),
+				poll: async () => ({
+					kind: 'done',
+					data: { out: [{ $output: 0 }] },
+					files: [{ url: 'https://files.example/a' }],
+					costNanoUsd: 1_000_000,
+				}),
+			})
+			const storage: Storage = {
+				id: 'r2:acct/bucket',
+				has: async (key) => remote.has(key),
+				put: async () => {},
+				get: async (key) => {
+					looks += 1
+					if (looks > 1 && arrives === 'unknown') throw new Error('R2 503')
+					const found = remote.get(key)
+					return found ? new Blob([found.slice()]).stream() : null
+				},
+				url: { kind: 'none', reason: 'not needed here' },
+			}
+			const generate = (runId: string, over: { storage?: Storage }) =>
+				new Run({
+					ledger,
+					files,
+					...over,
+					providers: [fake.provider],
+					machine: {
+						now: clock.now,
+						sleep: (ms) => {
+							// Another run finishes its work while this one waits.
+							if (allGone && arrives === 'here')
+								bytes.set(sha256, new TextEncoder().encode(text))
+							if (allGone && arrives === 'in storage')
+								remote.set(sha256, new TextEncoder().encode(text))
+							return clock.sleep(ms)
+						},
+						pid: 1,
+						isAlive: () => true,
+						download: async () => (allGone ? gone(404) : okBody(text)),
+					},
+					runId,
+					budget: BUDGET,
+					allowUnpriced: new Set(['test:gen']),
+					deadline: clock.now() + 60_000,
+				}).generate(REQUEST)
+
+			expect((await generate('run_1', {})).kind).toBe('done')
+			bytes.clear()
+			allGone = true
+			const outcome = await generate('run_2', { storage })
+			expect(fake.submits).toBe(1)
+			return outcome.kind === 'stopped' ? outcome.stop.code : outcome.kind
+		}
+		expect(await outcomeWhen('here')).toBe('done')
+		expect(await outcomeWhen('in storage')).toBe('done')
+		expect(await outcomeWhen('unknown')).toBe('PROVIDER_UNREACHABLE')
 	})
 })

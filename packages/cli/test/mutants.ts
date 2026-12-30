@@ -334,6 +334,18 @@ const MUTANTS: Mutant[] = [
 		'if (false) {',
 	),
 	refetch(
+		'a file that came back here meanwhile is called lost',
+		'cli/src/run/executor.ts',
+		'else if (await files.has(sha256)) restored = true',
+		'else if (false) restored = true',
+	),
+	refetch(
+		'a file that reached storage meanwhile is called lost',
+		'cli/src/run/executor.ts',
+		'restored = await this.#restoreFromStorage(sha256)',
+		'restored = false',
+	),
+	refetch(
 		'a re-read with different file places is accepted',
 		'core/src/result.ts',
 		"return { ok: false, reason: 'file places differ' }",
