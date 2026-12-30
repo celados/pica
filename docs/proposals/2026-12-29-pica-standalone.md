@@ -2,7 +2,7 @@
 type: Proposal
 title: Pica 独立立项 — 用代码编排生成，自带 key，本地去重
 description: >
-  Pica 从 Delta 拆成独立项目：一个不需要账号的 CLI，agent 用 SQL 查、用 REPL 脚本生成；
+  Pica 从 Delta 拆成独立项目：一个不需要账号的 CLI，agent 用 SQL 查、用脚本生成；
   provider 和 storage 是两道可替换的接口，去重账本在本机。云端仍在 Delta，以 provider 身份接入。
 status: draft # draft | accepted | superseded
 version: 0.9
@@ -18,7 +18,7 @@ tags: [pica, aigc, cli, repl, byok, idempotency]
 ## 1. 结论
 
 - **裸版完整可用**：自己的 fal key、本地文件、本地账本，不需要 Pica 账号，不连我们的服务器。
-- **Agent 的界面是 SQL 加代码**：`pica query` 查，`pica repl` 跑脚本生成。YAML 清单删除，脚本就是依赖图。
+- **Agent 的界面是 SQL 加代码**：`pica query` 查，`pica run` 跑脚本生成。YAML 清单删除，脚本就是依赖图。
 - **同一段脚本可以反复跑**：`generate` 的语义是“确保存在”，做完的直接返回，在跑的接上，没有的才提交。
 - **承诺的是不擅自重复付款，不是所有中断都能自动恢复。** fal 没有幂等键，两者冲突时停在未知状态，交给调用方明确处理。
 - **模型写作 `provider:model_id`，参数和返回值用 provider 原生的**，和 tap 的 `call` 一样。只有文件统一成 `File`。
@@ -247,7 +247,7 @@ export default definePica({
 ```text
 pica query --sql "…"           只读 SQL，看一切：模型与签名 spec(id)、任务、历史、文件、花费、账号、配置
 pica plan --code - < clip.js   试运行：复用哪些、新建哪些、大约多少钱
-pica repl --code - < clip.js   执行；短片段用 heredoc
+pica run --code - < clip.js    执行；短片段用 heredoc
 pica job.wait --jobs [job]…    等完并存好；不写 job 则收尾本机全部在途任务
 pica job.pull --jobs <job>…    等完，再把整个任务的文件导出到项目
 pica job.retry --attempt <attempt>  作废这次尝试，允许再付一次
@@ -255,7 +255,7 @@ pica config.{init,check}
 pica auth.{login,logout}   只在用云端时需要
 ```
 
-**`query` 是视图，`repl` 是行动**：看都用 SQL、不花钱，只有跑脚本会付费。曾有的 `pica peek` 与 `spec(id)` 输出相同，1.1.0 删除，看签名只留一种写法。
+**`query` 是视图，`run` 是行动**：看都用 SQL、不花钱，只有跑脚本会付费。曾有的 `pica peek` 与 `spec(id)` 输出相同，1.1.0 删除，看签名只留一种写法；原 `repl` 于 3.0.0 改名 `run`（见[改名提案](2026-12-30-run-command.md)）。
 
 脚本（字段名以 `spec(id)` 为准）：
 
@@ -351,11 +351,11 @@ type Job<Response> = {
 - **终止时不丢回执**：先关闭发送资格，还在准备的调用不会再发出；已发出的提交用自己的限时信号，不随本轮取消，宿主等它存好回执再退出。argc 现在的 `stop()` 会取消全部并只等 250 毫秒，不能直接拿来用。
 - **没有时钟和随机数**：它们会让提示词每次不同，配合“超时就重跑”等于反复付费。运行前检查语法树，拒绝无参 `new Date()`、`Date.now`、`Math.random`、`crypto`，以及给 `Date`、`Math` 起别名。没有在运行环境里移除：沙箱没有 `globalThis`，也没有 `eval` 可绕，检查语法树就够，还能指出行列。
 - **脚本契约：重跑时输入要相同。** `pull` 不得覆盖本轮读过的文件；要固定旧素材，写 `file('sha256:…')`，不写本机绝对路径。
-- **重跑的是同一个文件，不是重新写一遍。** agent 重新输出脚本时多一个空格，提示词就变了，会再付一次。所以脚本写成文件，用 `--code - < 文件` 传入；本轮未完成时脚本会存一份副本，提示里给出可以原样执行的 `pica repl --code - < <副本>`。
+- **重跑的是同一个文件，不是重新写一遍。** agent 重新输出脚本时多一个空格，提示词就变了，会再付一次。所以脚本写成文件，用 `--code - < 文件` 传入；本轮未完成时脚本会存一份副本，提示里给出可以原样执行的 `pica run --code - < <副本>`。
 - **输入都有名字，没有位置参数。** 以后加字段不会破坏已有的调用；直接写值会报错，并给出正确写法。
 - **调用次数上限**调高到不妨碍正常批量。真超限时提示拆分脚本，不提示重跑，因为重跑同样会超限。
 
-**`plan` 是第二个 REPL 挂载点**，换一个宿主。它可以下载素材、查实时价格，不提交、不上传、不写文件。规则只有两条：
+**`plan` 与 `run` 共用脚本引擎**（`argc-repl/durable`），换一个宿主。它可以下载素材、查实时价格，不提交、不上传、不写文件。规则只有两条：
 
 1. **遇到第一个没做过的任务之前**，每一步标 `hit`（复用）或 `known`（报价即提交时的报价）；**它的结果一旦交还给脚本，之后的都标 `estimated`**。不追踪哪个值来自哪里，JS 里也追踪不了。
 2. **没做过的任务，结果里只有文件给占位**：可以传给下一步，个数取自参数或默认值。下游计价要用到它的时长、尺寸时，标为“取决于上游”。脚本去读其他还不存在的值（文字、坐标）时，`plan` 就停在那里，报出已经算清的步骤和停下的字段。
@@ -404,7 +404,7 @@ type Job<Response> = {
    - 移出精选目录和映射（`catalog.ts` 的模型表、`routes.ts`），Delta 自带的那份继续用；其中的计价公式改写成按 endpoint 的计价补充。模型 id 改为 `fal:…`。
    - argc-repl 补一个通用能力：宿主终止本轮。引擎内部已有不可捕获的 `stop()`（`CALL_LIMIT` 在用），要开放给宿主，并把“停收新调用”与“取消在途调用”分开。时钟和随机数由 Pica 自己的语法检查拒绝，不用改 argc。
    - 验收：oracle 测试在任意交错的崩溃、丢应答、并发、作废和重跑下，下面的不变量全部成立。
-2. **一次真实生成（已完成）**：`fal:` 模型、`repl`、`pull`、`job.*`、顺带收尾、预算、只含账本的 `query`。
+2. **一次真实生成（已完成）**：`fal:` 模型、`run`（原 `repl`）、`pull`、`job.*`、顺带收尾、预算、只含账本的 `query`。
    - 验收：图生视频两步脚本，中途杀掉进程再跑，fal 侧只有两个请求；两个进程同时跑同一脚本，同样只有两个请求。
 3. **找得到，换得了（已完成）**：目录快照与完整 `query`、`plan`、`config.*`、R2。
    - 验收：两个模型家族的 agent 零知识完成同一任务书；R2 与 fs 跑同一套存储契约测试。
@@ -449,7 +449,7 @@ type Job<Response> = {
 已验证：
 
 - 迁来的计价、结果、探测测试全部通过，去掉积分后成本不变。
-- 同一 CLI 可以挂两个 REPL（`repl` 与 `plan`）并共用全局函数，不需要改 argc。
+- `run` 与 `plan` 共用同一套全局函数与 `argc-repl/durable` 引擎（3.0.0 从 `createRepl` 迁出，见[改名提案](2026-12-30-run-command.md)）。
 - 普通异常形式的 `PENDING` 会被 `try/catch`、`allSettled`、`race` 吞掉，并以成功退出。
 - `one_attempt` 索引在随机交错模拟中没有重复付费（§3）。只是模型，正式实现仍需第 1 步的 oracle 测试。
 

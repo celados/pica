@@ -1,4 +1,4 @@
-// The `pica plan` host: runs the same script as `pica repl` without submitting,
+// The `pica plan` host: runs the same script as `pica run` without submitting,
 // uploading, or writing to the ledger or disk. Reports each `generate` in order,
 // what is reused/running/new, its quote and bound (or why it has no price), the
 // total against `perRunUsd` and `perDayUsd`, and stops cleanly (exit 0) if the
@@ -554,7 +554,7 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 		return makePlanJobWire(turn, described.model, input, seq, id)
 	}
 
-	// New job: validate params just as `repl` would before claiming.
+	// New job: validate params just as `run` would before claiming.
 	validateInput(described.model, input)
 	call.check()
 

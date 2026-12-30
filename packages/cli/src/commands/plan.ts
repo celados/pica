@@ -1,5 +1,5 @@
 import type { LogEntry } from '@celados/argc'
-import type { Lease, ReplyContext } from '@celados/argc-repl/durable'
+import type { ReplyContext } from '@celados/argc-repl/durable'
 
 import { defineBase } from '@celados/argc'
 import { ReplError } from '@celados/argc-repl'
@@ -14,7 +14,7 @@ import {
 	createPlanHost,
 	formatPlanReport,
 	type PlanState,
-} from '../repl/plan-host.ts'
+} from '../script/plan-host.ts'
 import { mask } from '../secrets.ts'
 
 const base = defineBase({ jsonSchema: toStandardJsonSchema })
@@ -39,27 +39,6 @@ function logLine(entry: LogEntry): string {
 	return entry.level === 'error' || entry.level === 'warn'
 		? `${entry.level}: ${text}`
 		: text
-}
-
-/** In-memory no-op lease so `runTurn` runs the script statelessly and aborts cleanly on early stop. */
-function planLease(signal: AbortSignal): Lease<unknown> {
-	return {
-		checkout() {
-			return {
-				ticket: { epoch: 'plan', sessionId: 'plan', turn: 1n, base: 0n },
-				context: {},
-				signal,
-				bucket: cacheDir(),
-			}
-		},
-		check() {},
-		finish() {
-			return { kind: 'committed', generation: 1n }
-		},
-		resolve() {
-			return { kind: 'committed', generation: 1n }
-		},
-	}
 }
 
 export default base.command(
@@ -94,12 +73,10 @@ export default base.command(
 		let facts
 		try {
 			facts = await runTurn({
-				root: 'plan',
-				lease: planLease(state.stopController.signal),
-				id: 'plan',
+				root: 'pica',
 				code: input.code,
 				host,
-				signal: io.signal,
+				signal: AbortSignal.any([io.signal, state.stopController.signal]),
 			})
 		} catch (cause) {
 			if (cause instanceof ReplError)
@@ -107,7 +84,7 @@ export default base.command(
 			throw cause
 		}
 
-		// Real error (not our early-stop signal): report as an error just like `repl`.
+		// Real error (not our early-stop signal): report as an error just like `run`.
 		if (facts.error && state.stopped === null) {
 			return settle(facts, io, reply)
 		}

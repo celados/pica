@@ -60,7 +60,7 @@ pica query --sql "SELECT m.id, f.path, f.enum_values FROM models m JOIN model_fi
 ## A script
 
 ```js
-// clip.js — run it with: pica repl --code - < clip.js
+// clip.js — run it with: pica run --code - < clip.js
 const still = await generate('fal:fal-ai/flux/schnell', {
 	prompt: 'a paper boat on a pond',
 })

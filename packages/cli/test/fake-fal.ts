@@ -238,6 +238,8 @@ export class FakeFal {
 	readonly invalidKeys = new Set<string>()
 	/** When true, result downloads from fal CDN return 404 (expired). */
 	filesGone = false
+	/** Optional delay before returning the submit receipt (ms). */
+	submitDelayMs = 0
 	/** Optional in-process S3/R2 fake for `*.r2.cloudflarestorage.com` hosts. */
 	s3: FakeS3 | null = null
 	readonly #server = Bun.serve({
@@ -379,6 +381,7 @@ export class FakeFal {
 			})
 			for (const go of this.#onSent.splice(0)) go()
 			if (this.mute) return await new Promise<Response>(() => {})
+			if (this.submitDelayMs > 0) await Bun.sleep(this.submitDelayMs)
 			const at = `https://queue.fal.run/${path}/requests/${id}`
 			return Response.json({
 				request_id: id,

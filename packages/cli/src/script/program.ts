@@ -17,5 +17,5 @@ export function rerunOf(code: string): string {
 	const path = join(folder, `${name}.js`)
 	mkdirSync(folder, { recursive: true })
 	writeFileSync(path, code)
-	return `pica repl --code - < ${quoted(path)}`
+	return `pica run --code - < ${quoted(path)}`
 }

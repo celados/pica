@@ -81,9 +81,9 @@ async function planScript(code: string) {
 	return await pica('plan', ...fromFile('script.js'))
 }
 
-async function replScript(code: string) {
+async function runScript(code: string) {
 	writeFileSync(join(dir, 'script.js'), code)
-	return await pica('repl', ...fromFile('script.js'))
+	return await pica('run', ...fromFile('script.js'))
 }
 
 describe('pica plan', () => {
@@ -130,7 +130,7 @@ clip
 
 	test('hits then new ones: reuses done jobs and quotes new downstream steps as known', async () => {
 		const step1 = `await generate('fal:acme/draw-exact', { prompt: 'a boat', num_images: 1 })`
-		expect((await replScript(step1)).code).toBe(0)
+		expect((await runScript(step1)).code).toBe(0)
 		expect(fal.sent).toHaveLength(1)
 		const before = snapshotLedger()
 
@@ -162,7 +162,7 @@ clip
 			join(dir, 'step1.js'),
 			`await generate('fal:acme/draw-exact', { prompt: 'slow boat', num_images: 1 })`,
 		)
-		const pending = await start(['repl', ...fromFile('step1.js')], { wait: 1 })
+		const pending = await start(['run', ...fromFile('step1.js')], { wait: 1 })
 			.done
 		expect(pending.code).toBe(1)
 		expect(pending.text).toContain('PENDING')
@@ -264,11 +264,11 @@ await Promise.all(
 		expect(fal.sent).toHaveLength(0)
 	})
 
-	test('a failed job in the ledger throws catchable JOB_FAILED just like repl', async () => {
+	test('a failed job in the ledger throws catchable JOB_FAILED just like run', async () => {
 		// Seed a settled `failed: rejected` attempt in the ledger.
 		expect(
 			(
-				await replScript(
+				await runScript(
 					`await generate('fal:acme/draw', { prompt: 'refuse me' })`,
 				)
 			).code,
@@ -311,7 +311,7 @@ export default definePica({
 		// Spend $0.01 today so $0.015 is left of perDayUsd.
 		expect(
 			(
-				await replScript(
+				await runScript(
 					`await generate('fal:acme/draw-exact', { prompt: 'spent', num_images: 1 })`,
 				)
 			).code,
@@ -377,7 +377,7 @@ await generate('fal:alibaba/happy-wan/edit-video', { prompt: 'sunset', video_url
 		expect(fal.sent).toHaveLength(0)
 	})
 
-	test('plan then repl costs exactly what plan quoted for known + exact', async () => {
+	test('plan then run costs exactly what plan quoted for known + exact', async () => {
 		const code = `
 const [a, b] = await Promise.all([
 	generate('fal:acme/draw-exact', { prompt: 'one', num_images: 2 }),
@@ -392,7 +392,7 @@ const [a, b] = await Promise.all([
 		expect(planned.stdout).toContain('Total: $0.05 new (2 known, exact)')
 		expect(fal.sent).toHaveLength(0)
 
-		const ran = await replScript(code)
+		const ran = await runScript(code)
 		expect(ran.code).toBe(0)
 		expect(fal.sent).toHaveLength(2)
 
@@ -443,7 +443,7 @@ const b = await generate('fal:acme/edit', { prompt: 'sky', image_url: file('http
 		expect(existsSync(join(dir, 'home', 'ledger.db'))).toBe(false)
 
 		// Seed a done job and reference it via job(id) inside plan.
-		const seeded = await replScript(
+		const seeded = await runScript(
 			`await generate('fal:acme/draw-exact', { prompt: 'seed', num_images: 1 })`,
 		)
 		const id = /job_[0-9a-z]{26}/u.exec(seeded.text)![0]
@@ -457,5 +457,50 @@ await generate('fal:acme/video', { prompt: 'from prev', image_url: prev.result.i
 			/job_[0-9a-z]{26}\s+fal:acme\/video\s+known\s+\$0\.05 \(exact\)/u,
 		)
 		expect(snapshotLedger()).toEqual(before)
+	})
+
+	test('uses root pica just like run: const plan/run and typeof plan/run behave identically', async () => {
+		const assigned = `
+const plan = await generate('fal:acme/draw-exact', { prompt: 'named plan', num_images: 1 })
+const run = await generate('fal:acme/draw-exact', { prompt: 'named run', num_images: 1 })
+{ plan: plan.id, run: run.id }
+`
+		const plannedAssigned = await planScript(assigned)
+		expect(plannedAssigned.code).toBe(0)
+		expect(plannedAssigned.stdout).toContain('Total: $0.02 new')
+
+		const ranAssigned = await runScript(assigned)
+		expect(ranAssigned.code).toBe(0)
+
+		const typesCode = `
+const a = await generate('fal:acme/draw-exact', { prompt: 'plan=' + typeof plan, num_images: 1 })
+const b = await generate('fal:acme/draw-exact', { prompt: 'run=' + typeof run, num_images: 1 })
+{ a: a.id, b: b.id }
+`
+		const plannedTypes = await planScript(typesCode)
+		expect(plannedTypes.code).toBe(0)
+		const ranTypes = await runScript(typesCode)
+		expect(ranTypes.code).toBe(0)
+		expect(fal.sent.slice(-2).map((each) => each.input.prompt)).toEqual([
+			'plan=undefined',
+			'run=undefined',
+		])
+		// Re-planning hits both jobs because `plan` and `run` computed identical identities.
+		const rePlanned = await planScript(typesCode)
+		expect(rePlanned.code).toBe(0)
+		expect(rePlanned.stdout).toContain('2 hit')
+		expect(rePlanned.stdout).not.toContain('known')
+	})
+
+	test('runs statelessly without saving a session snapshot when holding a 6M-char local value', async () => {
+		const planned = await planScript(`
+const big = 'x'.repeat(6_000_000)
+const job = await generate('fal:acme/draw-exact', { prompt: 'size ' + big.length, num_images: 1 })
+job.id
+`)
+		expect(planned.code).toBe(0)
+		expect(planned.stdout).toContain('$0.01 (exact)')
+		expect(planned.stderr).not.toContain('SNAPSHOT_FAILED')
+		expect(fal.sent).toHaveLength(0)
 	})
 })

@@ -14,11 +14,11 @@ Running the script again reuses what is done and picks up what is not.
 ```sh
 export FAL_KEY=…                       # or a reference in pica.config.ts
 pica query --sql "SELECT spec('fal:fal-ai/flux/schnell')"   # a model's own parameters
-pica repl --code - < hero.js              # generate; run it again to pick it up
+pica run --code - < hero.js               # generate; run it again to pick it up
 pica query --sql "SELECT id, prompt, cost_usd FROM jobs"
 ```
 
-Status: fal and Higgsfield, the model catalog, `plan`, `repl`, `job.*`, `query` and R2
+Status: fal and Higgsfield, the model catalog, `plan`, `run`, `job.*`, `query` and R2
 work. Pica Cloud is the next phase of
 [the proposal](docs/proposals/2026-12-29-pica-standalone.md).
 
