@@ -43,6 +43,7 @@ Read \`guide.md\` before your first script, \`pica.d.ts\` for \`generate\` / \`f
 	resolvers: [fileRefs],
 	docs: ['./docs/*.md', './docs/*.d.ts'],
 	commands: {
+		live: () => import('./commands/live.ts'),
 		query: () => import('./commands/query.ts'),
 		plan: () => import('./commands/plan.ts'),
 		run: () => import('./commands/run.ts'),

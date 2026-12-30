@@ -1,0 +1,283 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test'
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import type { Snapshot } from '../../live/src/protocol.ts'
+
+import { recorded, recordPath } from '../src/live/registry.ts'
+import { FakeFal } from './fake-fal.ts'
+
+const bin = join(import.meta.dir, '../dist/pica')
+const preload = join(import.meta.dir, 'fal-preload.ts')
+let dir: string
+let home: string
+let fake: FakeFal
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), 'pica-live-'))
+	home = join(dir, 'home')
+	fake = new FakeFal()
+})
+afterEach(() => {
+	fake.stop()
+	const instance = recorded(home)
+	if (instance) process.kill(instance.pid, 'SIGTERM')
+	rmSync(dir, { recursive: true, force: true })
+})
+
+function start(verb: string, script: string, board = 'film', live = '1') {
+	const proc = Bun.spawn(
+		[
+			process.execPath,
+			'--preload',
+			preload,
+			bin,
+			verb,
+			'--board',
+			board,
+			...(script ? ['--code', script] : []),
+		],
+		{
+			cwd: dir,
+			env: {
+				...process.env,
+				PICA_HOME: home,
+				XDG_CACHE_HOME: dir,
+				PICA_LIVE: live,
+				PICA_TEST_FAL: fake.url,
+				FAL_KEY: 'fake-live-key',
+				PATH: dir + ':' + process.env.PATH,
+			},
+			stdout: 'pipe',
+			stderr: 'pipe',
+		},
+	)
+	let stderr = ''
+	const errors = (async () => {
+		for await (const chunk of proc.stderr)
+			stderr += new TextDecoder().decode(chunk)
+		return stderr
+	})()
+	const done = Promise.all([proc.stdout.text(), errors, proc.exited]).then(
+		([out, err, code]) => ({ out, err, code }),
+	)
+	return { proc, done, link: () => urlOf(stderr) }
+}
+const draw = (name: string) =>
+	`await generate('fal:acme/draw',{prompt:'${name}'})`
+function urlOf(text: string) {
+	const url =
+		/http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}\/brd_[\w-]+\/trc_[\w-]+\//u.exec(
+			text,
+		)?.[0]
+	if (!url) throw new Error('Missing live link')
+	return url
+}
+async function state(url: string): Promise<Snapshot> {
+	const res = await fetch(url + 'state')
+	expect(res.status).toBe(200)
+	return JSON.parse(await res.text())
+}
+
+test('ten simultaneous starts elect one listener even when the preferred port is taken', async () => {
+	let occupied
+	try {
+		occupied = Bun.serve({
+			hostname: '127.0.0.1',
+			port: 43179,
+			fetch: () => new Response('occupied'),
+		})
+	} catch {
+		/* Already occupied. */
+	}
+	try {
+		const answers = await Promise.all(
+			Array.from({ length: 10 }, (_, i) => start('plan', String(i)).done),
+		)
+		const urls = answers.map((a) => urlOf(a.out))
+		expect(new Set(urls.map((u) => new URL(u).origin)).size).toBe(1)
+		expect(new Set(urls).size).toBe(10)
+		expect(recorded(home)?.port).not.toBe(43179)
+		const snapshots = await Promise.all(urls.map(state))
+		expect(snapshots.map((s) => s.code)).toEqual(
+			answers.map((_, i) => String(i)),
+		)
+		expect(snapshots.filter((s) => s.latest === null)).toHaveLength(1)
+		const run = await start('run', '42').done
+		expect(run.code).toBe(0)
+		expect(run.out).toContain('42')
+		expect(urlOf(run.err) === urlOf(run.out)).toBe(true)
+	} finally {
+		await occupied?.stop(true)
+	}
+}, 15000)
+
+test('the link reaches only this board, refuses foreign sites and non-reads, and checks planned bytes relative to trace cwd', async () => {
+	const path = join(dir, 'asset.png')
+	const pixel = readFileSync(join(import.meta.dir, 'pixel.png'))
+	writeFileSync(path, pixel)
+	const script =
+		"await generate('fal:acme/edit',{prompt:'a',image_url:file('./asset.png')})"
+	const a = urlOf((await start('plan', script).done).out)
+	const b = urlOf((await start('plan', '1', 'other').done).out)
+	const snapshot = await state(a)
+	expect(snapshot.steps[0]?.quote).toBeGreaterThan(0)
+	expect(existsSync(join(home, 'ledger.db'))).toBe(false)
+	const file = 'file/' + snapshot.inputs[0]!.media!.hash
+	expect(await (await fetch(a + file)).bytes()).toEqual(new Uint8Array(pixel))
+	expect((await fetch(b + file)).status).toBe(404)
+	expect(
+		(
+			await fetch(
+				a.replace(
+					new URL(a).pathname.split('/')[1]!,
+					new URL(b).pathname.split('/')[1]!,
+				),
+			)
+		).status,
+	).toBe(404)
+	expect(
+		(await fetch(a + 'state', { headers: { Host: 'other.test' } })).status,
+	).toBe(403)
+	expect(
+		(await fetch(a + 'state', { headers: { Origin: 'https://example.org' } }))
+			.status,
+	).toBe(403)
+	expect((await fetch(a + 'state', { method: 'POST' })).status).toBe(403)
+	writeFileSync(path, 'changed')
+	expect((await fetch(a + file)).status).toBe(404)
+	const plan = await start(
+		'plan',
+		`const still=await generate('fal:acme/draw-exact',{prompt:'boat'})
+still.result.description`,
+	).done
+	expect((await state(urlOf(plan.out))).stopped?.step).toBe(1)
+	expect(fake.sent).toHaveLength(0)
+})
+
+test('pica live reopens the latest trace without loading project configuration', async () => {
+	const a = urlOf((await start('plan', '42').done).out)
+	writeFileSync(join(dir, 'pica.config.ts'), "throw Error('must not run')")
+	for (const command of ['open', 'xdg-open'])
+		writeFileSync(join(dir, command), '#!/bin/sh\nprintf "%s" "$1" > opened', {
+			mode: 0o755,
+		})
+	const answer = await start('live', '').done
+	expect(answer.code).toBe(0)
+	expect(urlOf(answer.out) === a).toBe(true)
+	for (let n = 0; n < 30 && !existsSync(join(dir, 'opened')); n++)
+		await Bun.sleep(10)
+	expect(readFileSync(join(dir, 'opened'), 'utf8') === a).toBe(true)
+})
+
+test('a record left behind by a dead server does not block the next one, whoever has its process id now', async () => {
+	mkdirSync(home, { recursive: true })
+	const other = Bun.spawn(['sleep', '30'])
+	const closed = Bun.serve({ port: 0, fetch: () => new Response() })
+	const port = closed.port!
+	await closed.stop(true)
+	try {
+		writeFileSync(
+			recordPath(home),
+			JSON.stringify({ pid: other.pid, port, key: 'a'.repeat(64) }),
+		)
+		const answers = await Promise.all(
+			Array.from({ length: 4 }, (_, i) => start('plan', String(i)).done),
+		)
+		const origins = answers.map((a) => new URL(urlOf(a.out)).origin)
+		expect(new Set(origins).size).toBe(1)
+		expect(recorded(home)?.pid).not.toBe(other.pid)
+	} finally {
+		other.kill()
+	}
+}, 15000)
+
+test('disabled or unable to publish: no link, same result, no extra submission', async () => {
+	mkdirSync(recordPath(home), { recursive: true })
+	for (const verb of ['plan', 'run']) {
+		const off = await start(verb, '42', 'film', '0').done
+		const failed = await start(verb, '42').done
+		expect(off.code).toBe(0)
+		expect(failed.code).toBe(off.code)
+		expect(off.out + off.err).not.toContain('Live')
+		expect(
+			(failed.out + failed.err).match(/Live page unavailable/gu),
+		).toHaveLength(1)
+		for (const answer of [off, failed])
+			expect(answer.out).toContain(verb === 'plan' ? 'No generations' : '42')
+	}
+	expect(fake.sent).toHaveLength(0)
+})
+
+test('SIGKILL leaves an accepted attempt visible on SSE. A rerun completes it without another submit; another script stays separate', async () => {
+	fake.working = true
+	const script = draw('first')
+	const first = start('run', script)
+	try {
+		await fake.received(1)
+		const other = start('run', draw('second'), 'other')
+		try {
+			await fake.received(2)
+			const url = first.link()
+			const response = await fetch(url + 'events', {
+				signal: AbortSignal.timeout(10000),
+			})
+			const events = response
+				.body!.pipeThrough(new TextDecoderStream())
+				.getReader()
+			let buffer = ''
+			async function until(check: (snapshot: Snapshot) => boolean) {
+				for (;;) {
+					const line = buffer.indexOf('\n\n')
+					if (line === -1) {
+						const result = await events.read()
+						if (result.done) throw Error('SSE ended')
+						buffer += result.value
+						continue
+					}
+					const message = buffer.slice(0, line)
+					buffer = buffer.slice(line + 2)
+					if (!message.startsWith('data: ')) continue
+					const snapshot: Snapshot = JSON.parse(message.slice(6))
+					if (check(snapshot)) return snapshot
+				}
+			}
+			await until((s) => s.steps[0]?.state === 'running')
+			first.proc.kill('SIGKILL')
+			await first.done
+			expect((await until((s) => s.status === 'killed')).steps[0]?.prompt).toBe(
+				'first',
+			)
+			fake.working = false
+			const rerun = await start('run', script).done
+			expect(rerun.code).toBe(0)
+			const old = await until((s) => s.steps[0]?.state === 'done' && !!s.latest)
+			expect(old.steps[0]!.cost).toBeGreaterThan(0)
+			expect(old.status).toBe('killed')
+			await events.cancel()
+			const resumed = await state(urlOf(rerun.err))
+			expect(resumed.steps[0]?.reused).toBe(true)
+			expect(resumed.steps[0]?.cost).toBeNull()
+			expect(resumed.steps[0]?.outputs).toEqual(old.steps[0]!.outputs)
+			const separate = await state(urlOf((await other.done).err))
+			expect(separate.steps.map((s) => s.prompt)).toEqual(['second'])
+			expect(separate.latest).toBeNull()
+			expect(JSON.stringify(separate)).not.toMatch(
+				/wire|ticket|draft|source_url|fake-live-key/u,
+			)
+			expect(fake.sent).toHaveLength(2)
+		} finally {
+			if (other.proc.exitCode === null) other.proc.kill()
+		}
+	} finally {
+		if (first.proc.exitCode === null && first.proc.signalCode === null)
+			first.proc.kill()
+	}
+}, 15000)

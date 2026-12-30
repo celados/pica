@@ -1,13 +1,13 @@
 {
 	"name": "@celados/pica-cli",
-	"version": "3.2.0",
+	"version": "3.3.0",
 	"private": true,
 	"bin": {
 		"pica": "./dist/pica"
 	},
 	"type": "module",
 	"scripts": {
-		"build": "vp build && chmod +x dist/pica"
+		"build": "bun run --cwd ../live build && vp build && chmod +x dist/pica"
 	},
 	"dependencies": {
 		"@celados/argc": "^20.0.0",

@@ -1,0 +1,1 @@
+- Read `~/workspace/docs/guide/solid2/README.md` and the reference for the code at hand before changing Solid, including small edits. For state and async code read `references/state-patterns.md`. Include this rule when delegating Solid work.
