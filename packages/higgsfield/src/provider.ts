@@ -1,5 +1,6 @@
 import type { RateCard } from '@celados/pica-core/pricing'
 import type {
+	Balance,
 	Prepared,
 	PreparedRequest,
 	Provider,
@@ -55,6 +56,8 @@ type PreparedHiggsfieldRequest = {
 	model: string
 	outputType: HiggsfieldOutputType
 	input: Record<string, unknown>
+	/** What the vendor said it costs; null when it could not say. */
+	credits: number | null
 }
 
 const GENERATE_TOOL: Readonly<Record<HiggsfieldOutputType, string>> = {
@@ -104,7 +107,13 @@ function parsePrepared(prepared: PreparedRequest): PreparedHiggsfieldRequest {
 	if (!isRecord(input)) {
 		throw new Error('Prepared Higgsfield request input must be an object')
 	}
-	return { model, outputType, input }
+	const credits = prepared.credits
+	return {
+		model,
+		outputType,
+		input,
+		credits: typeof credits === 'number' ? credits : null,
+	}
 }
 
 /**
@@ -588,6 +597,7 @@ export function createHiggsfieldProvider(
 			model,
 			outputType,
 			input: request.input,
+			credits: null,
 		}
 
 		const { params: stripped, strippedFiles } = stripFilesForEstimate(
@@ -633,7 +643,7 @@ export function createHiggsfieldProvider(
 			bound: strippedFiles ? 'estimate' : 'exact',
 		})
 		return {
-			request: preparedRequest,
+			request: { ...preparedRequest, credits },
 			price: { quote, rateCard },
 		}
 	}
@@ -645,11 +655,58 @@ export function createHiggsfieldProvider(
 		return costNanoUsd(price.rateCard, [{ meter: 'credit', quantity: credits }])
 	}
 
+	const balance = async (signal: AbortSignal): Promise<Balance> => {
+		const outcome = await call('balance', {}, signal)
+		if (outcome.kind === 'ok') {
+			const value = isRecord(outcome.value) ? outcome.value : {}
+			const { credits, subscription_plan_type: plan } = value
+			if (typeof credits !== 'number' || !Number.isFinite(credits))
+				return {
+					kind: 'no_answer',
+					reason: 'Higgsfield did not tell the credits left.',
+				}
+			return {
+				kind: 'ok',
+				usd: null,
+				credits,
+				plan: typeof plan === 'string' ? plan : null,
+			}
+		}
+		return outcome.kind === 'not_run' && outcome.reason === 'auth'
+			? { kind: 'account', message: outcome.message }
+			: { kind: 'no_answer', reason: outcome.message }
+	}
+
+	/**
+	 * Says so when the account cannot pay. What Higgsfield answers to a request
+	 * it has no credits for is not known, and an answer nobody recognizes stops
+	 * the job as `unknown` instead of passing it to the next account.
+	 */
+	const shortOf = async (
+		credits: number | null,
+		signal: AbortSignal,
+	): Promise<Submitted | null> => {
+		if (credits === null || credits === 0) return null
+		const left = await balance(signal)
+		if (left.kind === 'account') return left
+		if (left.kind !== 'ok' || left.credits === null || left.credits >= credits)
+			return null
+		return {
+			kind: 'account',
+			scope: 'request',
+			message: `Not enough credits: it costs ${credits}, ${left.credits} are left.`,
+		}
+	}
+
 	const submit = async (
 		prepared: PreparedRequest,
 		turn: SubmitTurn,
 	): Promise<Submitted> => {
-		const { model, outputType, input } = parsePrepared(prepared)
+		const { model, outputType, input, credits } = parsePrepared(prepared)
+		abortIfNeeded(turn.signal)
+
+		const short = await shortOf(credits, turn.signal)
+		if (short) return short
 		abortIfNeeded(turn.signal)
 
 		const resolved = await resolveInputFiles({
@@ -723,5 +780,6 @@ export function createHiggsfieldProvider(
 		// Checked with a paid request: neither the history nor `job_status` gives
 		// back `run_id`, and both show rewritten params. Any match is a guess.
 		recover: { kind: 'none' },
+		balance,
 	}
 }

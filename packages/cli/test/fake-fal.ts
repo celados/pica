@@ -325,6 +325,14 @@ export class FakeFal {
 					})
 				return Response.json({ models: [] })
 			case 'rest.fal.ai': {
+				if (path === 'billing/user_balance') {
+					const key = request.headers
+						.get('authorization')
+						?.replace(/^Key /u, '')
+					return key !== undefined && this.invalidKeys.has(key)
+						? Response.json({ detail: 'No user found' }, { status: 401 })
+						: Response.json(9.75)
+				}
 				const name = `up_${++this.#uploads}.png`
 				return Response.json({
 					upload_url: `https://v3.fal.media/put/${name}`,

@@ -1,13 +1,16 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
+import { sharedConfigPath } from '../paths.ts'
 import {
 	ConfigError,
 	definePica,
 	fal,
 	higgsfield,
-	parseConfig,
+	parseLayer,
 	r2,
+	resolveConfig,
+	type ConfigLayer,
 	type PicaConfig,
 } from './define.ts'
 
@@ -16,9 +19,9 @@ const MODULE = '@celados/pica/config'
 
 type LoadedConfig = {
 	config: PicaConfig
-	/** Null when there is none and the defaults apply. */
-	path: string | null
-	/** What relative paths in it start from. */
+	/** The files it was read from, the project's first; empty when there are none. */
+	paths: string[]
+	/** Where `outDir` starts: the project's config, or else the current folder. */
 	root: string
 }
 
@@ -30,18 +33,12 @@ function find(from: string): string | null {
 	}
 }
 
-/**
- * The nearest `pica.config.ts` from the folder upward. Without one, a
- * `FAL_KEY` in the environment is all the setup there is.
- */
-export async function loadConfig(cwd: string): Promise<LoadedConfig> {
-	const path = find(realpathSync(cwd))
-	if (path === null)
-		return {
-			config: definePica({ providers: [fal({ apiKey: 'env:FAL_KEY' })] }),
-			path,
-			root: cwd,
-		}
+let served = false
+
+/** What a config file imports, which is this very bundle. */
+function serveModule() {
+	if (served) return
+	served = true
 	Bun.plugin({
 		name: 'pica-config',
 		setup(builder) {
@@ -51,9 +48,13 @@ export async function loadConfig(cwd: string): Promise<LoadedConfig> {
 			}))
 		},
 	})
+}
+
+async function readLayer(path: string): Promise<ConfigLayer> {
+	serveModule()
 	try {
 		const loaded = (await import(path)) as { default?: unknown }
-		return { config: parseConfig(loaded.default), path, root: dirname(path) }
+		return parseLayer(loaded.default)
 	} catch (error) {
 		// The text of a syntax error quotes the line, which may hold a key.
 		const reason =
@@ -61,5 +62,32 @@ export async function loadConfig(cwd: string): Promise<LoadedConfig> {
 				? error.message
 				: `it cannot be loaded (${error instanceof Error ? error.name : 'error'})`
 		throw new ConfigError(`${path}: ${reason}`)
+	}
+}
+
+/** The shared config of this machine, or null when there is none. */
+export function findSharedConfig(): string | null {
+	const path = sharedConfigPath()
+	return existsSync(path) ? realpathSync(path) : null
+}
+
+/**
+ * The nearest `pica.config.ts` from the folder upward, over the shared one of
+ * the machine. Without either, a `FAL_KEY` in the environment is all the setup
+ * there is.
+ */
+export async function loadConfig(cwd: string): Promise<LoadedConfig> {
+	const from = realpathSync(cwd)
+	const shared = findSharedConfig()
+	const nearest = find(from)
+	const project =
+		nearest !== null && realpathSync(nearest) !== shared ? nearest : null
+	return {
+		config: resolveConfig(
+			project === null ? {} : await readLayer(project),
+			shared === null ? {} : await readLayer(shared),
+		),
+		paths: [project, shared].filter((path) => path !== null),
+		root: project === null ? from : dirname(project),
 	}
 }

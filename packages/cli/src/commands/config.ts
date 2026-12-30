@@ -4,15 +4,14 @@ import { detailOf, sanitizeError } from '@celados/pica-fal/client'
 import { mcpxCall } from '@celados/pica-higgsfield/mcpx'
 import { toStandardJsonSchema } from '@valibot/to-json-schema'
 import { spawn } from 'node:child_process'
-import { existsSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as v from 'valibot'
 
 import type { PicaConfig } from '../config/define.ts'
 
-import { openFiles } from '../bench.ts'
-import { ConfigError } from '../config/define.ts'
-import { loadConfig } from '../config/load.ts'
+import { openFiles, readConfig } from '../bench.ts'
+import { findSharedConfig } from '../config/load.ts'
 import { R2Storage } from '../files/r2.ts'
 import { dataDir } from '../paths.ts'
 import { mask, readSecret } from '../secrets.ts'
@@ -131,6 +130,28 @@ function renderConfigFile(args: {
 		'})',
 		'',
 	].join('\n')
+}
+
+const renderProjectFile = (
+	shared: string,
+) => `import { definePica } from '@celados/pica/config'
+
+// Accounts and budget come from ${shared}.
+// What is set here replaces them in this project.
+export default definePica({
+	outDir: './pica-files',
+})
+`
+
+function writeStarter(target: string, content: string) {
+	try {
+		writeFileSync(target, content, { encoding: 'utf8', flag: 'wx' })
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+		throw domainError('CONFIG_EXISTS', `${target} already exists.`, {
+			hint: 'Edit it directly, or run `pica config.check` to verify it.',
+		})
+	}
 }
 
 async function checkFalAccount(
@@ -323,15 +344,22 @@ export default group(
 		init: base.command(
 			{
 				description:
-					'Write a starter pica.config.ts from what this machine already has (FAL_KEY and mcpx Higgsfield accounts). Refuses to overwrite an existing file.',
+					'Write a starter pica.config.ts from what this machine already has (FAL_KEY and mcpx Higgsfield accounts), or one over the shared ~/.pica/pica.config.ts when there is one. Refuses to overwrite an existing file.',
 				input: v.object({}),
 			},
 			async () => {
 				const target = join(process.cwd(), CONFIG_FILE)
-				if (existsSync(target)) {
-					throw domainError('CONFIG_EXISTS', `${target} already exists.`, {
-						hint: 'Edit it directly, or run `pica config.check` to verify it.',
-					})
+				const shared = findSharedConfig()
+				if (shared !== null) {
+					writeStarter(target, renderProjectFile(shared))
+					return {
+						path: target,
+						shared,
+						todo: [
+							'Only what differs in this project belongs here (outDir, budget, storage, providers); the rest comes from the shared file.',
+						],
+						next: 'pica config.check',
+					}
 				}
 
 				const hasFalKey = Boolean(process.env.FAL_KEY?.trim())
@@ -339,16 +367,7 @@ export default group(
 				const includeFal = hasFalKey || hfAccounts.length === 0
 				const content = renderConfigFile({ includeFal, hfAccounts })
 
-				try {
-					writeFileSync(target, content, { encoding: 'utf8', flag: 'wx' })
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-						throw domainError('CONFIG_EXISTS', `${target} already exists.`, {
-							hint: 'Edit it directly, or run `pica config.check` to verify it.',
-						})
-					}
-					throw error
-				}
+				writeStarter(target, content)
 
 				const providers = [
 					...(includeFal ? ['fal:main'] : []),
@@ -391,22 +410,14 @@ export default group(
 				input: v.object({}),
 			},
 			async () => {
-				let loaded: Awaited<ReturnType<typeof loadConfig>>
-				try {
-					loaded = await loadConfig(process.cwd())
-				} catch (error) {
-					if (error instanceof ConfigError) {
-						throw domainError('INVALID_CONFIG', mask(error.message), {
-							hint: 'Fix pica.config.ts (pica @doc.peek config.d.ts).',
-						})
-					}
-					throw error
-				}
+				const loaded = await readConfig(process.cwd())
 
 				const signal = AbortSignal.timeout(CHECK_TIMEOUT_MS)
 				const { config } = loaded
 				const configLabel =
-					loaded.path ?? 'default (no pica.config.ts; using env:FAL_KEY)'
+					loaded.paths.length > 0
+						? loaded.paths
+						: 'default (no pica.config.ts; using env:FAL_KEY)'
 
 				const [providers, remoteStorage] = await Promise.all([
 					Promise.all(

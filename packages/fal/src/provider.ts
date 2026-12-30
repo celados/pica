@@ -22,6 +22,7 @@ import {
 import {
 	bytesToBase64,
 	FAL_QUEUE_BASE,
+	fetchBalance,
 	fetchPricing,
 	isValidEndpoint,
 	lookupRequests,
@@ -493,6 +494,15 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 					{ fetch: fetchImpl, signal },
 				)
 			},
+		},
+		balance: async (signal) => {
+			let apiKey: string
+			try {
+				apiKey = await readKey()
+			} catch (error) {
+				return { kind: 'account', message: sanitizeError(error) }
+			}
+			return await fetchBalance(apiKey, { fetch: fetchImpl, signal })
 		},
 	}
 }

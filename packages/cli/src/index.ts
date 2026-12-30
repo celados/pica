@@ -8,7 +8,7 @@ export default defineArgc({
 	name: 'pica',
 	version: packageJson.version,
 	description: 'Generate images, video and audio from code an agent writes',
-	summary: `0. New project: \`pica config.init\` then \`pica config.check\` (optional with \`FAL_KEY\` in env).
+	summary: `0. Is this machine set up? \`pica query "SELECT * FROM accounts"\` shows every account and what is left on it. If none is ready: \`pica config.init\`, then \`pica config.check\`.
 1. Find a model & its types in one step: \`pica query "SELECT id, spec(id) FROM models WHERE task = 'text-to-image' ORDER BY popularity_rank LIMIT 3"\` (or \`pica peek <id>\`; schema: \`pica query --help\`).
 2. Write a script and see what it would reuse and cost: \`pica plan <file.js>\`.
 3. Run it: \`pica repl <file.js>\`.

@@ -36,7 +36,22 @@ export type Provider = {
 	poll(wire: Wire, ticket: Ticket, signal: AbortSignal): Promise<Polled>
 	/** How an `unknown` submit is settled. */
 	recover: Recovery
+	/** What the account has left, by a free read. */
+	balance(signal: AbortSignal): Promise<Balance>
 }
+
+export type Balance =
+	/** Prepaid dollars or credits, whichever the vendor counts in. */
+	| {
+			kind: 'ok'
+			usd: number | null
+			credits: number | null
+			plan: string | null
+	  }
+	/** Refused or signed out: nothing works until a person acts. */
+	| { kind: 'account'; message: string }
+	/** The read failed, which says nothing of the account. */
+	| { kind: 'no_answer'; reason: string }
 
 export type ProviderRequest = {
 	/** Without the prefix. */
@@ -120,7 +135,9 @@ export type Submitted =
 	 * fault, sending it again fails the same way. `busy`: safe to send again.
 	 * `account`: the key or the balance; nothing works until a person acts.
 	 */
-	| { kind: 'rejected' | 'busy' | 'account'; message: string }
+	| { kind: 'rejected' | 'busy'; message: string }
+	/** `scope: 'request'`: it has too little left for this one, not for others. */
+	| { kind: 'account'; message: string; scope?: 'request' }
 	/** The request may or may not have arrived. */
 	| { kind: 'unknown'; reason: string }
 

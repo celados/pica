@@ -244,6 +244,7 @@ class World {
 				if (sent.fails) return { kind: 'failed', message: 'refused' }
 				return { kind: 'done', ...this.#deliver(sent, false) }
 			},
+			balance: async () => ({ kind: 'no_answer', reason: 'nobody asks' }),
 			recover: {
 				kind: 'lookup',
 				lookup: async (wire) => {

@@ -368,6 +368,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 			"SELECT j.id, j.prompt FROM jobs_fts f JOIN jobs j ON j.id = f.id WHERE jobs_fts MATCH 'bicycle'",
 			{
 				openLedgerAndFiles: () => ({ ledger, files }),
+				addAccounts: async () => {},
 				catalog: {
 					cacheDir: emptyCache,
 					skipBackgroundRefresh: true,
@@ -393,6 +394,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 			"SELECT spec('fal:acme/does-not-exist') AS s",
 			{
 				openLedgerAndFiles: () => ({ ledger, files }),
+				addAccounts: async () => {},
 				catalog: {
 					cacheDir,
 					skipBackgroundRefresh: true,
@@ -406,6 +408,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 			"SELECT replacement, spec(id) AS s FROM models WHERE retires_at < '2028'",
 			{
 				openLedgerAndFiles: () => ({ ledger, files }),
+				addAccounts: async () => {},
 				catalog: { cacheDir, skipBackgroundRefresh: true },
 			},
 		)
@@ -423,6 +426,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 			"SELECT id FROM models WHERE spec(id) LIKE '%mask_url%' ORDER BY spec(id)",
 			{
 				openLedgerAndFiles: () => ({ ledger, files }),
+				addAccounts: async () => {},
 				catalog: { cacheDir, skipBackgroundRefresh: true },
 			},
 		)
@@ -435,6 +439,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 			'SELECT j.id, m.name, spec(j.model) AS decl FROM jobs j JOIN models m ON m.id = j.model',
 			{
 				openLedgerAndFiles: () => ({ ledger, files }),
+				addAccounts: async () => {},
 				catalog: { cacheDir, skipBackgroundRefresh: true },
 			},
 		)
@@ -452,6 +457,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 				'WITH mine AS (SELECT id FROM jobs) DELETE FROM cat.models WHERE id NOT IN mine',
 				{
 					openLedgerAndFiles: () => ({ ledger, files }),
+					addAccounts: async () => {},
 					catalog: { cacheDir, skipBackgroundRefresh: true },
 				},
 			),
@@ -462,6 +468,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 			"SELECT spec('hf:studio/motion-v1') AS decl",
 			{
 				openLedgerAndFiles: () => ({ ledger, files }),
+				addAccounts: async () => {},
 				catalog: { cacheDir, skipBackgroundRefresh: true },
 			},
 		)
@@ -475,6 +482,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 			"SELECT id, spec(id) AS decl FROM models WHERE id LIKE 'fal:acme/model-%' ORDER BY id",
 			{
 				openLedgerAndFiles: () => makeTestLedger(),
+				addAccounts: async () => {},
 				catalog: { cacheDir, skipBackgroundRefresh: true },
 			},
 		)
@@ -632,6 +640,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 			// Local DB still answers cleanly with original 3 models!
 			const q = await executeQuery('SELECT count(*) AS n FROM models', {
 				openLedgerAndFiles: () => makeTestLedger(),
+				addAccounts: async () => {},
 				catalog: { cacheDir, skipBackgroundRefresh: true },
 			})
 			expect(q.rows).toEqual([{ n: 3 }])

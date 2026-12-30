@@ -28,6 +28,8 @@ const LEDGER_TABLES: ReadonlySet<string> = new Set([
 	'jobs_fts',
 ])
 
+const ACCOUNT_TABLES: ReadonlySet<string> = new Set(['accounts'])
+
 const INTROSPECTION_TABLES: ReadonlySet<string> = new Set([
 	'sqlite_master',
 	'sqlite_schema',
@@ -46,6 +48,7 @@ const ALL_QUERY_TABLES: readonly string[] = [
 	'job_files',
 	'spend',
 	'jobs_fts',
+	'accounts',
 ]
 
 const TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
@@ -129,10 +132,23 @@ const TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
 	job_files: ['job', 'role', 'pointer', 'sha256'],
 	spend: ['day', 'model', 'provider', 'attempts', 'usd'],
 	jobs_fts: ['id', 'model', 'prompt', 'rank'],
+	accounts: [
+		'id',
+		'provider',
+		'account',
+		'priority',
+		'plan',
+		'balance_usd',
+		'credits',
+		'usd_per_credit',
+		'state',
+		'trouble',
+	],
 }
 
 /** Semantic column aliases agents commonly guess instead of the real names. */
 const COLUMN_ALIASES: Readonly<Record<string, readonly string[]>> = {
+	balance: ['balance_usd', 'credits'],
 	price: ['unit_price', 'default_credits'],
 	cost: ['unit_price', 'default_credits', 'cost_usd'],
 	credits: ['default_credits'],
@@ -288,6 +304,7 @@ const MAX_EXTRACTED_MODEL_IDS = 5
 type SqlTableUsage = {
 	usesCatalog: boolean
 	usesLedger: boolean
+	usesAccounts: boolean
 	usesSpec: boolean
 	referencedTables: string[]
 	namedModelIds: string[]
@@ -308,7 +325,7 @@ function isNamedModelId(literal: string): boolean {
 /**
  * Tokenizes a SQL statement outside comments and single-quoted string literals
  * to determine:
- * - which table groups it references (catalog vs ledger)
+ * - which table groups it references (catalog, ledger, accounts)
  * - whether it invokes `spec(...)`
  * - any explicit model-id string literals (`'fal:...'`, `'hf:...'`) outside LIKE/GLOB
  * - whether multiple statements separated by `;` are present
@@ -430,6 +447,7 @@ export function inspectSqlTables(sql: string): SqlTableUsage {
 
 	let usesCatalog = usesSpec
 	let usesLedger = false
+	let usesAccounts = false
 	const referenced: string[] = []
 	const seen = new Set<string>()
 
@@ -452,11 +470,19 @@ export function inspectSqlTables(sql: string): SqlTableUsage {
 				referenced.push(token)
 			}
 		}
+		if (ACCOUNT_TABLES.has(token)) {
+			usesAccounts = true
+			if (!seen.has(token)) {
+				seen.add(token)
+				referenced.push(token)
+			}
+		}
 	}
 
 	return {
 		usesCatalog,
 		usesLedger,
+		usesAccounts,
 		usesSpec,
 		referencedTables: referenced,
 		namedModelIds,
