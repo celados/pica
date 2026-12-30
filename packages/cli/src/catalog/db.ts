@@ -9,10 +9,12 @@ import { Database } from 'bun:sqlite'
 
 import type { LocalFiles } from '../files/local.ts'
 import type { Ledger } from '../ledger/ledger.ts'
+import type { Vendor } from '../vendors/vendor.ts'
 
 import { openViews } from '../ledger/views.ts'
 import { modelNotFound } from '../similar.ts'
 import { isIndexInternal, openStructure } from '../tables.ts'
+import { BUILTIN_VENDORS } from '../vendors/builtins.ts'
 import {
 	checkCatalogForMissing,
 	ensureCatalogDb,
@@ -180,20 +182,30 @@ function findMissingModelIds(dbPath: string, ids: readonly string[]): string[] {
 
 /**
  * One price to compare every model by: what the catalog has in credits counts
- * in dollars at the rate this folder's config gives them.
+ * in dollars at the rate this folder's config gives each vendor.
  */
 function priceInUsd(
 	db: Database,
 	catalog: 'main' | 'cat',
-	usdPerCredit: number | null,
+	rates: ReadonlyMap<string, number>,
 ): void {
-	if (usdPerCredit === null) return
+	const entries = [...rates.entries()].filter(
+		([prefix, rate]) =>
+			/^[a-z][a-z0-9-]*$/u.test(prefix) && Number.isFinite(rate) && rate >= 0,
+	)
+	if (entries.length === 0) return
+	const cases = entries
+		.map(
+			([prefix, rate]) =>
+				`WHEN '${prefix}' THEN round(default_credits * ${rate}, 6)`,
+		)
+		.join(' ')
 	const columns = db
 		.query<{ name: string }, []>(`PRAGMA ${catalog}.table_info(models)`)
 		.all()
 		.map(({ name }) =>
 			name === 'default_usd'
-				? `coalesce(default_usd, round(default_credits * ${usdPerCredit}, 6)) AS default_usd`
+				? `coalesce(default_usd, CASE provider ${cases} END) AS default_usd`
 				: name,
 		)
 	db.run(
@@ -324,8 +336,10 @@ type ExecuteQueryOptions = {
 	addAccounts: (db: Database) => Promise<void>
 	/** Writes what `pica.config.ts` says into the database; asked only when named. */
 	addConfig: (db: Database) => Promise<void>
-	/** What a Higgsfield credit costs here; asked for every question about models. */
-	usdPerCredit?: () => Promise<number | null>
+	/** What one credit costs in USD per vendor prefix; asked for every question about models. */
+	usdPerCredit?: () => Promise<ReadonlyMap<string, number>>
+	/** Active vendors for SQL model-id recognition, suggestions and indexing. */
+	vendors?: readonly Vendor[]
 	/** Optional cache overrides (for tests). */
 	catalog?: EnsureCatalogOptions & {
 		checkIntervalMs?: number
@@ -357,6 +371,7 @@ function withoutInternals(sql: string): string {
 function askStructure(
 	sql: string,
 	usage: ReturnType<typeof inspectSqlTables>,
+	vendors: readonly Vendor[],
 ): QueryResult {
 	if (usage.firstKeyword !== 'pragma' && usage.referencedTables.length > 0)
 		throw domainError(
@@ -378,7 +393,11 @@ function askStructure(
 		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error)
-		throw domainError('SQL_ERROR', message, queryErrorHint(sql, message))
+		throw domainError(
+			'SQL_ERROR',
+			message,
+			queryErrorHint(sql, message, vendors),
+		)
 	} finally {
 		db.close()
 	}
@@ -420,7 +439,8 @@ async function runQuery(
 	options: ExecuteQueryOptions,
 	loaded: ReadonlySet<CostlyTable>,
 ): Promise<QueryResult> {
-	const usage = inspectSqlTables(sql)
+	const vendors = options.vendors ?? BUILTIN_VENDORS
+	const usage = inspectSqlTables(sql, vendors)
 	if (!usage.firstKeyword) {
 		throw domainError('SQL_ERROR', 'SQL query is empty.', {
 			hint: 'Pass a SELECT or WITH query. Tables and examples: pica query --help',
@@ -445,7 +465,7 @@ async function runQuery(
 		)
 	}
 
-	if (usage.asksStructure) return askStructure(sql, usage)
+	if (usage.asksStructure) return askStructure(sql, usage, vendors)
 
 	const openMemory = async () => {
 		let opened: Database
@@ -465,7 +485,10 @@ async function runQuery(
 	let ensuredCacheDir: string | undefined
 
 	if (usage.usesCatalog) {
-		const ensured = await ensureCatalogDb(options.catalog)
+		const ensured = await ensureCatalogDb({
+			...options.catalog,
+			vendors,
+		})
 		let { dbPath } = ensured
 		ensuredCacheDir = ensured.cacheDir
 
@@ -479,6 +502,7 @@ async function runQuery(
 				cacheDir: ensured.cacheDir,
 				baseUrl: options.catalog?.baseUrl,
 				tableVersion: options.catalog?.tableVersion,
+				vendors,
 				fetch: options.catalog?.fetch,
 				now: options.catalog?.now,
 				cooldownMs: options.catalog?.missingCooldownMs,
@@ -498,10 +522,11 @@ async function runQuery(
 				modelNotFound(catalog, id, {
 					now: options.catalog?.now?.(),
 					checkFailed: check.error,
+					vendors,
 				})
 			const asked = unknown.find((id) => usage.specLiterals.includes(id))
 			if (asked !== undefined) throw answerOf(asked)
-			// Beside past work or accounts, `hf:<name>` may be an account.
+			// Beside past work or accounts, `<prefix>:<name>` may be an account.
 			const onlyModels = usage.referencedTables.every((name) =>
 				isCatalogTable(name),
 			)
@@ -511,12 +536,12 @@ async function runQuery(
 			}
 		}
 
-		const usdPerCredit = (await options.usdPerCredit?.()) ?? null
+		const rates = (await options.usdPerCredit?.()) ?? new Map<string, number>()
 		if (usage.usesLedger || loaded.size > 0) {
 			db = await openMemory()
 			// A plain path: SQLite on Linux is built without file: URIs.
 			db.query('ATTACH DATABASE ? AS cat').run(dbPath)
-			priceInUsd(db, 'cat', usdPerCredit)
+			priceInUsd(db, 'cat', rates)
 			db.run('PRAGMA query_only = ON;')
 			const metaRow = db
 				.query("SELECT value FROM cat.catalog_meta WHERE key = 'generated_at'")
@@ -524,7 +549,7 @@ async function runQuery(
 			snapshotAt = typeof metaRow?.value === 'string' ? metaRow.value : null
 		} else {
 			db = new Database(dbPath, { readonly: true, strict: true })
-			priceInUsd(db, 'main', usdPerCredit)
+			priceInUsd(db, 'main', rates)
 			snapshotAt = readSnapshotAt(db)
 		}
 
@@ -566,7 +591,11 @@ async function runQuery(
 					COSTLY_TABLES.filter((name) => usage.referencedTables.includes(name)),
 				),
 			)
-		throw domainError('SQL_ERROR', message, queryErrorHint(sql, message))
+		throw domainError(
+			'SQL_ERROR',
+			message,
+			queryErrorHint(sql, message, vendors),
+		)
 	} finally {
 		specHandle?.close()
 		db.close()

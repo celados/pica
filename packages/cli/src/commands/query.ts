@@ -12,6 +12,8 @@ import {
 	CONFIG_TABLE_SQL,
 	LEDGER_TABLES_SQL,
 } from '../tables.ts'
+import { BUILTIN_VENDORS } from '../vendors/builtins.ts'
+import { usdPerCreditByVendor } from '../vendors/vendor.ts'
 
 const base = defineBase({ jsonSchema: toStandardJsonSchema })
 
@@ -103,11 +105,10 @@ pica query --sql "SELECT day, model, sum(usd) AS usd FROM spend GROUP BY day, mo
 			usdPerCredit: async () => {
 				try {
 					const { config } = await readConfig(process.cwd())
-					const hf = config.providers.find((each) => each.kind === 'hf')
-					return hf?.usdPerCredit ?? null
+					return usdPerCreditByVendor(config.providers, BUILTIN_VENDORS)
 				} catch {
 					// Models can be looked up beside a broken config; `config` says why.
-					return null
+					return new Map()
 				}
 			},
 			addConfig: async (db) => {

@@ -6,9 +6,6 @@ import type { Model } from '@celados/pica-core/types'
 import { domainError } from '@celados/argc'
 import { filesOf, isFileRef, replaceValues } from '@celados/pica-core/file'
 import { validateSchema } from '@celados/pica-core/schema'
-import { createFalProvider } from '@celados/pica-fal/provider'
-import { mcpxCall } from '@celados/pica-higgsfield/mcpx'
-import { createHiggsfieldProvider } from '@celados/pica-higgsfield/provider'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -17,6 +14,7 @@ import type { CatalogModelRecord } from './catalog/db.ts'
 import type { PicaConfig } from './config/define.ts'
 import type { Attempt } from './ledger/ledger.ts'
 import type { Outcome, Stop } from './run/executor.ts'
+import type { Vendor, VendorAccount } from './vendors/vendor.ts'
 
 import {
 	catalogDbPath,
@@ -35,6 +33,8 @@ import { Run } from './run/executor.ts'
 import { machine } from './run/machine.ts'
 import { mask, readSecret } from './secrets.ts'
 import { modelNotFound, specCommand } from './similar.ts'
+import { BUILTIN_VENDORS } from './vendors/builtins.ts'
+import { requireVendor, vendorOf } from './vendors/vendor.ts'
 
 /** How long one command waits for results, below the two minutes agents allow. */
 const WAIT_MS = 85_000
@@ -51,49 +51,14 @@ export const nano = (usd: number) => Math.round(usd * 1e9)
 
 export const startOfToday = () => new Date().setHours(0, 0, 0, 0)
 
-type Account = PicaConfig['providers'][number]
-type FalAccount = Extract<Account, { kind: 'fal' }>
-
-const readKey = async (account: FalAccount) =>
-	await readSecret(account.apiKey, AbortSignal.timeout(30_000))
-
-/** The first fal key that can be read. */
-export async function falKeyOf(config: PicaConfig): Promise<string> {
-	const reasons: string[] = []
-	for (const account of config.providers) {
-		if (account.kind !== 'fal') continue
-		try {
-			return await readKey(account)
-		} catch (error) {
-			reasons.push(error instanceof Error ? error.message : String(error))
-		}
-	}
-	throw new Error(reasons.join(' ') || 'No account is configured for fal.')
-}
-
-function providerOf(account: Account): Provider {
-	switch (account.kind) {
-		case 'fal':
-			return createFalProvider({
-				account: account.account,
-				apiKey: async () => await readKey(account),
-			})
-		case 'hf':
-			return createHiggsfieldProvider({
-				account: account.account,
-				call: mcpxCall({ account: account.account }),
-				usdPerCredit: account.usdPerCredit,
-			})
-		default: {
-			const _exhaustive: never = account
-			return _exhaustive
-		}
-	}
-}
-
 /** In the order of the config: the first account of a vendor is asked first. */
-export const providersOf = (config: PicaConfig): Provider[] =>
-	config.providers.map(providerOf)
+export const providersOf = (
+	config: { readonly providers: readonly VendorAccount[] },
+	vendors: readonly Vendor[] = BUILTIN_VENDORS,
+): Provider[] =>
+	config.providers.map((account) =>
+		requireVendor(vendors, account.kind).provider(account),
+	)
 
 /** Builds the configured remote storage (second copy), or null when none is set. */
 function storageOf(config: PicaConfig): R2Storage | null {
@@ -121,14 +86,19 @@ function storageOf(config: PicaConfig): R2Storage | null {
 	}
 }
 
-/** Said before a job is recorded: without any key, nothing can be sent. */
-async function requireKey(config: PicaConfig, prefix: string) {
-	if (prefix !== 'fal') return
-	await falKeyOf(config).catch((error: Error) => {
-		throw domainError('KEY_MISSING', error.message, {
-			hint: 'Set it, or point apiKey in pica.config.ts at it (env:, file: or latch://).',
-		})
-	})
+/** Said before a job is recorded: when a vendor can confirm keys offline, do so first. */
+export async function requireCredentials(
+	accounts: readonly VendorAccount[],
+	prefix: string,
+	vendors: readonly Vendor[] = BUILTIN_VENDORS,
+): Promise<void> {
+	const vendor = vendorOf(vendors, prefix)
+	if (!vendor || vendor.offlineCredentials.kind === 'none') return
+	const own = accounts.filter((each) => each.kind === prefix)
+	const check = await vendor.offlineCredentials.confirm(own)
+	if (!check.ok) {
+		throw domainError('KEY_MISSING', check.message, { hint: check.hint })
+	}
 }
 
 /** The config, or what is wrong with it said as a command's own failure. */
@@ -173,12 +143,15 @@ export const listPriceOf = (
 		? { unitPrice: record.unitPrice, unit: record.unit }
 		: null
 
-export async function openBench(cwd: string): Promise<Bench> {
+export async function openBench(
+	cwd: string,
+	vendors: readonly Vendor[] = BUILTIN_VENDORS,
+): Promise<Bench> {
 	const { config, root, projectConfig } = await loadConfig(cwd)
 	const ledger = openLedger()
 	const files = openFiles()
 	const storage = storageOf(config)
-	const providers = providersOf(config)
+	const providers = providersOf(config, vendors)
 	const schemaCache = new Map<string, CatalogModelRecord>()
 	const catalogSchema = (id: string) => {
 		let record = schemaCache.get(id) ?? null
@@ -223,10 +196,14 @@ export async function openBench(cwd: string): Promise<Bench> {
 				...(options?.onAttempt ? { onAttempt: options.onAttempt } : {}),
 			}),
 		validate: async (request) => {
-			const record = await describeModel(providers, request.model)
+			const record = await describeModel(providers, request.model, vendors)
 			schemaCache.set(request.model, record)
 			validateInput(record.model, request.input)
-			await requireKey(config, request.model.split(':')[0]!)
+			await requireCredentials(
+				config.providers,
+				request.model.split(':')[0]!,
+				vendors,
+			)
 		},
 	}
 }
@@ -257,6 +234,7 @@ export async function askInOrder<T>(
 export async function describeModel(
 	providers: readonly Provider[],
 	id: string,
+	vendors: readonly Vendor[] = BUILTIN_VENDORS,
 ): Promise<CatalogModelRecord> {
 	const accounts = providers.filter((each) => id.startsWith(`${each.prefix}:`))
 	if (accounts.length === 0)
@@ -264,11 +242,12 @@ export async function describeModel(
 			hint: `A model id starts with its provider: ${[...new Set(providers.map((each) => `${each.prefix}:…`))].join(', ')}. Add others in pica.config.ts (config.d.ts).`,
 		})
 
-	const ensured = await ensureCatalogDb()
+	const ensured = await ensureCatalogDb({ vendors })
 	let record = lookupCatalogModel(ensured.dbPath, id)
 	if (!record) {
 		const refreshed = await checkCatalogForMissing({
 			cacheDir: ensured.cacheDir,
+			vendors,
 		})
 		if (refreshed.updated) {
 			record = lookupCatalogModel(refreshed.dbPath, id)
@@ -279,7 +258,7 @@ export async function describeModel(
 		return record
 	}
 
-	throw modelNotFound(ensured, id)
+	throw modelNotFound(ensured, id, { vendors })
 }
 
 export function validateInput(

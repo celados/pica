@@ -2,7 +2,6 @@ import type {
 	CatalogManifest,
 	CatalogSnapshot,
 } from '@celados/pica-core/catalog'
-import type { FetchLike } from '@celados/pica-fal/client'
 
 import { domainError } from '@celados/argc'
 import {
@@ -11,7 +10,6 @@ import {
 	parseCatalogSnapshot,
 } from '@celados/pica-core/catalog'
 import { isRecord } from '@celados/pica-core/pointer'
-import { defaultCallUsd } from '@celados/pica-fal/pricing'
 import { Database } from 'bun:sqlite'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
@@ -27,12 +25,21 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 
+import type { Vendor } from '../vendors/vendor.ts'
+
 import { cacheDir } from '../paths.ts'
+import { BUILTIN_VENDORS } from '../vendors/builtins.ts'
+import { vendorOf } from '../vendors/vendor.ts'
 import {
 	CATALOG_DDL,
 	CATALOG_INDEXES,
 	CATALOG_TABLE_VERSION,
 } from './schema.ts'
+
+type FetchLike = (
+	input: string | URL | Request,
+	init?: RequestInit,
+) => Promise<Response>
 
 // Local model catalog cache under `$XDG_CACHE_HOME/pica`:
 // - `package.json.zst`: verified zstd JSON package downloaded from R2
@@ -234,15 +241,10 @@ function backoffMsFor(failures: number): number {
 	return Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** exp)
 }
 
-const defaultUsdOf = (model: CatalogSnapshot['models'][number]) =>
-	model.provider === 'fal'
-		? defaultCallUsd({
-				endpoint: model.id.slice('fal:'.length),
-				unitPrice: model.unitPrice,
-				unit: model.unit,
-				inputSchema: model.inputSchema ?? undefined,
-			})
-		: null
+const defaultUsdOf = (
+	model: CatalogSnapshot['models'][number],
+	vendors: readonly Vendor[],
+) => vendorOf(vendors, model.provider)?.defaultCallUsd(model) ?? null
 
 /**
  * Builds a complete SQLite catalog database in `dir` under a new name and
@@ -254,6 +256,7 @@ export function buildCatalogDbFile(
 	sha256: string,
 	dir: string,
 	tableVersion = CATALOG_TABLE_VERSION,
+	vendors: readonly Vendor[] = BUILTIN_VENDORS,
 ): string {
 	const destPath = join(
 		dir,
@@ -314,7 +317,7 @@ export function buildCatalogDbFile(
 					model.makes.join(','),
 					model.unitPrice,
 					model.unit,
-					defaultUsdOf(model),
+					defaultUsdOf(model, vendors),
 					model.defaultCredits ?? null,
 					model.quotable ? 1 : 0,
 					model.popularityRank,
@@ -520,6 +523,8 @@ export type EnsureCatalogOptions = {
 	tableVersion?: number
 	fetch?: FetchLike
 	now?: () => number
+	/** Vendors used when computing default single-call prices while indexing. */
+	vendors?: readonly Vendor[]
 	/** Suppress the one-line stderr notice on first download (for internal callers). */
 	silent?: boolean
 	/** Custom writer for the one-line first-download stderr message. */
@@ -576,7 +581,13 @@ export async function ensureCatalogDb(
 				zstdBytes,
 				state.sha256 ?? undefined,
 			)
-			const dbPath = buildCatalogDbFile(snapshot, sha256, dir, tableVersion)
+			const dbPath = buildCatalogDbFile(
+				snapshot,
+				sha256,
+				dir,
+				tableVersion,
+				options.vendors,
+			)
 			const updatedState: CatalogCacheState = {
 				...state,
 				sha256,
@@ -627,7 +638,13 @@ export async function ensureCatalogDb(
 		)
 		mkdirSync(dir, { recursive: true })
 		atomicWriteFile(pkgPath, zstdBytes)
-		const dbPath = buildCatalogDbFile(snapshot, sha256, dir, tableVersion)
+		const dbPath = buildCatalogDbFile(
+			snapshot,
+			sha256,
+			dir,
+			tableVersion,
+			options.vendors,
+		)
 		const ts = now()
 		const nextState: CatalogCacheState = {
 			sha256,
@@ -683,6 +700,7 @@ export async function refreshCatalogNow(
 		cacheDir?: string
 		baseUrl?: string
 		tableVersion?: number
+		vendors?: readonly Vendor[]
 		fetch?: FetchLike
 		signal?: AbortSignal
 		now?: () => number
@@ -743,7 +761,13 @@ export async function refreshCatalogNow(
 
 		mkdirSync(dir, { recursive: true })
 		atomicWriteFile(pkgPath, zstdBytes)
-		const dbPath = buildCatalogDbFile(snapshot, sha256, dir, tableVersion)
+		const dbPath = buildCatalogDbFile(
+			snapshot,
+			sha256,
+			dir,
+			tableVersion,
+			options.vendors,
+		)
 
 		writeCacheState(dir, {
 			sha256,
@@ -787,6 +811,7 @@ export async function checkCatalogForMissing(
 		cacheDir?: string
 		baseUrl?: string
 		tableVersion?: number
+		vendors?: readonly Vendor[]
 		fetch?: FetchLike
 		now?: () => number
 		cooldownMs?: number
@@ -810,6 +835,7 @@ export async function checkCatalogForMissing(
 		cacheDir: dir,
 		baseUrl: options.baseUrl,
 		tableVersion: options.tableVersion,
+		vendors: options.vendors,
 		fetch: options.fetch,
 		now,
 		manifestTimeoutMs: 4_000,

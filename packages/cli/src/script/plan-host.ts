@@ -16,12 +16,7 @@ import { domainError } from '@celados/argc'
 import { ReplError, type Call, type ReplHost } from '@celados/argc-repl'
 import { filesOf } from '@celados/pica-core/file'
 import { identityOf } from '@celados/pica-core/identity'
-import { externalAdvice, externalRateCard } from '@celados/pica-core/pricing'
 import { filesAt } from '@celados/pica-core/result'
-import {
-	formatExternalPrice,
-	hasPricingSupplement,
-} from '@celados/pica-fal/pricing'
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -33,12 +28,12 @@ import type { BoardStoreOptions } from '../boards/store.ts'
 import type { CatalogModelRecord } from '../catalog/db.ts'
 import type { PicaConfig } from '../config/define.ts'
 import type { Attempt } from '../ledger/ledger.ts'
+import type { Vendor, VendorAccount } from '../vendors/vendor.ts'
 import type { PlanNode } from './placeholder.ts'
 
 import {
 	askInOrder,
 	describeModel,
-	falKeyOf,
 	listPriceOf,
 	nano,
 	providersOf,
@@ -61,6 +56,8 @@ import { formatUsd } from '../money.ts'
 import { dataDir } from '../paths.ts'
 import { machine } from '../run/machine.ts'
 import { mask } from '../secrets.ts'
+import { BUILTIN_VENDORS } from '../vendors/builtins.ts'
+import { vendorOf } from '../vendors/vendor.ts'
 import {
 	badArguments,
 	failureOf,
@@ -97,11 +94,14 @@ const EMPTY_LEDGER: ReadOnlyLedger = {
 }
 
 export type PlanEnv = {
-	config: PicaConfig
+	config: Pick<PicaConfig, 'budget'> & {
+		readonly providers: readonly VendorAccount[]
+	}
 	projectConfig: string | null
 	ledger: ReadOnlyLedger
 	files: { pathOf(sha256: string): string | null }
 	providers: readonly Provider[]
+	vendors?: readonly Vendor[]
 	/** Test seam: resolve model schema without touching the on-disk catalog. */
 	describe?: (model: string) => Promise<CatalogModelRecord>
 }
@@ -424,23 +424,16 @@ async function explainUnpriced(
 	endpoint: string,
 	listPrice: ReturnType<typeof listPriceOf>,
 ): Promise<string> {
-	if (provider.prefix !== 'fal') return 'provider could not price this request'
-	if (hasPricingSupplement(endpoint))
-		return 'pricing supplement does not cover these parameters'
-	try {
-		await falKeyOf(env.config)
-	} catch (error) {
-		return mask(
-			error instanceof Error
-				? error.message
-				: 'API key unavailable for live pricing',
-		)
-	}
-	if (!listPrice) return 'provider published no price'
-	const price = { ...listPrice, currency: 'USD' }
-	const card = externalRateCard({ endpoint, price, now: new Date() })
-	const billed = `billed by ${price.unit} (${formatExternalPrice(price)})`
-	return card ? `${billed}: ${externalAdvice(card)}` : billed
+	const vendor = vendorOf(env.vendors ?? BUILTIN_VENDORS, provider.prefix)
+	if (!vendor) return 'provider could not price this request'
+	const accounts = env.config.providers.filter(
+		(each) => each.kind === provider.prefix,
+	)
+	return await vendor.explainUnpriced({
+		accounts,
+		model: endpoint,
+		listPrice,
+	})
 }
 
 function makePlanJobWire(
@@ -848,7 +841,7 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 
 			const described = turn.env.describe
 				? await turn.env.describe(model)
-				: await describeModel(turn.env.providers, model)
+				: await describeModel(turn.env.providers, model, turn.env.vendors)
 
 			if (attempt && isRunningAttempt(attempt)) {
 				const nodeSeq = ++turn.nodeSeq
@@ -1128,7 +1121,7 @@ async function planDispatch(
 				if (cached) return cached
 				const described = turn.env.describe
 					? await turn.env.describe(req.model)
-					: await describeModel(turn.env.providers, req.model)
+					: await describeModel(turn.env.providers, req.model, turn.env.vendors)
 				const wire = makePlanJobWire(
 					turn,
 					described.model,
