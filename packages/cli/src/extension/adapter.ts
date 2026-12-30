@@ -1,8 +1,7 @@
 import type { CatalogModel } from '@celados/pica-core/catalog'
-import type { Bound, RateCard } from '@celados/pica-core/pricing'
+import type { RateCard } from '@celados/pica-core/pricing'
 import type {
 	Balance,
-	FileFacts,
 	InputFile,
 	OutputFile,
 	Polled,
@@ -28,6 +27,18 @@ import { costNanoUsd, quoteOf } from '@celados/pica-core/pricing'
 import { normalizeTask } from '@celados/pica-core/types'
 
 import type {
+	ExtensionAnswer,
+	ExtensionBalance,
+	ExtensionFileFacts,
+	ExtensionFindItem,
+	ExtensionHttp,
+	ExtensionPollResult,
+	ExtensionPrice,
+	ExtensionSamples,
+	ExtensionUploadFile as PublicUploadFile,
+	SettingKind,
+} from '../docs/extension.d.ts'
+import type {
 	Vendor,
 	VendorAccount,
 	VendorCheckEntry,
@@ -40,6 +51,14 @@ import {
 	ExtensionNetworkError,
 } from './errors.ts'
 import { isOutputMark } from './output.ts'
+import {
+	evalModelPriceWithFileFallback,
+	formatSelfCheckFailure,
+	isPromiseLike,
+	resolveEndpointUrl,
+	runExtensionSelfCheck,
+	validatePriceResult,
+} from './self-check.ts'
 
 /** A paid submit that has not answered by then is `unknown`, never retried. */
 const SUBMIT_TIMEOUT_MS = 30_000
@@ -48,12 +67,6 @@ const UPLOAD_TIMEOUT_MS = 120_000
 const SECRET_TIMEOUT_MS = 30_000
 
 const UPLOAD_FILE_MARK = Symbol('pica.extension.uploadFile')
-
-export type SettingKind = 'secret' | 'string' | 'number' | 'boolean'
-
-type ExtensionPrice =
-	| { credits: number; bound: Bound }
-	| { usd: number; bound: Bound }
 
 export type ExtensionModelDef = {
 	readonly id: string
@@ -65,65 +78,13 @@ export type ExtensionModelDef = {
 	readonly example?: Record<string, unknown>
 	readonly price?: (args: {
 		input: Record<string, unknown>
-		files: Record<string, FileFacts>
+		files: Record<string, ExtensionFileFacts>
 	}) => ExtensionPrice | null | undefined
 }
 
-type ExtensionUploadFile = {
+type ExtensionUploadFile = Omit<PublicUploadFile, 'blob'> & {
 	readonly [UPLOAD_FILE_MARK]: true
-	readonly sha256: string
-	readonly contentType: string
-	readonly size: number
-	readonly name: string
-	bytes(): Promise<Uint8Array>
 	blob(): Promise<Blob>
-}
-
-type ExtensionHttp = {
-	get(
-		path: string,
-		options?: {
-			query?: Record<string, string | number | boolean | undefined>
-			headers?: Record<string, string>
-		},
-	): Promise<unknown>
-	postForm(
-		path: string,
-		fields: Record<string, unknown>,
-		options?: { headers?: Record<string, string> },
-	): Promise<unknown>
-	postJson(
-		path: string,
-		body: unknown,
-		options?: { headers?: Record<string, string> },
-	): Promise<unknown>
-}
-
-type ExtensionAnswer =
-	| { kind: 'accepted'; id: string }
-	| { kind: 'rejected'; message: string }
-	| { kind: 'busy'; message: string }
-	| { kind: 'account'; message: string; scope?: 'request' }
-
-type ExtensionPollResult =
-	| { kind: 'waiting' }
-	| { kind: 'failed'; message: string }
-	| {
-			kind: 'done'
-			data: unknown
-			credits?: number | null
-			usd?: number | null
-	  }
-
-type ExtensionFindItem = {
-	id: string
-	label?: string | null
-}
-
-type ExtensionBalance = {
-	credits?: number | null
-	usd?: number | null
-	plan?: string | null
 }
 
 export type ValidatedExtensionDef = {
@@ -136,7 +97,7 @@ export type ValidatedExtensionDef = {
 	) => Record<string, string>
 	readonly models: readonly ExtensionModelDef[]
 	readonly upload?: (
-		file: ExtensionUploadFile,
+		file: PublicUploadFile,
 		ctx: { http: ExtensionHttp },
 	) => Promise<unknown>
 	readonly submit: (args: {
@@ -159,6 +120,7 @@ export type ValidatedExtensionDef = {
 	readonly balance?: (ctx: {
 		http: ExtensionHttp
 	}) => Promise<ExtensionBalance | null | undefined>
+	readonly samples?: ExtensionSamples
 }
 
 export type ExtensionAccountData = VendorAccount & {
@@ -210,55 +172,6 @@ function combineSignal(
 ): AbortSignal {
 	const timeout = AbortSignal.timeout(timeoutMs)
 	return signal ? AbortSignal.any([signal, timeout]) : timeout
-}
-
-/**
- * Joins an extension path onto `baseUrl`, preserving any base path (e.g. `/v3`)
- * and rejecting absolute URLs or origin escapes.
- */
-function resolveEndpointUrl(
-	baseUrl: string,
-	rawPath: string,
-	prefix: string,
-	where: string,
-	query?: Record<string, string | number | boolean | undefined>,
-): string {
-	if (typeof rawPath !== 'string' || rawPath.trim().length === 0) {
-		throw new ExtensionAuthorError(
-			`Extension "${prefix}" ${where} requires a non-empty path.`,
-		)
-	}
-	if (/^[a-z][a-z0-9+.-]*:/iu.test(rawPath) || rawPath.startsWith('//')) {
-		throw new ExtensionAuthorError(
-			`Extension "${prefix}" ${where} path must be relative to baseUrl (got "${rawPath}").`,
-		)
-	}
-	const base = new URL(baseUrl)
-	const [pathPart, rawSearch] = rawPath.split('?', 2)
-	const segments = (pathPart ?? '').split('/')
-	if (segments.some((seg) => seg === '..')) {
-		throw new ExtensionAuthorError(
-			`Extension "${prefix}" ${where} path must not contain ".." (got "${rawPath}").`,
-		)
-	}
-	const joinedPath = `${base.pathname.replace(/\/+$/u, '')}/${(pathPart ?? '').replace(/^\/+/u, '')}`
-	const url = new URL(base.origin)
-	url.pathname = joinedPath
-	if (rawSearch !== undefined) {
-		url.search = rawSearch
-	}
-	if (query) {
-		for (const [key, value] of Object.entries(query)) {
-			if (value === undefined) continue
-			url.searchParams.set(key, String(value))
-		}
-	}
-	if (url.origin !== base.origin) {
-		throw new ExtensionAuthorError(
-			`Extension "${prefix}" ${where} path escaped baseUrl origin.`,
-		)
-	}
-	return url.toString()
 }
 
 function isUploadFile(value: unknown): value is ExtensionUploadFile {
@@ -503,16 +416,6 @@ function createHttpClient(args: {
 	}
 }
 
-const VALID_BOUNDS: ReadonlySet<string> = new Set([
-	'exact',
-	'upper',
-	'estimate',
-])
-
-function isBound(value: unknown): value is Bound {
-	return typeof value === 'string' && VALID_BOUNDS.has(value)
-}
-
 function isNonNegativeFinite(value: unknown): value is number {
 	return typeof value === 'number' && Number.isFinite(value) && value >= 0
 }
@@ -531,10 +434,11 @@ function buildPreparedPrice(args: {
 	} catch {
 		return null
 	}
-	if (!isRecord(raw) || !isBound(raw.bound)) return null
-	const bound = raw.bound
+	const validated = validatePriceResult(raw)
+	if (!validated.ok) return null
+	const { price } = validated
 
-	if ('credits' in raw && isNonNegativeFinite(raw.credits)) {
+	if ('credits' in price) {
 		if (account.usdPerCredit === undefined) return null
 		const rateCard: RateCard = {
 			version: `${def.prefix}:${model.id}:extension`,
@@ -549,33 +453,29 @@ function buildPreparedPrice(args: {
 		return {
 			rateCard,
 			quote: quoteOf(rateCard, {
-				usage: [{ meter: 'credit', quantity: raw.credits }],
-				bound,
+				usage: [{ meter: 'credit', quantity: price.credits }],
+				bound: price.bound,
 			}),
 		}
 	}
 
-	if ('usd' in raw && isNonNegativeFinite(raw.usd)) {
-		const rateCard: RateCard = {
-			version: `${def.prefix}:${model.id}:extension`,
-			source: {
-				provider: def.prefix,
-				url: def.baseUrl,
-				verifiedAt: 'extension',
-			},
-			baseUsd: 0,
-			rates: [{ meter: 'request', unitUsd: raw.usd }],
-		}
-		return {
-			rateCard,
-			quote: quoteOf(rateCard, {
-				usage: [{ meter: 'request', quantity: 1 }],
-				bound,
-			}),
-		}
+	const rateCard: RateCard = {
+		version: `${def.prefix}:${model.id}:extension`,
+		source: {
+			provider: def.prefix,
+			url: def.baseUrl,
+			verifiedAt: 'extension',
+		},
+		baseUsd: 0,
+		rates: [{ meter: 'request', unitUsd: price.usd }],
 	}
-
-	return null
+	return {
+		rateCard,
+		quote: quoteOf(rateCard, {
+			usage: [{ meter: 'request', quantity: 1 }],
+			bound: price.bound,
+		}),
+	}
 }
 
 function parseAnswer(
@@ -683,27 +583,6 @@ function isDefaultCallExample(
 	return exampleKeys.every((key) => requiredSet.has(key))
 }
 
-function evalModelPrice(
-	model: ExtensionModelDef,
-	input: Record<string, unknown>,
-): ExtensionPrice | null {
-	if (!model.price) return null
-	let raw: unknown
-	try {
-		raw = model.price({ input, files: {} })
-	} catch {
-		return null
-	}
-	if (!isRecord(raw) || !isBound(raw.bound)) return null
-	if ('credits' in raw && isNonNegativeFinite(raw.credits)) {
-		return { credits: raw.credits, bound: raw.bound }
-	}
-	if ('usd' in raw && isNonNegativeFinite(raw.usd)) {
-		return { usd: raw.usd, bound: raw.bound }
-	}
-	return null
-}
-
 function buildCatalogModel(
 	prefix: string,
 	model: ExtensionModelDef,
@@ -718,17 +597,19 @@ function buildCatalogModel(
 		model.example ? [model.example] : [],
 	)
 	const { takes, makes } = deriveMedia({ task, category: null, fields })
-	const samplePrice = model.example
-		? evalModelPrice(model, model.example)
-		: null
+	const evaluated = model.example
+		? evalModelPriceWithFileFallback(model, model.example)
+		: { kind: 'none' as const }
 	const isDefault = isDefaultCallExample(model.input, model.example)
 	const defaultCredits =
-		isDefault && samplePrice && 'credits' in samplePrice
-			? samplePrice.credits
+		isDefault && evaluated.kind === 'ok' && 'credits' in evaluated.price
+			? evaluated.price.credits
 			: null
 	const quotable =
 		typeof model.price === 'function' &&
-		(model.example === undefined || samplePrice !== null)
+		(model.example === undefined ||
+			evaluated.kind === 'ok' ||
+			evaluated.kind === 'needs_file')
 	return {
 		id: `${prefix}:${model.id}`,
 		provider: prefix,
@@ -760,6 +641,7 @@ function createExtensionProvider(
 	def: ValidatedExtensionDef,
 	account: ExtensionAccountData,
 	modelById: ReadonlyMap<string, ExtensionModelDef>,
+	ensureSelfChecked: () => Promise<void>,
 ): Provider {
 	const id = `${def.prefix}:${account.account}`
 
@@ -879,6 +761,10 @@ function createExtensionProvider(
 				return { kind: 'account', message: mask(messageOf(error)) }
 			}
 
+			// Run the offline self-check once per process on the real send path,
+			// before uploading or sending, so retries and fallback accounts cannot skip it.
+			await ensureSelfChecked()
+
 			const vendorHeaders = resolveHeaders(def, settings, secrets)
 
 			const uniqueHashes = filesOf(input)
@@ -953,6 +839,11 @@ function createExtensionProvider(
 				if (error instanceof ExtensionAuthorError) throw error
 				throw new ExtensionAuthorError(
 					`Extension "${def.prefix}" failed in submit(): ${sanitize(error, secrets)}`,
+				)
+			}
+			if (isPromiseLike(built)) {
+				throw new ExtensionAuthorError(
+					`Extension "${def.prefix}" submit() must be synchronous (not async) and return { path, json }; perform file uploads in upload(), not submit().`,
 				)
 			}
 			if (
@@ -1244,8 +1135,18 @@ export function createExtensionVendor(
 		.filter(([, kind]) => kind === 'secret')
 		.map(([key]) => key)
 
+	let selfCheckPassed = false
+	const ensureSelfChecked = async (): Promise<void> => {
+		if (selfCheckPassed) return
+		const report = await runExtensionSelfCheck(def)
+		if (!report.ok) {
+			throw new ExtensionAuthorError(formatSelfCheckFailure(def.prefix, report))
+		}
+		selfCheckPassed = true
+	}
+
 	const makeProvider = (raw: VendorAccount) =>
-		createExtensionProvider(def, asAccount(raw), modelById)
+		createExtensionProvider(def, asAccount(raw), modelById, ensureSelfChecked)
 
 	const offlineCredentials: Vendor['offlineCredentials'] =
 		secretKeys.length > 0
@@ -1352,12 +1253,14 @@ export function createExtensionVendor(
 			if (!found || !isDefaultCallExample(found.input, found.example)) {
 				return null
 			}
-			const quoted = evalModelPrice(found, found.example)
-			if (!quoted) return null
-			if ('usd' in quoted) return Number(quoted.usd.toFixed(6))
+			const evaluated = evalModelPriceWithFileFallback(found, found.example)
+			if (evaluated.kind !== 'ok') return null
+			if ('usd' in evaluated.price)
+				return Number(evaluated.price.usd.toFixed(6))
 			return usdPerCredit !== null
-				? Number((quoted.credits * usdPerCredit).toFixed(6))
+				? Number((evaluated.price.credits * usdPerCredit).toFixed(6))
 				: null
 		},
+		selfCheck: () => runExtensionSelfCheck(def),
 	}
 }

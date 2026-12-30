@@ -20,6 +20,20 @@ const REFETCH = 'cli/test/refetch.test.ts'
 const GRAPH_ORACLE = 'cli/test/graph.oracle.test.ts'
 const EXTENSION_TEST = 'cli/test/extension.test.ts'
 const MERGED_CATALOG_TEST = 'cli/test/merged-catalog.test.ts'
+const EXTENSION_CHECK_TEST = 'cli/test/extension-check.test.ts'
+
+const extensionCheck = (
+	breaks: string,
+	file: string,
+	find: string,
+	put: string,
+): Mutant => ({
+	breaks: `extension self-check: ${breaks}`,
+	file,
+	test: EXTENSION_CHECK_TEST,
+	find,
+	put,
+})
 
 const mergedCatalog = (
 	breaks: string,
@@ -645,6 +659,30 @@ const MUTANTS: Mutant[] = [
 		'cli/src/catalog/cache.ts',
 		'insertFts.run(',
 		'if (false) insertFts.run(',
+	),
+	extensionCheck(
+		'skipped on the second account',
+		'cli/src/extension/adapter.ts',
+		'await ensureSelfChecked()',
+		"if (account.account === 'main') await ensureSelfChecked()",
+	),
+	extensionCheck(
+		'a missing sample counts as passed',
+		'cli/src/extension/self-check.ts',
+		'const skip = (check: string) => {\n\t\tnotChecked.push(check)\n\t}',
+		'const skip = (check: string) => {\n\t\tpassed.push(check)\n\t}',
+	),
+	extensionCheck(
+		'an unmarked file link in a result is not reported',
+		'cli/src/extension/self-check.ts',
+		'if (unmarked.length > 0) {',
+		'if (false && unmarked.length > 0) {',
+	),
+	extensionCheck(
+		'failure is treated as busy and retried',
+		'cli/src/extension/adapter.ts',
+		'throw new ExtensionAuthorError(formatSelfCheckFailure(def.prefix, report))',
+		'throw new Error(formatSelfCheckFailure(def.prefix, report))',
 	),
 ]
 

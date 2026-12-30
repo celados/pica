@@ -154,6 +154,39 @@ function writeStarter(target: string, content: string) {
 	}
 }
 
+type ExtensionCheckSummary = {
+	prefix: string
+	status: 'ok' | 'error'
+	passed: readonly string[]
+	not_checked?: readonly string[]
+	failed?: readonly { check: string; message: string }[]
+}
+
+async function checkExtensions(
+	accounts: readonly VendorAccount[],
+	vendors: readonly Vendor[],
+): Promise<ExtensionCheckSummary[]> {
+	const seen = new Set<string>()
+	const out: ExtensionCheckSummary[] = []
+	for (const account of accounts) {
+		if (seen.has(account.kind)) continue
+		seen.add(account.kind)
+		const vendor = requireVendor(vendors, account.kind)
+		if (!vendor.selfCheck) continue
+		const report = await vendor.selfCheck()
+		out.push({
+			prefix: report.prefix,
+			status: report.ok ? 'ok' : 'error',
+			passed: report.passed,
+			...(report.notChecked.length > 0
+				? { not_checked: report.notChecked }
+				: {}),
+			...(report.failed.length > 0 ? { failed: report.failed } : {}),
+		})
+	}
+	return out
+}
+
 export async function checkVendorAccounts(
 	accounts: readonly VendorAccount[],
 	signal: AbortSignal,
@@ -316,12 +349,32 @@ export default group(
 						? loaded.paths
 						: 'default (no pica.config.ts; using env:FAL_KEY)'
 
-				const [providers, remoteStorage] = await Promise.all([
+				const [rawProviders, extensions, remoteStorage] = await Promise.all([
 					checkVendorAccounts(config.providers, signal, loaded.vendors),
+					checkExtensions(config.providers, loaded.vendors),
 					config.storage
 						? checkR2Storage(config.storage, signal)
 						: Promise.resolve(null),
 				])
+
+				const failedExtByPrefix = new Map(
+					extensions
+						.filter((ext) => ext.status === 'error')
+						.map((ext) => [ext.prefix, ext]),
+				)
+				const providers: CheckEntry[] = rawProviders.map((entry, idx) => {
+					const prefix = config.providers[idx]?.kind
+					const failedExt = prefix ? failedExtByPrefix.get(prefix) : undefined
+					if (!failedExt || entry.status === 'error') return entry
+					const firstFailure = failedExt.failed?.[0]?.message ?? 'check failed'
+					return {
+						id: entry.id,
+						status: 'error',
+						reason: `Extension "${prefix}" failed offline self-check: ${firstFailure}`,
+						action:
+							'Fix the self-check failure(s) in `extensions` and run `pica config.check`.',
+					}
+				})
 
 				const localStorage = checkLocalStorage()
 				const storage: CheckEntry[] = remoteStorage
@@ -330,6 +383,7 @@ export default group(
 
 				const localOk = localStorage.status === 'ok'
 				const anyProviderOk = providers.some((each) => each.status === 'ok')
+				const extField = extensions.length > 0 ? { extensions } : {}
 				if (!localOk || !anyProviderOk) {
 					throw domainError(
 						'NOTHING_READY',
@@ -342,6 +396,7 @@ export default group(
 								: 'Fix at least one provider account above, then run `pica config.check`.',
 							config: configLabel,
 							providers,
+							...extField,
 							storage,
 						},
 					)
@@ -350,6 +405,7 @@ export default group(
 				return {
 					config: configLabel,
 					providers,
+					...extField,
 					storage,
 				}
 			},

@@ -88,6 +88,7 @@ await clip.result.video.pull('./public/boat.mp4')
   `spend.provider`.
 - A Higgsfield request whose answer is lost cannot be found again by Pica: it stops
   with `CHECK_BY_HAND` instead of paying twice.
+- Add another vendor in `pica.config.ts` with `pica @doc.peek extension.d.ts`.
 
 ## Plan before paying
 
