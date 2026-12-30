@@ -706,14 +706,32 @@ const MUTANTS: Mutant[] = [
 	extensionCheck(
 		'a missing sample counts as passed',
 		'cli/src/extension/self-check.ts',
-		'const skip = (check: string) => {\n\t\tnotChecked.push(check)\n\t}',
-		'const skip = (check: string) => {\n\t\tpassed.push(check)\n\t}',
+		'const skip = (check: string) => notChecked.push(check)',
+		'const skip = (check: string) => passed.push(check)',
 	),
 	extensionCheck(
 		'an unmarked file link in a result is not reported',
 		'cli/src/extension/self-check.ts',
-		'if (unmarked.length > 0) {',
-		'if (false && unmarked.length > 0) {',
+		'else if (folded.unmarked.length > 0) {',
+		'else if (false && folded.unmarked.length > 0) {',
+	),
+	extensionCheck(
+		'a second unmarked link is not reported',
+		'cli/src/extension/self-check.ts',
+		'const paths = folded.unmarked.map((p) => `"${p}"`).join(\', \')',
+		'const paths = `"${folded.unmarked[0]}"`',
+	),
+	extensionCheck(
+		"an explicit format: 'uri' on input is still refused",
+		'cli/src/extension/self-check.ts',
+		"if (typeof target.format === 'string' && target.format.length > 0)\n\t\treturn false",
+		"if (target.format === 'file') return false",
+	),
+	extensionCheck(
+		"an explicit format: 'uri' on output is still refused",
+		'cli/src/extension/self-check.ts',
+		'if (!allowedUris.has(norm)) {',
+		'if (true || !allowedUris.has(norm)) {',
 	),
 	extensionCheck(
 		'failure is treated as busy and retried',

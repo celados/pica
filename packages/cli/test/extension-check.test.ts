@@ -16,6 +16,7 @@ import type { ExtensionDefinition } from '../src/docs/extension.d.ts'
 import type { Machine } from '../src/run/executor.ts'
 
 import { buildCatalogDbFile, writeCacheState } from '../src/catalog/cache.ts'
+import { VALID_BOUNDS } from '../src/extension/adapter.ts'
 import {
 	defineProvider,
 	extensionVendorOf,
@@ -27,7 +28,6 @@ import {
 	POLL_KINDS,
 	SAMPLE_ANSWER_KEYS,
 	SAMPLE_POLL_KEYS,
-	VALID_BOUNDS,
 } from '../src/extension/self-check.ts'
 import { LocalFiles } from '../src/files/local.ts'
 import { Ledger } from '../src/ledger/ledger.ts'
@@ -622,7 +622,7 @@ describe('extension offline self-check (§7)', () => {
 			'submit() must be synchronous',
 		)
 
-		// 10. File field without format: 'file'
+		// 10. File field without format: names both ways out (format: 'file' and format: 'uri')
 		const m10 = await selfCheckOf(
 			makeCompleteDef({
 				models: [
@@ -642,7 +642,196 @@ describe('extension offline self-check (§7)', () => {
 		)
 		expect(m10.ok).toBe(false)
 		expect(m10.failed[0]!.message).toContain(
-			'field "image_url" looks like an input file, but has no format: \'file\'',
+			'field "image_url" looks like an input file, but has no format',
+		)
+		expect(m10.failed[0]!.message).toContain("format: 'file'")
+		expect(m10.failed[0]!.message).toContain("format: 'uri'")
+	})
+
+	test('explicit format: uri on input and output schemas is respected, and every unmarked link is reported at once', async () => {
+		const base = makeCompleteDef()
+
+		// A. Input field with explicit format: 'uri' (vendor takes plain text URL) and output fields with format: 'uri'
+		// (echoed signed input link + preview page) both pass cleanly without complaint.
+		const uriAllowed = await selfCheckOf(
+			makeCompleteDef({
+				upload: undefined,
+				samples: {
+					...base.samples,
+					upload: undefined,
+				},
+				models: [
+					{
+						...base.models[0]!,
+						input: {
+							type: 'object',
+							required: ['prompt'],
+							properties: {
+								prompt: { type: 'string' },
+								image_url: { type: 'string', format: 'uri' },
+							},
+						},
+						output: {
+							type: 'object',
+							properties: {
+								image_url: { type: 'string', format: 'file' },
+								echoed_input: { type: 'string', format: 'uri' },
+								pages: {
+									type: 'array',
+									items: {
+										type: 'object',
+										properties: {
+											preview_url: { type: 'string', format: 'uri' },
+										},
+									},
+								},
+							},
+						},
+					},
+				],
+				poll: async ({ id }, { http }) => {
+					const res = (await http.get(`/tasks/${id}`)) as {
+						data: { status: string; message?: string; image_url?: string }
+					}
+					if (res.data.status === 'running') return { kind: 'waiting' }
+					if (res.data.status === 'failed' || res.data.status === 'expired') {
+						return { kind: 'failed', message: res.data.message ?? 'err' }
+					}
+					return {
+						kind: 'done',
+						data: {
+							image_url: output(res.data.image_url!),
+							echoed_input:
+								'https://uploads.checkext.invalid/in.png?Signature=echo&Expires=9999',
+							pages: [{ preview_url: 'https://app.checkext.invalid/view/t_1' }],
+						},
+					}
+				},
+			}),
+		)
+		expect(uriAllowed.ok).toBe(true)
+		expect(uriAllowed.failed).toEqual([])
+
+		// B. Two unmarked links in poll.done -> BOTH paths reported at once with both ways out
+		const twoUnmarked = await selfCheckOf(
+			makeCompleteDef({
+				poll: async ({ id }, { http }) => {
+					const res = (await http.get(`/tasks/${id}`)) as {
+						data: { status: string; message?: string; image_url?: string }
+					}
+					if (res.data.status === 'running') return { kind: 'waiting' }
+					if (res.data.status === 'failed' || res.data.status === 'expired') {
+						return { kind: 'failed', message: res.data.message ?? 'err' }
+					}
+					return {
+						kind: 'done',
+						data: {
+							image_url: output(res.data.image_url!),
+							preview_url:
+								'https://cdn.checkext.invalid/preview.png?Signature=a&Expires=9999',
+							thumb_url:
+								'https://cdn.checkext.invalid/thumb.png?Signature=b&Expires=9999',
+						},
+					}
+				},
+			}),
+		)
+		expect(twoUnmarked.ok).toBe(false)
+		expect(twoUnmarked.failed[0]!.message).toContain('data.preview_url')
+		expect(twoUnmarked.failed[0]!.message).toContain('data.thumb_url')
+		expect(twoUnmarked.failed[0]!.message).toContain('output(url)')
+		expect(twoUnmarked.failed[0]!.message).toContain("format: 'uri'")
+	})
+
+	test('without example submit is not_checked; file fields are tested one at a time on top of example with distinct upload refs', async () => {
+		const base = makeCompleteDef()
+
+		// A. Without example, example/price/submit are all not_checked (never inventing fake input)
+		const noExample = await selfCheckOf(
+			makeCompleteDef({
+				models: [
+					{
+						...base.models[0]!,
+						example: undefined,
+					},
+				],
+			}),
+		)
+		expect(noExample.ok).toBe(true)
+		expect(noExample.notChecked).toEqual(
+			expect.arrayContaining([
+				'model.draw.example',
+				'model.draw.price',
+				'model.draw.submit',
+			]),
+		)
+		expect(noExample.passed).not.toContain('model.draw.submit')
+
+		// B. Mutually-exclusive optional file fields ("one image or several") pass when tested one at a time
+		const oneOrSeveral = await selfCheckOf(
+			makeCompleteDef({
+				models: [
+					{
+						...base.models[0]!,
+						input: {
+							type: 'object',
+							required: ['prompt'],
+							properties: {
+								prompt: { type: 'string' },
+								image_url: { type: 'string', format: 'file' },
+								image_urls: {
+									type: 'array',
+									items: { type: 'string', format: 'file' },
+								},
+							},
+						},
+						example: { prompt: 'a lantern' },
+					},
+				],
+				submit: ({ model, input }) => ({
+					path: `/gen/${model}`,
+					// Rightly picks one mode when both would not be valid together
+					json: input.image_url
+						? { prompt: input.prompt, single: input.image_url }
+						: input.image_urls
+							? { prompt: input.prompt, batch: input.image_urls }
+							: { prompt: input.prompt },
+				}),
+			}),
+		)
+		expect(oneOrSeveral.ok).toBe(true)
+		expect(oneOrSeveral.passed).toContain('model.draw.submit')
+
+		// C. Two required file fields receive distinct upload refs so reusing the first ref is caught
+		const twoRequiredDropped = await selfCheckOf(
+			makeCompleteDef({
+				models: [
+					{
+						...base.models[0]!,
+						input: {
+							type: 'object',
+							required: ['image_url', 'mask_url'],
+							properties: {
+								image_url: { type: 'string', format: 'file' },
+								mask_url: { type: 'string', format: 'file' },
+							},
+						},
+						example: {
+							image_url: 'https://example.invalid/a.png',
+							mask_url: 'https://example.invalid/m.png',
+						},
+					},
+				],
+				submit: ({ model, input }) => ({
+					path: `/gen/${model}`,
+					// Bug: accidentally drops mask_url and sends image_url twice
+					json: { image: input.image_url, mask: input.image_url },
+				}),
+			}),
+		)
+		expect(twoRequiredDropped.ok).toBe(false)
+		expect(twoRequiredDropped.failed[0]!.message).toContain(
+			'dropped uploaded input file "mask_url"',
 		)
 	})
 })

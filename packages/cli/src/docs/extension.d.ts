@@ -314,11 +314,14 @@ export type ExtensionModel = {
 	/** e.g. `'text-to-image'`, `'image-to-image'`, `'text-to-3d'`, `'image-to-3d'`, `'image-to-video'`. */
 	task: string
 	/**
-	 * Native JSON Schema for parameters. Mark every file input field with
-	 * `format: 'file'` so Pica uploads it via `upload()` before `submit()`.
+	 * Native JSON Schema for parameters. Mark file inputs with `format: 'file'`
+	 * (uploaded via `upload()`), or `format: 'uri'` if the vendor takes a plain URL string.
 	 */
 	input: Record<string, unknown>
-	/** Optional JSON Schema for response (used by `spec(id)` and `makes`). */
+	/**
+	 * Optional JSON Schema for response (used by `spec(id)` and `makes`).
+	 * Mark non-delivery links with `format: 'uri'` so self-check knows not to require `output()`.
+	 */
 	output?: Record<string, unknown>
 	/**
 	 * Valid example call. When it sets only `required` fields, Pica computes
