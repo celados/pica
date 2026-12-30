@@ -40,6 +40,12 @@ export type Draft = {
 	costNanoUsd?: number
 }
 
+/**
+ * One passage through the gate. An attempt may pass again when its provider
+ * replays, and how one passage ended says nothing of the next.
+ */
+export type Sending = { owner: number; sentAt: number }
+
 type Trouble = { message: string; since: number }
 
 type AttemptState =
@@ -55,7 +61,7 @@ export type Attempt = AttemptState & {
 	id: string
 	jobId: string
 	provider: string
-	/** The process that claimed it. */
+	/** The process that claimed it, or that sent it last. */
 	owner: number
 	claimedAt: number
 	dismissed: boolean
@@ -382,11 +388,17 @@ export class Ledger {
 	 * The send gate: from here on the request counts as sent. `again` is a
 	 * resubmit under the same attempt id, for a provider that replays it.
 	 */
-	send(id: string, wire: Wire, now: number, again: boolean) {
+	send(id: string, wire: Wire, sending: Sending, again: boolean) {
 		const passed = this.#db.run(
-			`UPDATE attempts SET state = 'sending', wire = ?, sent_at = ?
+			`UPDATE attempts SET state = 'sending', wire = ?, owner = ?, sent_at = ?
 			 WHERE id = ? AND state = ? AND dismissed_at IS NULL`,
-			[canonical(wire), now, id, again ? 'unknown' : 'claimed'],
+			[
+				canonical(wire),
+				sending.owner,
+				sending.sentAt,
+				id,
+				again ? 'unknown' : 'claimed',
+			],
 		)
 		if (passed.changes === 0)
 			throw new GateClosed(`Attempt ${id} may no longer send.`)
@@ -425,20 +437,46 @@ export class Ledger {
 	}
 
 	/** Nobody is left to say how this send ended. */
-	unknown(id: string) {
+	unknown(id: string, { owner, sentAt }: Sending) {
 		this.#db.run(
-			`UPDATE attempts SET state = 'unknown' WHERE id = ? AND state = 'sending'`,
-			[id],
+			`UPDATE attempts SET state = 'unknown' WHERE id = ? AND state = 'sending'
+			 AND owner = ? AND sent_at = ?`,
+			[id, owner, sentAt],
 		)
 	}
 
-	failed(id: string, failure: Failure, now: number) {
-		const charged = failure.kind === 'failed'
+	/** The provider took the request and ended it without a result. */
+	failed(id: string, message: string, now: number) {
+		const failure: Failure = { kind: 'failed', message }
 		this.#db.run(
 			`UPDATE attempts SET state = 'failed', failure = ?, trouble = NULL,
-			 settled_at = ?, cost_nano_usd = ${charged ? 'cost_nano_usd' : '0'}
-			 WHERE id = ? AND state IN (${charged ? "'accepted'" : "'claimed', 'sending', 'unknown'"})`,
+			 settled_at = ? WHERE id = ? AND state = 'accepted'`,
 			[JSON.stringify(failure), now, id],
+		)
+	}
+
+	/**
+	 * It was certainly not accepted, and cost nothing: turned away before the
+	 * gate (`sending` is null), or by the answer to its latest send.
+	 */
+	refused(
+		id: string,
+		failure: { kind: Exclude<Failure['kind'], 'failed'>; message: string },
+		sending: Sending | null,
+		now: number,
+	) {
+		this.#db.run(
+			`UPDATE attempts SET state = 'failed', failure = ?1, trouble = NULL,
+			 settled_at = ?2, cost_nano_usd = 0 WHERE id = ?3 AND
+			 CASE WHEN ?4 IS NULL THEN state = 'claimed'
+			 ELSE state IN ('sending', 'unknown') AND owner = ?4 AND sent_at = ?5 END`,
+			[
+				JSON.stringify(failure),
+				now,
+				id,
+				sending?.owner ?? null,
+				sending?.sentAt ?? null,
+			],
 		)
 	}
 

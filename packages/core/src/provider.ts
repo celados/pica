@@ -173,7 +173,10 @@ export type Recovery =
 	| { kind: 'resubmit' }
 	/** Neither: a request whose answer was lost needs a person to look. */
 	| { kind: 'none' }
-	/** The provider can list what it received. */
+	/**
+	 * The provider can list what it received. Every submit must then answer with
+	 * a ticket, never `done`: a listed request without a holder is anybody's.
+	 */
 	| {
 			kind: 'lookup'
 			/**

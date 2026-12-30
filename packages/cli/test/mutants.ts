@@ -1,0 +1,311 @@
+#!/usr/bin/env bun
+// Do the tests notice when the code is wrong? Breaks one safeguard at a time and
+// expects the simulation (executor, ledger) or the provider contract (adapters)
+// to fail: `bun run mutants [words]`. Run it after a change to any of those, and
+// give every new safeguard a line here.
+import { availableParallelism } from 'node:os'
+import { join } from 'node:path'
+
+type Mutant = {
+	breaks: string
+	/** From `packages/`, as the test that must notice. */
+	file: string
+	test: string
+	find: string
+	put: string
+}
+
+const SIMULATION = 'cli/test/run.oracle.test.ts'
+
+const ledger = (breaks: string, find: string, put: string): Mutant => ({
+	breaks,
+	file: 'cli/src/ledger/ledger.ts',
+	test: SIMULATION,
+	find,
+	put,
+})
+const executor = (breaks: string, find: string, put: string): Mutant => ({
+	breaks,
+	file: 'cli/src/run/executor.ts',
+	test: SIMULATION,
+	find,
+	put,
+})
+
+const fal = (breaks: string, find: string, put: string): Mutant => ({
+	breaks: `fal: ${breaks}`,
+	file: 'fal/src/client.ts',
+	test: 'fal/test/contract.test.ts',
+	find,
+	put,
+})
+const falProvider = (breaks: string, find: string, put: string): Mutant => ({
+	...fal(breaks, find, put),
+	file: 'fal/src/provider.ts',
+})
+const higgsfield = (breaks: string, find: string, put: string): Mutant => ({
+	breaks: `higgsfield: ${breaks}`,
+	file: 'higgsfield/src/provider.ts',
+	test: 'higgsfield/test/contract.test.ts',
+	find,
+	put,
+})
+
+const FORGET = `ledger.refused(attempt.id, { kind: 'busy', message: '' }, attempt, 0)`
+
+const MUTANTS: Mutant[] = [
+	ledger(
+		'given up attempts stop counting as spent',
+		'FROM attempts WHERE ${where}`',
+		'FROM attempts WHERE dismissed_at IS NULL AND ${where}`',
+	),
+	ledger(
+		'no budget for a day',
+		'if (day + quoted > budget.perDayNanoUsd)',
+		'if (false)',
+	),
+	ledger(
+		'no budget for a run',
+		'if (run + quoted > budget.perRunNanoUsd)',
+		'if (false)',
+	),
+	ledger(
+		'an attempt already sent is replaced',
+		"(state = 'claimed' OR",
+		"(state IN ('claimed', 'sending', 'unknown') OR",
+	),
+	ledger(
+		'a given up attempt may send',
+		'WHERE id = ? AND state = ? AND dismissed_at IS NULL`',
+		'WHERE id = ? AND state = ?`',
+	),
+	ledger(
+		'a request held by another attempt counts as its own',
+		'if (owner) return owner.id === id',
+		'if (owner) return true',
+	),
+	ledger(
+		'a late receipt is dropped',
+		"WHERE id = ? AND state IN ('sending', 'unknown')`",
+		"WHERE id = ? AND state = 'sending'`",
+	),
+	ledger(
+		'a failure that was charged costs nothing',
+		"settled_at = ? WHERE id = ? AND state = 'accepted'`",
+		"settled_at = ?, cost_nano_usd = 0 WHERE id = ? AND state = 'accepted'`",
+	),
+	ledger(
+		'the answer to an earlier send counts for the latest',
+		"ELSE state IN ('sending', 'unknown') AND owner = ?4 AND sent_at = ?5 END`",
+		"ELSE state IN ('sending', 'unknown') AND ?4 = ?4 AND ?5 = ?5 END`",
+	),
+	ledger(
+		'a resend leaves the first sender as its owner',
+		'sending.owner,\n',
+		'this.attempt(id)?.owner ?? sending.owner,\n',
+	),
+	ledger(
+		'a healthy request may be given up',
+		": 'it is still running; wait for it'",
+		': null',
+	),
+	ledger(
+		'a request being sent may be given up',
+		"return 'it is being sent right now'",
+		'return null',
+	),
+	ledger(
+		'a finished job may be paid for again',
+		"? 'it is done; for another draw, pass a different take'",
+		'? null',
+	),
+	ledger(
+		'an equal request being sent is not noticed',
+		'.get(canonical(wire), id) !== null',
+		'.get(canonical(wire), id) === undefined',
+	),
+	executor(
+		'a sender that died never sent',
+		`ledger.unknown(attempt.id, attempt)`,
+		FORGET,
+	),
+	executor(
+		'a slow answer is given up on',
+		'SEND_LEASE_MS = 90_000',
+		'SEND_LEASE_MS = 5_000',
+	),
+	executor(
+		'a slow upload is taken over',
+		'CLAIM_LEASE_MS = 10 * 60_000',
+		'CLAIM_LEASE_MS = 1_000',
+	),
+	executor(
+		'an adapter that broke after the gate never sent',
+		'if (sent) ledger.unknown(attempt.id, sent)\n			else if (!again)',
+		"if (sent) ledger.refused(attempt.id, { kind: 'busy', message: '' }, sent, 0)\n			else if (!again)",
+	),
+	executor(
+		'a run that ended may send',
+		'if (this.#closed || this.#sealed)\n						throw',
+		'if (this.#sealed)\n						throw',
+	),
+	executor(
+		'a lost answer counts as never sent',
+		'if (sent) this.#o.ledger.unknown(attempt.id, sent)',
+		"if (sent) this.#o.ledger.refused(attempt.id, { kind: 'busy', message: '' }, sent, 0)",
+	),
+	executor(
+		'a resend turned away means the first one was too',
+		"if (again && kind !== 'rejected')",
+		'if (false)',
+	),
+	executor(
+		'a vendor nobody can ask is sent to again',
+		"if (provider.recover.kind === 'none') return this.#unsettled(attempt)",
+		`if (provider.recover.kind === 'none') { ${FORGET}; return null }`,
+	),
+	executor(
+		'a resend does not pass the gate',
+		'request.input,\n					true,',
+		'request.input,\n					false,',
+	),
+	executor(
+		'too little for one job closes the account for all',
+		"if (answer.scope === 'request')",
+		'if (false)',
+	),
+	executor(
+		'an unknown price is not asked about',
+		'if (!prepared.price && !this.#o.allowUnpriced.has(request.model))',
+		'if (false)',
+	),
+	executor(
+		'the cost the vendor told is ignored',
+		'draft.costNanoUsd ?? this.#measure(attempt, stored)',
+		'this.#measure(attempt, stored)',
+	),
+	executor(
+		'the cost is not worked out',
+		'draft.costNanoUsd ?? this.#measure(attempt, stored)',
+		'draft.costNanoUsd ?? null',
+	),
+	executor(
+		'every file of a result is the first',
+		'const file = stored[index]',
+		'const file = stored[0]',
+	),
+	executor(
+		'a storage that does not answer has lost the file',
+		'if (storageError !== null) {',
+		'if (false) {',
+	),
+	falProvider(
+		'a broken connection means it was not sent',
+		`		try {
+			response = await responsePromise
+		} catch (error) {
+			return { kind: 'unknown', reason: sanitizeError(error, apiKey) }`,
+		`		try {
+			response = await responsePromise
+		} catch (error) {
+			return { kind: 'busy', message: sanitizeError(error, apiKey) }`,
+	),
+	falProvider(
+		'the end of a run cuts off what was sent',
+		'const submitSignal = AbortSignal.timeout(SUBMIT_TIMEOUT_MS)',
+		'const submitSignal = turn.signal',
+	),
+	falProvider(
+		'something is awaited after the gate',
+		'turn.send(wire)\n',
+		'turn.send(wire)\n		await null\n',
+	),
+	fal(
+		'a server that failed took nothing',
+		"return { kind: 'unknown', reason: `HTTP ${response.status}` }",
+		"return { kind: 'busy', message: `HTTP ${response.status}` }",
+	),
+	fal(
+		'an unknown state counts as waiting',
+		"if (state !== 'COMPLETED') {",
+		"if (state !== 'COMPLETED') return { kind: 'waiting' }\n		if (false) {",
+	),
+	fal(
+		'a failed request is taken for a lost one',
+		'if (isFailedListedRequest(item)) continue',
+		'',
+	),
+	fal(
+		'any listed request is taken for a lost one',
+		'if (!equal) continue',
+		'void equal',
+	),
+	fal(
+		'the key is told in a refusal',
+		'? text.replaceAll(apiKey,',
+		"? text.replaceAll('nothing',",
+	),
+	higgsfield(
+		'a call that may have run did not',
+		"return { kind: 'unknown', reason: outcome.message }",
+		"return { kind: 'busy', message: outcome.message }",
+	),
+	higgsfield(
+		'a server that failed took nothing',
+		"if (status >= 500) return { kind: 'unknown', reason: message }",
+		"if (status >= 500) return { kind: 'busy', message }",
+	),
+	higgsfield(
+		'the end of a run cuts off what was sent',
+		'const submitSignal = AbortSignal.timeout(SUBMIT_TIMEOUT_MS)',
+		'const submitSignal = turn.signal',
+	),
+	higgsfield(
+		'something is awaited after the gate',
+		'turn.send(wire)\n',
+		'turn.send(wire)\n		await null\n',
+	),
+]
+
+const packages = join(import.meta.dir, '../..')
+const words = process.argv.slice(2).join(' ')
+const chosen = MUTANTS.filter((each) => each.breaks.includes(words))
+const queue = [...chosen]
+const trouble: string[] = []
+
+async function tryNext(): Promise<void> {
+	const mutant = queue.shift()
+	if (!mutant) return
+	const { breaks, file, test, find } = mutant
+	const source = await Bun.file(join(packages, file)).text()
+	if (source.split(find).length !== 2) {
+		trouble.push(`stale: "${breaks}" must match ${file} once; update it`)
+	} else {
+		const run = Bun.spawn(
+			['bun', 'test', '--preload', join(import.meta.dir, 'mutate.ts'), test],
+			{
+				cwd: packages,
+				env: { ...process.env, PICA_MUTANT: JSON.stringify(mutant) },
+				stdout: 'ignore',
+				stderr: 'pipe',
+			},
+		)
+		const said = await new Response(run.stderr).text()
+		// A crash is not a finding: only a broken promise counts.
+		const found = (
+			test === SIMULATION
+				? /PICA_SEED=\d+: (.*)",/u
+				: /^\(fail\) (.*?)(?: \[|$)/mu
+		).exec(said)?.[1]
+		console.log(`${found ? 'noticed' : 'MISSED '}  ${breaks} → ${found ?? '-'}`)
+		if (!found) trouble.push(`missed: ${breaks}`)
+	}
+	await tryNext()
+}
+
+await Promise.all(
+	Array.from({ length: Math.max(1, availableParallelism() - 2) }, tryNext),
+)
+console.log(`\n${chosen.length - trouble.length} of ${chosen.length} noticed`)
+for (const each of trouble) console.error(each)
+process.exit(trouble.length > 0 || chosen.length === 0 ? 1 : 0)

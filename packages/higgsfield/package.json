@@ -18,5 +18,8 @@
 	"dependencies": {
 		"@celados/pica-core": "workspace:*",
 		"yaml": "^2.9.1"
+	},
+	"devDependencies": {
+		"@celados/pica-testkit": "workspace:*"
 	}
 }

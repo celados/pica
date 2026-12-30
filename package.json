@@ -11,6 +11,7 @@
 		"catalog": "bun run packages/catalog/src/main.ts",
 		"check": "vp check && harness typecheck && fallow dead-code && bun run build && bun test",
 		"test": "bun run build && bun test",
+		"mutants": "bun run packages/cli/test/mutants.ts",
 		"typecheck": "harness typecheck",
 		"fmt": "vp fmt",
 		"prepare": "vp config"

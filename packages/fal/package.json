@@ -18,5 +18,8 @@
 	},
 	"dependencies": {
 		"@celados/pica-core": "workspace:*"
+	},
+	"devDependencies": {
+		"@celados/pica-testkit": "workspace:*"
 	}
 }
