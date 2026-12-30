@@ -20,6 +20,20 @@ const REFETCH = 'cli/test/refetch.test.ts'
 const GRAPH_ORACLE = 'cli/test/graph.oracle.test.ts'
 const EXTENSION_TEST = 'cli/test/extension.test.ts'
 const MERGED_CATALOG_TEST = 'cli/test/merged-catalog.test.ts'
+const EXTENSION_CHECK_TEST = 'cli/test/extension-check.test.ts'
+
+const extensionCheck = (
+	breaks: string,
+	file: string,
+	find: string,
+	put: string,
+): Mutant => ({
+	breaks: `extension self-check: ${breaks}`,
+	file,
+	test: EXTENSION_CHECK_TEST,
+	find,
+	put,
+})
 
 const mergedCatalog = (
 	breaks: string,
@@ -682,6 +696,48 @@ const MUTANTS: Mutant[] = [
 		'cli/src/catalog/cache.ts',
 		'insertFts.run(',
 		'if (false) insertFts.run(',
+	),
+	extensionCheck(
+		'skipped on the second account',
+		'cli/src/extension/adapter.ts',
+		'await ensureSelfChecked()',
+		"if (account.account === 'main') await ensureSelfChecked()",
+	),
+	extensionCheck(
+		'a missing sample counts as passed',
+		'cli/src/extension/self-check.ts',
+		'const skip = (check: string) => notChecked.push(check)',
+		'const skip = (check: string) => passed.push(check)',
+	),
+	extensionCheck(
+		'an unmarked file link in a result is not reported',
+		'cli/src/extension/self-check.ts',
+		'else if (folded.unmarked.length > 0) {',
+		'else if (false && folded.unmarked.length > 0) {',
+	),
+	extensionCheck(
+		'a second unmarked link is not reported',
+		'cli/src/extension/self-check.ts',
+		'const paths = folded.unmarked.map((p) => `"${p}"`).join(\', \')',
+		'const paths = `"${folded.unmarked[0]}"`',
+	),
+	extensionCheck(
+		"an explicit format: 'uri' on input is still refused",
+		'cli/src/extension/self-check.ts',
+		"if (typeof target.format === 'string' && target.format.length > 0)\n\t\treturn false",
+		"if (target.format === 'file') return false",
+	),
+	extensionCheck(
+		"an explicit format: 'uri' on output is still refused",
+		'cli/src/extension/self-check.ts',
+		'if (!allowedUris.has(norm)) {',
+		'if (true || !allowedUris.has(norm)) {',
+	),
+	extensionCheck(
+		'failure is treated as busy and retried',
+		'cli/src/extension/adapter.ts',
+		'throw new ExtensionAuthorError(formatSelfCheckFailure(def.prefix, report))',
+		'throw new Error(formatSelfCheckFailure(def.prefix, report))',
 	),
 ]
 

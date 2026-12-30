@@ -863,8 +863,11 @@ describe('extension adapter safeguards', () => {
 		ledger2.addFile(facts, null, 1_000_000)
 		server.uploadCount = 0
 		const badSubmit = makeProvider({
-			submit: () => {
-				throw new Error('broken submit builder')
+			submit: ({ model, input }) => {
+				if (input.prompt === 'vase') {
+					throw new Error('broken submit builder')
+				}
+				return { path: `/generation/${model}`, json: input }
 			},
 		})
 		const run2 = new Run({
