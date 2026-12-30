@@ -29,6 +29,7 @@ import {
 // Web APIs only: the transport `call(tool, input, signal)` is injected.
 
 const SUBMIT_TIMEOUT_MS = 45_000
+const READ_TIMEOUT_MS = 30_000
 const SIGNED_URL_TTL_SECONDS = 24 * 60 * 60
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
 const UUID_PATTERN =
@@ -50,6 +51,8 @@ export type HiggsfieldProviderOptions = {
 	fetch?: FetchLike
 	/** Injectable clock for rate card dates and cache TTLs. */
 	now?: () => Date
+	/** How long a free read may take: a quote, the balance, a job's status. */
+	readTimeoutMs?: number
 }
 
 type PreparedHiggsfieldRequest = {
@@ -577,6 +580,24 @@ export function createHiggsfieldProvider(
 	}
 	const fetchImpl = options.fetch ?? fetch
 	const now = options.now ?? (() => new Date())
+	const readTimeoutMs = options.readTimeoutMs ?? READ_TIMEOUT_MS
+
+	/** A free read. One that hangs must not use up the time of the whole run. */
+	const read = async (
+		tool: string,
+		input: Record<string, unknown>,
+		signal: AbortSignal,
+	): Promise<CallOutcome> => {
+		const limit = AbortSignal.timeout(readTimeoutMs)
+		const outcome = await call(tool, input, AbortSignal.any([signal, limit]))
+		return outcome.kind !== 'ok' && limit.aborted && !signal.aborted
+			? {
+					kind: 'uncertain',
+					code: 'TIMEOUT',
+					message: `Higgsfield did not answer within ${readTimeoutMs / 1000} s; try again.`,
+				}
+			: outcome
+	}
 
 	const prepare = async (
 		request: ProviderRequest,
@@ -613,7 +634,7 @@ export function createHiggsfieldProvider(
 			...(outputType === 'audio' ? { context: 'pica cost estimate' } : {}),
 		}
 
-		const outcome = await call(ESTIMATE_TOOL[outputType], estimateInput, signal)
+		const outcome = await read(ESTIMATE_TOOL[outputType], estimateInput, signal)
 		if (outcome.kind === 'tool_error') {
 			// Model does not support cost estimation or requires uploaded media first.
 			return { request: preparedRequest, price: null }
@@ -656,7 +677,7 @@ export function createHiggsfieldProvider(
 	}
 
 	const balance = async (signal: AbortSignal): Promise<Balance> => {
-		const outcome = await call('balance', {}, signal)
+		const outcome = await read('balance', {}, signal)
 		if (outcome.kind === 'ok') {
 			const value = isRecord(outcome.value) ? outcome.value : {}
 			const { credits, subscription_plan_type: plan } = value
@@ -760,7 +781,7 @@ export function createHiggsfieldProvider(
 		}
 		let outcome: CallOutcome
 		try {
-			outcome = await call('job_status', { jobId: ticket.id }, signal)
+			outcome = await read('job_status', { jobId: ticket.id }, signal)
 		} catch (error) {
 			return { kind: 'no_answer', reason: messageOf(error) }
 		}

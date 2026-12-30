@@ -257,6 +257,42 @@ describe('prepare and measure', () => {
 	})
 })
 
+test('a free read that hangs ends at its own limit, long before the run does', async () => {
+	const provider = createHiggsfieldProvider({
+		account: 'acct-a',
+		call: (_tool, _input, signal) =>
+			new Promise((resolve) => {
+				signal.addEventListener('abort', () =>
+					resolve({ kind: 'uncertain', code: 'ABORTED', message: 'aborted' }),
+				)
+			}),
+		usdPerCredit: USD_PER_CREDIT,
+		readTimeoutMs: 20,
+	})
+	const { signal } = new AbortController()
+	const late = 'did not answer within 0.02 s'
+	await expect(
+		provider.prepare(
+			{
+				model: 'nano_banana_pro',
+				take: 0,
+				input: {},
+				files: {},
+				category: 'image',
+			},
+			signal,
+		),
+	).rejects.toThrow(late)
+	expect(await provider.balance(signal)).toMatchObject({
+		kind: 'no_answer',
+		reason: expect.stringContaining(late),
+	})
+	expect(await provider.poll({}, { id: JOB_UUID_1 }, signal)).toMatchObject({
+		kind: 'no_answer',
+		reason: expect.stringContaining(late),
+	})
+})
+
 describe('submit', () => {
 	test('uploads files (media_upload -> PUT -> media_confirm), deduplicates per sha256, sets use_unlim: false, and calls generate synchronously after turn.send', async () => {
 		const imgBytes = new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4])
