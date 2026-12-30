@@ -19,6 +19,20 @@ const SIMULATION = 'cli/test/run.oracle.test.ts'
 const REFETCH = 'cli/test/refetch.test.ts'
 const GRAPH_ORACLE = 'cli/test/graph.oracle.test.ts'
 const EXTENSION_TEST = 'cli/test/extension.test.ts'
+const MERGED_CATALOG_TEST = 'cli/test/merged-catalog.test.ts'
+
+const mergedCatalog = (
+	breaks: string,
+	file: string,
+	find: string,
+	put: string,
+): Mutant => ({
+	breaks: `catalog: ${breaks}`,
+	file,
+	test: MERGED_CATALOG_TEST,
+	find,
+	put,
+})
 
 const extension = (
 	breaks: string,
@@ -601,6 +615,24 @@ const MUTANTS: Mutant[] = [
 		'refused upload 4xx is retried as busy',
 		'error.status !== undefined &&\n\t\t\t\t\t\t\t\terror.status >= 400 &&\n\t\t\t\t\t\t\t\terror.status < 500 &&',
 		'false && error.status !== undefined && error.status >= 400 && error.status < 500 &&',
+	),
+	mergedCatalog(
+		'the derived catalog copy is left behind',
+		'cli/src/catalog/merged.ts',
+		'if (derived) removeDbFile(currentPath)',
+		'void derived',
+	),
+	mergedCatalog(
+		'prices use another account rate instead of the first',
+		'cli/src/vendors/vendor.ts',
+		'if (rates.has(account.kind)) continue',
+		'void rates',
+	),
+	mergedCatalog(
+		'extension models are missing from full-text search',
+		'cli/src/catalog/cache.ts',
+		'insertFts.run(',
+		'if (false) insertFts.run(',
 	),
 ]
 

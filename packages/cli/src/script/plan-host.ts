@@ -26,6 +26,7 @@ import type { FileSource, JobSource } from '../boards/provenance.ts'
 import type { StatementInfo } from '../boards/statements.ts'
 import type { BoardStoreOptions } from '../boards/store.ts'
 import type { CatalogModelRecord } from '../catalog/db.ts'
+import type { CatalogSession } from '../catalog/merged.ts'
 import type { PicaConfig } from '../config/define.ts'
 import type { Attempt } from '../ledger/ledger.ts'
 import type { Vendor, VendorAccount } from '../vendors/vendor.ts'
@@ -50,13 +51,14 @@ import {
 } from '../boards/provenance.ts'
 import { TraceRecorder } from '../boards/recorder.ts'
 import { extractStatements, titleOf } from '../boards/statements.ts'
+import { openCatalog } from '../catalog/merged.ts'
 import { loadConfig } from '../config/load.ts'
 import { Ledger } from '../ledger/ledger.ts'
 import { formatUsd } from '../money.ts'
 import { dataDir } from '../paths.ts'
 import { machine } from '../run/machine.ts'
 import { mask } from '../secrets.ts'
-import { vendorOf } from '../vendors/vendor.ts'
+import { usdPerCreditByVendor, vendorOf } from '../vendors/vendor.ts'
 import {
 	badArguments,
 	failureOf,
@@ -101,6 +103,10 @@ export type PlanEnv = {
 	files: { pathOf(sha256: string): string | null }
 	providers: readonly Provider[]
 	vendors: readonly Vendor[]
+	/** Opens the command's single catalog session on demand. */
+	openCatalog?: () => Promise<CatalogSession>
+	/** Releases any per-command derived catalog copy. */
+	close?: () => void
 	/** Test seam: resolve model schema without touching the on-disk catalog. */
 	describe?: (model: string) => Promise<CatalogModelRecord>
 }
@@ -123,6 +129,8 @@ async function openPlanEnv(cwd: string): Promise<PlanEnv> {
 		pathOf: (sha256: string) =>
 			existsSync(filesRoot) ? storedPathOf(filesRoot, sha256) : null,
 	}
+	const rates = usdPerCreditByVendor(config.providers, vendors)
+	let session: CatalogSession | null = null
 	return {
 		config,
 		projectConfig,
@@ -130,6 +138,37 @@ async function openPlanEnv(cwd: string): Promise<PlanEnv> {
 		files,
 		providers: providersOf(config, vendors),
 		vendors,
+		openCatalog: async () => {
+			session ??= await openCatalog({ vendors, rates })
+			return session
+		},
+		close: () => {
+			session?.close()
+		},
+	}
+}
+
+async function describePlanModel(
+	env: PlanEnv,
+	model: string,
+): Promise<CatalogModelRecord> {
+	if (env.describe) return await env.describe(model)
+	if (env.openCatalog) {
+		return await describeModel(
+			env.providers,
+			model,
+			env.vendors,
+			await env.openCatalog(),
+		)
+	}
+	const session = await openCatalog({
+		vendors: env.vendors,
+		rates: usdPerCreditByVendor(env.config.providers, env.vendors),
+	})
+	try {
+		return await describeModel(env.providers, model, env.vendors, session)
+	} finally {
+		session.close()
 	}
 }
 
@@ -300,24 +339,28 @@ export async function finishPlanTrace(
 		}
 		state.unfinishedQuotes.clear()
 	}
-	if (!state.recorder) return
-	let endReason: EndReason = 'done'
-	let endCode: string | null = state.stopped ? 'PLAN_STOP' : null
-	if (error && state.stopped === null) {
-		endReason =
-			error.code === 'BUDGET_EXCEEDED'
-				? 'budget'
-				: error.code === 'INTERRUPTED'
-					? 'interrupted'
-					: 'error'
-		endCode = error.code
+	try {
+		if (!state.recorder) return
+		let endReason: EndReason = 'done'
+		let endCode: string | null = state.stopped ? 'PLAN_STOP' : null
+		if (error && state.stopped === null) {
+			endReason =
+				error.code === 'BUDGET_EXCEEDED'
+					? 'budget'
+					: error.code === 'INTERRUPTED'
+						? 'interrupted'
+						: 'error'
+			endCode = error.code
+		}
+		state.recorder.finish({
+			endReason,
+			endCode,
+			stoppedAt: state.stopped,
+			incomplete,
+		})
+	} finally {
+		state.env?.close?.()
 	}
-	state.recorder.finish({
-		endReason,
-		endCode,
-		stoppedAt: state.stopped,
-		incomplete,
-	})
 }
 
 const isRunningAttempt = (attempt: Attempt): boolean => {
@@ -839,9 +882,7 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 				})
 			}
 
-			const described = turn.env.describe
-				? await turn.env.describe(model)
-				: await describeModel(turn.env.providers, model, turn.env.vendors)
+			const described = await describePlanModel(turn.env, model)
 
 			if (attempt && isRunningAttempt(attempt)) {
 				const nodeSeq = ++turn.nodeSeq
@@ -1119,9 +1160,7 @@ async function planDispatch(
 			if (attempt && isRunningAttempt(attempt)) {
 				const cached = turn.runningJobWires.get(id)
 				if (cached) return cached
-				const described = turn.env.describe
-					? await turn.env.describe(req.model)
-					: await describeModel(turn.env.providers, req.model, turn.env.vendors)
+				const described = await describePlanModel(turn.env, req.model)
 				const wire = makePlanJobWire(
 					turn,
 					described.model,

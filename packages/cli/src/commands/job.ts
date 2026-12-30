@@ -118,26 +118,30 @@ export default group(
 			},
 			async ({ input }) => {
 				const bench = await openBench(process.cwd())
-				const { outcomes, uncopied } = input.jobs.length
-					? { outcomes: await follow(bench, input.jobs), uncopied: null }
-					: await harvest(bench)
-				refuseUnsettled(
-					bench,
-					outcomes,
-					['pica job.wait', ...jobFlags(input.jobs)].join(' '),
-				)
-				return {
-					jobs: outcomes.map((each) => rowOf(bench, each)),
-					...(uncopied && uncopied.count > 0
-						? {
-								notCopied: {
-									files: uncopied.count,
-									reason: mask(
-										uncopied.reason ?? 'out of time; run it again to go on',
-									),
-								},
-							}
-						: {}),
+				try {
+					const { outcomes, uncopied } = input.jobs.length
+						? { outcomes: await follow(bench, input.jobs), uncopied: null }
+						: await harvest(bench)
+					refuseUnsettled(
+						bench,
+						outcomes,
+						['pica job.wait', ...jobFlags(input.jobs)].join(' '),
+					)
+					return {
+						jobs: outcomes.map((each) => rowOf(bench, each)),
+						...(uncopied && uncopied.count > 0
+							? {
+									notCopied: {
+										files: uncopied.count,
+										reason: mask(
+											uncopied.reason ?? 'out of time; run it again to go on',
+										),
+									},
+								}
+							: {}),
+					}
+				} finally {
+					bench.close?.()
 				}
 			},
 		),
@@ -165,33 +169,37 @@ export default group(
 			},
 			async ({ input }) => {
 				const bench = await openBench(process.cwd())
-				const outcomes = await follow(bench, input.jobs)
-				const jobs = []
-				for (const outcome of outcomes) {
-					if (outcome.kind !== 'done') continue
-					const files = await exportJob(
+				try {
+					const outcomes = await follow(bench, input.jobs)
+					const jobs = []
+					for (const outcome of outcomes) {
+						if (outcome.kind !== 'done') continue
+						const files = await exportJob(
+							bench,
+							{ id: outcome.jobId, result: outcome.result },
+							input.dir && join(input.dir, outcome.jobId),
+							new Set(),
+						)
+						jobs.push({ id: outcome.jobId, files: files.map((f) => f.path) })
+					}
+					refuseUnsettled(
 						bench,
-						{ id: outcome.jobId, result: outcome.result },
-						input.dir && join(input.dir, outcome.jobId),
-						new Set(),
+						outcomes,
+						[
+							'pica job.pull',
+							...jobFlags(input.jobs),
+							...(input.dir ? ['--dir', input.dir] : []),
+						].join(' '),
 					)
-					jobs.push({ id: outcome.jobId, files: files.map((f) => f.path) })
-				}
-				refuseUnsettled(
-					bench,
-					outcomes,
-					[
-						'pica job.pull',
-						...jobFlags(input.jobs),
-						...(input.dir ? ['--dir', input.dir] : []),
-					].join(' '),
-				)
-				const failed = outcomes.filter((each) => each.kind === 'failed')
-				return {
-					jobs,
-					...(failed.length
-						? { failed: failed.map((each) => rowOf(bench, each)) }
-						: {}),
+					const failed = outcomes.filter((each) => each.kind === 'failed')
+					return {
+						jobs,
+						...(failed.length
+							? { failed: failed.map((each) => rowOf(bench, each)) }
+							: {}),
+					}
+				} finally {
+					bench.close?.()
 				}
 			},
 		),
@@ -209,35 +217,39 @@ export default group(
 			},
 			async ({ input }) => {
 				const bench = await openBench(process.cwd())
-				const { ledger } = bench
-				if (input.attempt.startsWith('job_')) {
-					const current = ledger.current(input.attempt)
-					throw domainError(
-						'ATTEMPT_NEEDED',
-						'This is a job, not an attempt.',
-						{
-							hint: current
-								? `Its attempt: pica job.retry --attempt ${current.id}`
-								: `It has no attempt to give up. Jobs: ${FIND}`,
-						},
-					)
-				}
-				const attempt = ledger.attempt(input.attempt)
-				const whole =
-					attempt?.state !== 'done' || (await intact(bench, attempt.jobId))
-				const answer = ledger.retry(input.attempt, whole, Date.now())
-				if (answer.kind === 'refused')
-					throw domainError(
-						'RETRY_REFUSED',
-						`${input.attempt} is kept: ${answer.reason}.`,
-					)
-				return {
-					job: answer.jobId,
-					dismissed: input.attempt,
-					countedUsd: usdOf(
-						attempt?.costNanoUsd ?? attempt?.price?.quote.nanoUsd ?? null,
-					),
-					next: 'Run the script that asks for it: it pays again.',
+				try {
+					const { ledger } = bench
+					if (input.attempt.startsWith('job_')) {
+						const current = ledger.current(input.attempt)
+						throw domainError(
+							'ATTEMPT_NEEDED',
+							'This is a job, not an attempt.',
+							{
+								hint: current
+									? `Its attempt: pica job.retry --attempt ${current.id}`
+									: `It has no attempt to give up. Jobs: ${FIND}`,
+							},
+						)
+					}
+					const attempt = ledger.attempt(input.attempt)
+					const whole =
+						attempt?.state !== 'done' || (await intact(bench, attempt.jobId))
+					const answer = ledger.retry(input.attempt, whole, Date.now())
+					if (answer.kind === 'refused')
+						throw domainError(
+							'RETRY_REFUSED',
+							`${input.attempt} is kept: ${answer.reason}.`,
+						)
+					return {
+						job: answer.jobId,
+						dismissed: input.attempt,
+						countedUsd: usdOf(
+							attempt?.costNanoUsd ?? attempt?.price?.quote.nanoUsd ?? null,
+						),
+						next: 'Run the script that asks for it: it pays again.',
+					}
+				} finally {
+					bench.close?.()
 				}
 			},
 		),

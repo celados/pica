@@ -346,6 +346,7 @@ describe('Vendor abstraction with a third runtime vendor', () => {
 			category: ACME_MODEL.category,
 			unitPrice: null,
 			unit: null,
+			defaultUsd: null,
 			defaultCredits: null,
 			generatedAt: '2026-12-30T00:00:00.000Z',
 		}
