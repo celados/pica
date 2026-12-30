@@ -1,21 +1,26 @@
-import type { Task } from '@celados/pica-core/types'
-
 import { isRecord } from '@celados/pica-core/pointer'
 import { normalizeTask } from '@celados/pica-core/types'
 import * as v from 'valibot'
 
+import type {
+	ExtensionDefinition,
+	ExtensionSampleResponse,
+	ExtensionSamples,
+	SettingKind,
+} from '../docs/extension.d.ts'
 import type { Vendor, VendorAccount } from '../vendors/vendor.ts'
 import type {
 	ExtensionAccountData,
 	ExtensionModelDef,
-	SettingKind,
 	ValidatedExtensionDef,
 } from './adapter.ts'
 
 import { ConfigError } from '../config/error.ts'
 import { Secret, Usd } from '../config/secret.ts'
 import { createExtensionVendor } from './adapter.ts'
+import { SAMPLE_ANSWER_KEYS, SAMPLE_POLL_KEYS } from './self-check.ts'
 
+export type { ExtensionDefinition }
 export { output } from './output.ts'
 
 const EXTENSION_VENDOR = Symbol('pica.extension.vendor')
@@ -28,43 +33,27 @@ const RESERVED_SETTINGS: ReadonlySet<string> = new Set([
 	'account',
 	'usdPerCredit',
 ])
-const SETTING_KINDS: ReadonlySet<string> = new Set([
+export const SETTING_KINDS_LIST: readonly SettingKind[] = [
 	'secret',
 	'string',
 	'number',
 	'boolean',
+]
+const SETTING_KINDS: ReadonlySet<string> = new Set(SETTING_KINDS_LIST)
+const SAMPLE_TOP_KEYS: ReadonlySet<string> = new Set([
+	'upload',
+	'answer',
+	'poll',
+	'find',
+	'balance',
 ])
+const SAMPLE_ANSWER_KEY_SET: ReadonlySet<string> = new Set(SAMPLE_ANSWER_KEYS)
+const SAMPLE_POLL_KEY_SET: ReadonlySet<string> = new Set(SAMPLE_POLL_KEYS)
 const ACCOUNT_NAME = v.pipe(v.string(), v.regex(/^[\w.-]+$/u))
 
 export type ExtensionAccount = ExtensionAccountData & {
 	readonly [EXTENSION_ACCOUNT]: true
 	readonly [EXTENSION_VENDOR]: Vendor
-}
-
-export type ExtensionDefinition = {
-	prefix: string
-	name: string
-	settings?: Record<string, SettingKind>
-	baseUrl: string
-	headers?: ValidatedExtensionDef['headers']
-	models: {
-		id: string
-		name: string
-		description?: string
-		task: Task | string
-		input: Record<string, unknown>
-		output?: Record<string, unknown>
-		example?: Record<string, unknown>
-		price?: ExtensionModelDef['price']
-	}[]
-	upload?: ValidatedExtensionDef['upload']
-	submit: ValidatedExtensionDef['submit']
-	label?: string
-	answer: ValidatedExtensionDef['answer']
-	poll: ValidatedExtensionDef['poll']
-	find?: ValidatedExtensionDef['find']
-	balance?: ValidatedExtensionDef['balance']
-	samples?: unknown
 }
 
 function failDef(message: string): never {
@@ -136,6 +125,11 @@ function validateDefinition(raw: unknown): ValidatedExtensionDef {
 	if (typeof raw.submit !== 'function') {
 		failDef(`defineProvider(${prefix}): submit must be a function`)
 	}
+	if (raw.submit.constructor.name === 'AsyncFunction') {
+		failDef(
+			`defineProvider(${prefix}): submit() must be synchronous (not async) and return { path, json }; perform file uploads in upload(), not submit().`,
+		)
+	}
 	if (typeof raw.answer !== 'function') {
 		failDef(`defineProvider(${prefix}): answer must be a function`)
 	}
@@ -164,7 +158,7 @@ function validateDefinition(raw: unknown): ValidatedExtensionDef {
 	}
 	if (raw.find !== undefined && label === undefined) {
 		failDef(
-			`defineProvider(${prefix}): find requires label so the base can match attempts`,
+			`defineProvider(${prefix}): find() requires label (top-level request body field name, e.g. label: 'external_task_id') so Pica writes the attempt id into each request and can match it in find().`,
 		)
 	}
 
@@ -234,6 +228,9 @@ function validateDefinition(raw: unknown): ValidatedExtensionDef {
 		})
 	}
 
+	const samples =
+		raw.samples !== undefined ? validateSamples(raw.samples, prefix) : undefined
+
 	return {
 		prefix,
 		name: raw.name.trim(),
@@ -254,7 +251,131 @@ function validateDefinition(raw: unknown): ValidatedExtensionDef {
 		...(raw.balance
 			? { balance: raw.balance as ValidatedExtensionDef['balance'] }
 			: {}),
+		...(samples !== undefined ? { samples } : {}),
 	}
+}
+
+function validateSampleResponse(
+	raw: unknown,
+	where: string,
+	allowId: boolean,
+): ExtensionSampleResponse & { id?: string } {
+	if (!isRecord(raw) || !('body' in raw)) {
+		failDef(`${where}: expected { status?: number, body: <vendor JSON> }`)
+	}
+	if (
+		raw.status !== undefined &&
+		(typeof raw.status !== 'number' ||
+			!Number.isInteger(raw.status) ||
+			raw.status < 100 ||
+			raw.status > 599)
+	) {
+		failDef(`${where}.status: expected an HTTP status code (100–599)`)
+	}
+	if (allowId && raw.id !== undefined && typeof raw.id !== 'string') {
+		failDef(`${where}.id: expected a string`)
+	}
+	return {
+		...(raw.status !== undefined ? { status: raw.status as number } : {}),
+		body: raw.body,
+		...(allowId && typeof raw.id === 'string' ? { id: raw.id } : {}),
+	}
+}
+
+function validateSamples(raw: unknown, prefix: string): ExtensionSamples {
+	if (!isRecord(raw)) {
+		failDef(`defineProvider(${prefix}): samples must be an object`)
+	}
+	for (const key of Object.keys(raw)) {
+		if (!SAMPLE_TOP_KEYS.has(key)) {
+			failDef(
+				`defineProvider(${prefix}): unknown samples key "${key}" (expected upload, answer, poll, find, or balance)`,
+			)
+		}
+	}
+
+	const out: ExtensionSamples = {}
+	if (raw.upload !== undefined) out.upload = raw.upload
+	if (raw.balance !== undefined) out.balance = raw.balance
+
+	if (raw.answer !== undefined) {
+		if (!isRecord(raw.answer)) {
+			failDef(`defineProvider(${prefix}): samples.answer must be an object`)
+		}
+		for (const key of Object.keys(raw.answer)) {
+			if (!SAMPLE_ANSWER_KEY_SET.has(key)) {
+				failDef(
+					`defineProvider(${prefix}): unknown samples.answer key "${key}" (expected accepted, rejected, busy, or account)`,
+				)
+			}
+		}
+		const ans: NonNullable<ExtensionSamples['answer']> = {}
+		if (raw.answer.accepted !== undefined) {
+			ans.accepted = validateSampleResponse(
+				raw.answer.accepted,
+				`defineProvider(${prefix}): samples.answer.accepted`,
+				true,
+			)
+		}
+		for (const kind of ['rejected', 'busy', 'account'] as const) {
+			const entry = raw.answer[kind]
+			if (entry === undefined) continue
+			const where = `defineProvider(${prefix}): samples.answer.${kind}`
+			if (Array.isArray(entry)) {
+				ans[kind] = entry.map((item, i) =>
+					validateSampleResponse(item, `${where}[${i}]`, false),
+				)
+			} else {
+				ans[kind] = validateSampleResponse(entry, where, false)
+			}
+		}
+		out.answer = ans
+	}
+
+	if (raw.poll !== undefined) {
+		if (!isRecord(raw.poll)) {
+			failDef(`defineProvider(${prefix}): samples.poll must be an object`)
+		}
+		for (const key of Object.keys(raw.poll)) {
+			if (!SAMPLE_POLL_KEY_SET.has(key)) {
+				failDef(
+					`defineProvider(${prefix}): unknown samples.poll key "${key}" (expected waiting, done, failed, expired, or refreshed)`,
+				)
+			}
+		}
+		out.poll = {
+			...(raw.poll.waiting !== undefined ? { waiting: raw.poll.waiting } : {}),
+			...(raw.poll.done !== undefined ? { done: raw.poll.done } : {}),
+			...(raw.poll.failed !== undefined ? { failed: raw.poll.failed } : {}),
+			...(raw.poll.expired !== undefined ? { expired: raw.poll.expired } : {}),
+			...(raw.poll.refreshed !== undefined
+				? { refreshed: raw.poll.refreshed }
+				: {}),
+		}
+	}
+
+	if (raw.find !== undefined) {
+		if (
+			!isRecord(raw.find) ||
+			!('body' in raw.find) ||
+			typeof raw.find.label !== 'string' ||
+			raw.find.label.length === 0
+		) {
+			failDef(
+				`defineProvider(${prefix}): samples.find requires { body: <vendor JSON>, label: '<example label in body>', id?: '<expected task id>' }`,
+			)
+		}
+		if (raw.find.id !== undefined && typeof raw.find.id !== 'string') {
+			failDef(`defineProvider(${prefix}): samples.find.id must be a string`)
+		}
+		out.find = {
+			body: raw.find.body,
+			label: raw.find.label,
+			...(typeof raw.find.id === 'string' ? { id: raw.find.id } : {}),
+		}
+	}
+
+	return out
 }
 
 function schemaForSetting(kind: SettingKind): v.GenericSchema {

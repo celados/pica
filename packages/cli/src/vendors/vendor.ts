@@ -1,6 +1,8 @@
 import type { CatalogModel } from '@celados/pica-core/catalog'
 import type { Provider } from '@celados/pica-core/provider'
 
+import type { SelfCheckReport } from '../extension/self-check.ts'
+
 /** Common prefix + account name shared by every vendor's config account. */
 export type VendorAccount = {
 	readonly kind: string
@@ -59,6 +61,8 @@ export type Vendor = {
 		model: CatalogModel,
 		usdPerCredit: number | null,
 	): number | null
+	/** Offline self-check against the extension's own `samples`, when supported. */
+	selfCheck?(): Promise<SelfCheckReport>
 }
 
 export function vendorOf(

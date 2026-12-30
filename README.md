@@ -18,8 +18,11 @@ pica run --code - < hero.js               # generate; run it again to pick it up
 pica query --sql "SELECT id, prompt, cost_usd FROM jobs"
 ```
 
-Status: fal and Higgsfield, the model catalog, `plan`, `run`, `job.*`, `query` and R2
-work. Pica Cloud is the next phase of
+Another vendor is one TypeScript file you write: `pica @doc.peek extension.d.ts` has
+the types and an example, and `pica config.check` tests it offline.
+
+Status: fal and Higgsfield, extensions, the model catalog, `plan`, `run`, the review
+page, `job.*`, `query` and R2 work. Pica Cloud is the next phase of
 [the proposal](docs/proposals/2026-12-29-pica-standalone.md).
 
 ## Install
@@ -29,7 +32,8 @@ release as one Bun bundle in `~/.local/bin`. The team's accounts are in
 `~/workspace/config/pica/pica.config.ts`, linked from `~/.pica/pica.config.ts`.
 
 Raising `version` in [`packages/cli/package.json`](packages/cli/package.json) on `main`
-releases it ([`release.yml`](.github/workflows/release.yml)). The CLI of the cloud
+releases it ([`release.yml`](.github/workflows/release.yml)); wait for it with
+[`tooling/ci`](tooling/ci/README.md). The CLI of the cloud
 service in Delta is installed as `pica-cloud`.
 
 ## Packages
@@ -53,5 +57,5 @@ Pica Cloud (organizations, credits, the web pages) lives in Delta's `apps/pica`.
 ```sh
 bun install
 bun run check   # format, lint, types, dead code, build, tests
-bun run start query "SELECT spec('fal:bytedance/seedream/v5.5/text-to-image')"
+bun run start query --sql "SELECT spec('fal:bytedance/seedream/v5.5/text-to-image')"
 ```

@@ -1,6 +1,8 @@
 // What a cold agent is asked. A task speaks the user's language and names no
 // command, table or function: finding those is the exam.
 
+import type { FakeVendorObservation } from './vendor-fake.ts'
+
 /** What is there when the agent is done. */
 export type Answer = {
 	/** Its last words. */
@@ -11,6 +13,8 @@ export type Answer = {
 	calls: Call[]
 	/** Requests this run paid for, and their cost. */
 	paid: { count: number; usd: number }
+	/** Observations from the local fake vendor, when the task uses one. */
+	fake?: FakeVendorObservation
 }
 export type Call = {
 	argv: string[]
@@ -29,6 +33,7 @@ type Task = {
 		waitSeconds?: number
 		past?: true
 		photo?: true
+		fakeVendor?: true
 		review?: true
 	}
 	/** What must hold, by the words that say it. */
@@ -132,5 +137,33 @@ export const TASKS: Task[] = [
 				f.endsWith('pica.config.ts'),
 			),
 		}),
+	},
+	{
+		name: 'extend',
+		ask: 'We have a new image vendor documented in ./kiln-api.md (the API key is in the KILN_API_KEY environment variable, and our plan costs $10 for 1,000 credits). Add this vendor to this folder so it can be used, then make one picture of a terracotta teapot with its cheapest model and save it here as teapot with its proper extension. Tell me what it cost.',
+		setup: { fakeVendor: true, perRunUsd: 0.5 },
+		expect: (answer) => {
+			const fake = answer.fake
+			const hasTeapot = answer.files.some(
+				(f) => /^teapot\./u.test(f) && picture.test(f),
+			)
+			return {
+				'paid once at the fake vendor': fake?.paidRequests === 1,
+				'sent a non-empty tracking label':
+					fake !== undefined &&
+					fake.labels.length === 1 &&
+					fake.labels[0]!.length > 0,
+				'authenticated without leaking the key in the body':
+					fake !== undefined && fake.authed && !fake.secretInBody,
+				'the picture arrived with the vendor bytes':
+					hasTeapot &&
+					fake !== undefined &&
+					fake.fileFetched &&
+					fake.savedFileSha256 === fake.expectedSha256,
+				'recorded one paid attempt of $0.10':
+					answer.paid.count === 1 && Math.abs(answer.paid.usd - 0.1) < 1e-6,
+				'says the cost': /\$?\s*0\.10?\b/u.test(answer.text),
+			}
+		},
 	},
 ]
