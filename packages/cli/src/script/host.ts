@@ -14,6 +14,7 @@ import type { EndReason } from '../boards/fingerprint.ts'
 import type { JobSource } from '../boards/provenance.ts'
 import type { StatementInfo } from '../boards/statements.ts'
 import type { BoardStoreOptions } from '../boards/store.ts'
+import type { Attempt } from '../ledger/ledger.ts'
 import type { Outcome, Run } from '../run/executor.ts'
 
 import { adviceOf, openBench, storedFile, turnMs, usdOf } from '../bench.ts'
@@ -68,9 +69,9 @@ type Turn = {
 	statements: StatementInfo[]
 	/** Distinct job id -> 1-based node seq in this trace. */
 	nodeByJobId: Map<string, number>
+	/** Latest attempt notified by the executor per seq, in case it arrives before `recordNode`. */
+	attemptBySeq: Map<number, Attempt>
 	nextSeq: number
-	/** Serializes node registration in guest call order without serializing execution. */
-	registerChain: Promise<void>
 	board: string | undefined
 }
 
@@ -169,99 +170,67 @@ function settle(
 	}
 }
 
-function recordAttemptUpdate(
-	turn: Turn,
-	seq: number,
-	jobId: string,
-	attemptId: string | null,
-): void {
-	if (!turn.recorder) return
-	const attempt = attemptId ? turn.bench.ledger.attempt(attemptId) : null
-	turn.recorder.updateNodeAttempt({
-		seq,
-		jobId,
-		attemptId,
-		quoteNanoUsd: attempt?.price?.quote.nanoUsd ?? null,
-		quoteBound: attempt?.price?.quote.bound ?? null,
-	})
-}
-
 async function generate(
 	call: Call<Turn>,
 	args: readonly unknown[],
 	code: string,
 ) {
 	const turn = call.context
-	const prevReg = turn.registerChain
-	const regDone = Promise.withResolvers<void>()
-	turn.registerChain = regDone.promise
+	// Assign call-order seq immediately so independent calls never wait in line.
+	const candidateSeq = ++turn.nextSeq
+	const { model, params, take } = parseGenerateArgs(args)
+	const resolved = await resolveParams(
+		turn.files,
+		params,
+		'params',
+		call.signal,
+	)
+	const request: JobRequest = { model, input: resolved.input, take }
+	const { id } = await identityOf(request)
 
-	let seq: number
-	let request: JobRequest
-	let id: string
-	let before: ReturnType<Bench['ledger']['current']>
-	try {
-		const { model, params, take } = parseGenerateArgs(args)
-		const resolved = await resolveParams(
-			turn.files,
-			params,
-			'params',
-			call.signal,
+	// Claim the job id synchronously before any await, just like `asked`.
+	const existingSeq = turn.nodeByJobId.get(id)
+	const duplicate = existingSeq !== undefined
+	const seq = duplicate ? existingSeq : candidateSeq
+	if (duplicate) {
+		call.notice(
+			`${id} was asked for twice and is one job. For another draw: generate(model, params, { take: ${request.take + 1} }).`,
 		)
-		request = { model, input: resolved.input, take }
-		id = (await identityOf(request)).id
-
-		await prevReg
-
-		const existingSeq = turn.nodeByJobId.get(id)
-		const { ledger } = turn.bench
-		before = ledger.current(id)
-		if (existingSeq !== undefined) {
-			call.notice(
-				`${id} was asked for twice and is one job. For another draw: generate(model, params, { take: ${request.take + 1} }).`,
-			)
-			seq = existingSeq
-		} else {
-			// What was accepted once stays valid, whatever the vendor changes later.
-			if (!before) await turn.bench.validate(request, call.signal)
-			call.check()
-			seq = ++turn.nextSeq
-			turn.nodeByJobId.set(id, seq)
-			const stmt = turn.statements[call.statement] ?? null
-			const { recorder } = turn
-			if (recorder) {
-				recorder.recordNode({
-					seq,
-					model,
-					take,
-					params: resolved.recorded,
-					statement: Number.isInteger(call.statement) ? call.statement : null,
-					line: stmt?.line ?? null,
-					variable: stmt?.variable ?? null,
-					title: titleOf(stmt, resolved.input),
-					planKind: null,
-					quoteNanoUsd: before?.price?.quote.nanoUsd ?? null,
-					quoteBound: before?.price?.quote.bound ?? null,
-					unpricedReason: null,
-					dependsOnUpstream: false,
-					jobId: id,
-					attemptId: before?.id ?? null,
-				})
-			}
-		}
-	} finally {
-		regDone.resolve()
+	} else {
+		turn.nodeByJobId.set(id, seq)
 	}
 
+	const { ledger } = turn.bench
+	const before = ledger.current(id)
+	// What was accepted once stays valid, whatever the vendor changes later.
+	if (!before) await turn.bench.validate(request, call.signal)
 	call.check()
-	const outcome = await turn.run.generate(request)
-	if (outcome.kind === 'done') {
-		recordAttemptUpdate(turn, seq, outcome.jobId, outcome.attemptId)
-	} else if (outcome.kind === 'failed') {
-		recordAttemptUpdate(turn, seq, outcome.jobId, outcome.attemptId)
-	} else if (outcome.stop.attemptId) {
-		recordAttemptUpdate(turn, seq, outcome.stop.jobId, outcome.stop.attemptId)
+	if (!duplicate) {
+		const stmt = turn.statements[call.statement] ?? null
+		const { recorder } = turn
+		if (recorder) {
+			const known = turn.attemptBySeq.get(seq) ?? before
+			recorder.recordNode({
+				seq,
+				model,
+				take,
+				params: resolved.recorded,
+				statement: Number.isInteger(call.statement) ? call.statement : null,
+				line: stmt?.line ?? null,
+				variable: stmt?.variable ?? null,
+				title: titleOf(stmt, resolved.input),
+				planKind: null,
+				quoteNanoUsd: known?.price?.quote.nanoUsd ?? null,
+				quoteBound: known?.price?.quote.bound ?? null,
+				unpricedReason: null,
+				dependsOnUpstream: false,
+				jobId: id,
+				attemptId: known?.id ?? null,
+			})
+		}
 	}
+
+	const outcome = await turn.run.generate(request)
 
 	if (outcome.kind === 'done' && before?.id !== outcome.attemptId) {
 		const usd = usdOf(outcome.costNanoUsd)
@@ -356,18 +325,19 @@ export function createRunHost(
 			const cwd = options.cwd ?? process.cwd()
 			const bench = await (options.openBench ?? openBench)(cwd)
 			const nodeByJobId = new Map<string, number>()
+			const attemptBySeq = new Map<number, Attempt>()
 			let recorder: TraceRecorder | null = null
 			const run = bench.run({
-				onAttempt: (jobId, attemptId) => {
-					const seq = nodeByJobId.get(jobId)
+				onAttempt: (attempt) => {
+					const seq = nodeByJobId.get(attempt.jobId)
 					if (seq === undefined || !recorder) return
-					const attempt = bench.ledger.attempt(attemptId)
+					attemptBySeq.set(seq, attempt)
 					recorder.updateNodeAttempt({
 						seq,
-						jobId,
-						attemptId,
-						quoteNanoUsd: attempt?.price?.quote.nanoUsd ?? null,
-						quoteBound: attempt?.price?.quote.bound ?? null,
+						jobId: attempt.jobId,
+						attemptId: attempt.id,
+						quoteNanoUsd: attempt.price?.quote.nanoUsd ?? null,
+						quoteBound: attempt.price?.quote.bound ?? null,
 					})
 				},
 			})
@@ -400,15 +370,19 @@ export function createRunHost(
 				recorder,
 				statements,
 				nodeByJobId,
+				attemptBySeq,
 				nextSeq: 0,
-				registerChain: Promise.resolve(),
 				board: options.board,
 			}
 		},
 		mask,
 		lint(input) {
 			lintScript(input.ast)
-			statements = extractStatements(input.code, input.ast)
+			try {
+				statements = extractStatements(input.code, input.ast)
+			} catch {
+				statements = []
+			}
 		},
 		get limits() {
 			const ms = turnMs()

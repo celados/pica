@@ -94,11 +94,9 @@ await clip.result.video.pull('./public/boat.mp4')
 Run `pica plan --code - < clip.js` before running a new, edited or
 multi-step script—especially with video models or batches. It checks parameters,
 shows every `generate()` in order (`hit`, `running`, `known` or `estimated`) with
-its quote, bound and incoming file sources (`from #1/images/0`, `from file(…)`,
-`from job_…/images/0`), and checks the total against `perRunUsd` and what is left
-of `perDayUsd`. It never submits, uploads, writes to the ledger or writes `pull`
-files. Both `plan` and `run` record the script's dependency graph to `boards.db`
-under the project board, or `--board <name>` to keep parallel work separate.
+its quote, bound and where each step's files come from, and checks the total
+against `perRunUsd` and what is left of `perDayUsd`. It never submits, uploads,
+writes to the ledger or writes `pull` files.
 
 - After the first job that is not done yet, later steps are `estimated` and receive
   file placeholders only (counts from params or defaults).

@@ -18,7 +18,13 @@ import { isRecord } from '@celados/pica-core/pointer'
 import { FakeVendor, type FakeModel } from '@celados/pica-testkit/vendor'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+	mkdirSync,
+	mkdtempSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -379,7 +385,7 @@ function generateRandomScript(
 		't1.result.out[0]',
 		't1.result.out[1]',
 		't2.result.out[0]',
-		't2.assets[1]',
+		't2.result.out[1]',
 	)
 
 	// 2. Multi-image step + loop over its images.
@@ -394,6 +400,7 @@ function generateRandomScript(
 	)
 	pool.push(
 		'multi.result.out[0]',
+		'multi.assets[1]',
 		'multi.result.out[2]',
 		'looped[0].result.out[0]',
 	)
@@ -584,7 +591,7 @@ async function checkSeed(seed: number): Promise<void> {
 			openEnv: async () => planWorld.planEnv,
 		}),
 	})
-	finishPlanTrace(planState, planFacts.error)
+	await finishPlanTrace(planState, planFacts.error)
 	if (planFacts.error) {
 		throw new Error(
 			`PICA_SEED=${seed}: plan failed unexpectedly: ${planFacts.error.message}`,
@@ -771,6 +778,354 @@ const fromFile = await generate('sim:edit', { prompt: 'same edit', image_url: fi
 		expect(world.vendor.received).toHaveLength(2)
 		for (const req of world.vendor.received) {
 			expect(req.body).not.toContain('$source')
+		}
+	})
+
+	test('job.assets deduplicates repeated files in first-seen order matching 3.1.0 job ids', async () => {
+		const caseDir = join(tempRoot, 'assets-dedup-check')
+		mkdirSync(caseDir, { recursive: true })
+		const world = makeWorld(11, caseDir, SEEDED_JOB_ID)
+
+		// Pre-seed a finished job whose result names shaA twice (out[0], out[1]) and shaB once (out[2]).
+		const bytesA = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 10, 20, 30, 40])
+		const bytesB = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 50, 60, 70, 80])
+		const shaA = createHash('sha256').update(bytesA).digest('hex')
+		const shaB = createHash('sha256').update(bytesB).digest('hex')
+		for (const [sha, bytes] of [
+			[shaA, bytesA],
+			[shaB, bytesB],
+		] as const) {
+			const folder = join(caseDir, 'files', sha.slice(0, 2))
+			mkdirSync(folder, { recursive: true })
+			writeFileSync(join(folder, `${sha}.png`), bytes)
+			world.ledger.addFile(
+				{ sha256: sha, contentType: 'image/png', size: bytes.byteLength },
+				null,
+				1_000_000,
+			)
+		}
+		const dupResultReq = {
+			model: 'sim:multi',
+			input: { prompt: 'repeats-first-file' },
+			take: 0,
+		}
+		const dupJob = await identityOf(dupResultReq)
+		const claim = world.ledger.claim({
+			job: dupJob,
+			request: dupResultReq,
+			provider: 'sim:main',
+			price: null,
+			budget: { perRunNanoUsd: 100e9, perDayNanoUsd: 1000e9, dayStart: 0 },
+			runId: 'run_seed_dup',
+			owner: 1,
+			replaces: null,
+			now: 1_000_000,
+		})
+		if (claim.kind === 'claimed') {
+			world.ledger.send(
+				claim.attempt.id,
+				{ model: 'multi', body: dupResultReq.input },
+				{ owner: 1, sentAt: 1_000_000 },
+				false,
+			)
+			world.ledger.delivering(claim.attempt.id, {
+				data: {
+					out: [{ $output: 0 }, { $output: 1 }, { $output: 2 }],
+					seed: 1,
+				},
+				files: [{ sha256: shaA }, { sha256: shaA }, { sha256: shaB }],
+			})
+			world.ledger.done(
+				claim.attempt.id,
+				{
+					out: [{ $file: shaA }, { $file: shaA }, { $file: shaB }],
+					seed: 1,
+				},
+				UNIT,
+				1_000_000,
+			)
+		}
+
+		// In 3.1.0 (`filesOf`), `job.assets` is `[shaA, shaB]`, so `assets[1]` is `shaB` (first seen at `/out/2`).
+		const code = `
+const src = await generate('sim:multi', { prompt: 'repeats-first-file' })
+const next = await generate('sim:edit', { prompt: 'use second unique asset', image_url: src.assets[1] })
+{ count: src.assets.length, nextId: next.id }
+`
+		const dbPath = join(caseDir, 'boards.db')
+		const state: RunTraceState = {
+			recorder: null,
+			bench: null,
+			finished: false,
+		}
+		const facts = await runTurn({
+			root: 'pica',
+			code,
+			host: createRunHost(code, {
+				cwd: caseDir,
+				state,
+				boardsDbPath: dbPath,
+				openBench: async () => world.bench,
+				skipHarvest: true,
+			}),
+		})
+		finishRunTrace(state, facts.error)
+		expect(facts.error).toBeUndefined()
+
+		const expectedNext = await identityOf({
+			model: 'sim:edit',
+			input: { prompt: 'use second unique asset', image_url: { $file: shaB } },
+			take: 0,
+		})
+		expect(facts.output).toEqual({ count: 2, nextId: expectedNext.id })
+
+		const store = new BoardStore(dbPath, { readOnly: true })
+		try {
+			const nodes = store.nodes(state.recorder!.traceId!)
+			const edges = extractEdges(nodes[1]!.seq, nodes[1]!.params)
+			expect(edges).toEqual([
+				{
+					from: { kind: 'step', step: nodes[0]!.seq, pointer: '/out/2' },
+					fromSha256: shaB,
+					toStep: nodes[1]!.seq,
+					toPointer: '/image_url',
+				},
+			])
+		} finally {
+			store.close()
+		}
+
+		// `plan` on the same done job also deduplicates `assets` identically.
+		const planState: PlanState = {
+			env: null,
+			steps: [],
+			stopped: null,
+			stopController: new AbortController(),
+			recorder: null,
+			finished: false,
+		}
+		const planFacts = await runTurn({
+			root: 'pica',
+			code,
+			host: createPlanHost(caseDir, planState, {
+				code,
+				boardsDbPath: dbPath,
+				openEnv: async () => world.planEnv,
+			}),
+		})
+		await finishPlanTrace(planState, planFacts.error)
+		expect(planFacts.error).toBeUndefined()
+		expect(planState.steps[1]!.jobId).toBe(expectedNext.id)
+		expect(planState.steps[1]!.sources).toEqual([
+			{ kind: 'step', step: 1, pointer: '/out/2' },
+		])
+	})
+
+	test('a first generate whose input download hangs does not hold up a second independent generate', async () => {
+		const caseDir = join(tempRoot, 'independent-run-check')
+		mkdirSync(caseDir, { recursive: true })
+		const world = makeWorld(12, caseDir, SEEDED_JOB_ID)
+
+		const hangRelease = Promise.withResolvers<void>()
+		let slowStarted = false
+		let fastCompletedWhileSlowHung = false
+
+		const server = Bun.serve({
+			port: 0,
+			async fetch(req) {
+				if (new URL(req.url).pathname === '/hang.png') {
+					slowStarted = true
+					await hangRelease.promise
+					return new Response(IDENTICAL_BYTES, {
+						headers: { 'content-type': 'image/png' },
+					})
+				}
+				return new Response('not found', { status: 404 })
+			},
+		})
+
+		try {
+			const slowUrl = `http://127.0.0.1:${server.port}/hang.png`
+			const code = `
+const slow = generate('sim:edit', { prompt: 'slow-input', image_url: file(${JSON.stringify(slowUrl)}) })
+const fast = await generate('sim:one', { prompt: 'fast-independent' })
+const doneSlow = await slow
+{ fast: fast.id, slow: doneSlow.id }
+`
+			const state: RunTraceState = {
+				recorder: null,
+				bench: null,
+				finished: false,
+			}
+			const baseRun = world.bench.run
+			const observedBench: Bench = {
+				...world.bench,
+				run: (opts) =>
+					baseRun({
+						onAttempt: (attempt) => {
+							opts?.onAttempt?.(attempt)
+							if (
+								attempt.state === 'done' &&
+								world.ledger.request(attempt.jobId)?.input.prompt ===
+									'fast-independent' &&
+								slowStarted
+							) {
+								fastCompletedWhileSlowHung = true
+								hangRelease.resolve()
+							}
+						},
+					}),
+			}
+
+			const facts = await runTurn({
+				root: 'pica',
+				code,
+				host: createRunHost(code, {
+					cwd: caseDir,
+					state,
+					boardsDbPath: join(caseDir, 'boards.db'),
+					openBench: async () => observedBench,
+					skipHarvest: true,
+				}),
+			})
+			finishRunTrace(state, facts.error)
+			expect(facts.error).toBeUndefined()
+			expect(fastCompletedWhileSlowHung).toBe(true)
+			expect(world.vendor.received).toHaveLength(2)
+		} finally {
+			hangRelease.resolve()
+			await server.stop(true)
+		}
+	})
+
+	test('a throwing onAttempt callback never affects the executor', async () => {
+		const caseDir = join(tempRoot, 'throwing-callback-check')
+		mkdirSync(caseDir, { recursive: true })
+		const world = makeWorld(13, caseDir, SEEDED_JOB_ID)
+		let calls = 0
+		const run = world.bench.run({
+			onAttempt: () => {
+				calls += 1
+				throw new Error('recorder exploded')
+			},
+		})
+		const outcome = await run.generate({
+			model: 'sim:one',
+			input: { prompt: 'callback-safe' },
+			take: 0,
+		})
+		expect(outcome.kind).toBe('done')
+		expect(calls).toBeGreaterThan(0)
+	})
+
+	test('a statement extraction surprise in lint never refuses a script in run or plan', () => {
+		const makeExplodingAst = () => {
+			let reads = 0
+			return {
+				type: 'Program',
+				get body(): unknown {
+					reads += 1
+					// First read is `lintScript` (`Object.values`); second read is `extractStatements`.
+					if (reads > 1) throw new Error('unexpected AST shape')
+					return []
+				},
+			}
+		}
+		const runHost = createRunHost('1 + 1')
+		expect(() =>
+			runHost.lint?.({ code: '1 + 1', ast: makeExplodingAst() }),
+		).not.toThrow()
+
+		const planState: PlanState = {
+			env: null,
+			steps: [],
+			stopped: null,
+			stopController: new AbortController(),
+		}
+		const planHost = createPlanHost(tempRoot, planState, { code: '1 + 1' })
+		expect(() =>
+			planHost.lint?.({ code: '1 + 1', ast: makeExplodingAst() }),
+		).not.toThrow()
+	})
+
+	test('a plan that stops early while another quote is in flight produces the same fingerprint each time', async () => {
+		const caseDir = join(tempRoot, 'plan-early-stop-fp')
+		mkdirSync(caseDir, { recursive: true })
+		const dbPath = join(caseDir, 'boards.db')
+		const code = `
+const slow = generate('sim:one', { prompt: 'slow quote' })
+const fast = await generate('sim:multi', { prompt: 'fast quote' })
+let x = ''
+try { x = fast.result.seed } catch { x = 'fallback' }
+await generate('sim:one', { prompt: 'never-' + x })
+`
+		const runOnce = async (slowDelayMs: number) => {
+			const world = makeWorld(
+				14,
+				join(caseDir, `d-${slowDelayMs}`),
+				SEEDED_JOB_ID,
+			)
+			const baseProvider = world.planEnv.providers[0]!
+			const delayedProvider = {
+				...baseProvider,
+				prepare: async (...args: Parameters<typeof baseProvider.prepare>) => {
+					if (args[0].model === 'one' && slowDelayMs > 0) {
+						await Bun.sleep(slowDelayMs)
+					}
+					return await baseProvider.prepare(...args)
+				},
+			}
+			const planState: PlanState = {
+				env: null,
+				steps: [],
+				stopped: null,
+				stopController: new AbortController(),
+				recorder: null,
+				finished: false,
+			}
+			const quoteController = new AbortController()
+			const facts = await runTurn({
+				root: 'pica',
+				code,
+				signal: AbortSignal.any([
+					quoteController.signal,
+					planState.stopController.signal,
+				]),
+				host: createPlanHost(caseDir, planState, {
+					code,
+					board: 'early-stop',
+					boardsDbPath: dbPath,
+					quoteSignal: quoteController.signal,
+					openEnv: async () => ({
+						...world.planEnv,
+						providers: [delayedProvider],
+					}),
+				}),
+			})
+			await finishPlanTrace(planState, facts.error)
+			return planState
+		}
+
+		const fastFirst = await runOnce(0)
+		const slowDelayed = await runOnce(120)
+
+		expect(fastFirst.stopped?.field).toBe('result.seed')
+		expect(slowDelayed.stopped?.field).toBe('result.seed')
+		// Neither run executed the fallback after the caught stop.
+		expect(fastFirst.steps).toHaveLength(2)
+		expect(slowDelayed.steps).toHaveLength(2)
+
+		const store = new BoardStore(dbPath, { readOnly: true })
+		try {
+			const board = store.board(realpathSync(caseDir), 'early-stop')
+			const traces = store.traces(board!.id)
+			expect(traces).toHaveLength(2)
+			expect(traces[0]!.fingerprint).toBe(traces[1]!.fingerprint)
+			expect(traces[0]!.fingerprint).not.toBeNull()
+			expect(store.nodes(traces[0]!.id)).toHaveLength(2)
+			expect(store.nodes(traces[1]!.id)).toHaveLength(2)
+		} finally {
+			store.close()
 		}
 	})
 

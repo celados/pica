@@ -29,7 +29,7 @@ const boardField = v.optional(
 		v.string(),
 		v.nonEmpty(),
 		v.description(
-			'Board name to record this plan under; defaults to the project folder name.',
+			'Board name to group plans under; defaults to the project folder name.',
 		),
 	),
 )
@@ -55,10 +55,9 @@ function logLine(entry: LogEntry): string {
 export default base.command(
 	{
 		description:
-			'Dry-run a script without paying and report what it would reuse, create, where each step gets its files from, and what it would cost. From a file: `pica plan --code - < clip.js`. Runs the script itself, with generate() answering from past work or with a placeholder. Lists each call in order as `hit` (done before, free), `running` (paid already), `known` (new) or `estimated` (new, and it follows a job that is not done, so a real run may ask for something else), with its quote and bound (or why it has no price) and incoming file sources against perRunUsd and what is left of perDayUsd. Records the graph to `boards.db` (never touching `ledger.db`) under the project board or `--board <name>`. Stops cleanly (exit 0) if the script reads a value that does not exist yet.',
+			'Dry-run a script without paying and report what it would reuse, create, where each step gets its files from, and what it would cost. From a file: `pica plan --code - < clip.js`. Runs the script itself, with generate() answering from past work or with a placeholder. Lists each call in order as `hit` (done before, free), `running` (paid already), `known` (new) or `estimated` (new, and it follows a job that is not done, so a real run may ask for something else), with its quote, bound (or why it has no price) and file sources against perRunUsd and what is left of perDayUsd. Stops cleanly (exit 0) if the script reads a value that does not exist yet.',
 		examples: [
 			'pica plan --code - < clip.js',
-			'pica plan --board intro --code - < clip.js',
 			"pica plan --code - <<'EOF'\nconst still = await generate('fal:fal-ai/flux/schnell', { prompt: 'a paper boat' })\nawait generate('fal:fal-ai/ltx-video/image-to-video', { prompt: 'drifts away', image_url: still.result.images[0] })\nEOF",
 		],
 		input: v.object({ code: codeField, board: boardField }),
@@ -77,6 +76,7 @@ export default base.command(
 		const host = createPlanHost(process.cwd(), state, {
 			code: input.code,
 			board: input.board,
+			quoteSignal: io.signal,
 		})
 		const reply: ReplyContext = {
 			cli: 'pica',
@@ -104,7 +104,7 @@ export default base.command(
 			})
 		} catch (cause) {
 			if (!state.finished && state.recorder) {
-				finishPlanTrace(
+				await finishPlanTrace(
 					state,
 					cause instanceof ReplError
 						? cause
@@ -121,7 +121,7 @@ export default base.command(
 			throw cause
 		}
 
-		finishPlanTrace(state, facts.error)
+		await finishPlanTrace(state, facts.error)
 
 		// Real error (not our early-stop signal): report as an error just like `run`.
 		if (facts.error && state.stopped === null) {

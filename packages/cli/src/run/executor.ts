@@ -94,7 +94,7 @@ type RunOptions = {
 		listPrice?: ProviderRequest['listPrice']
 	} | null
 	/** Notified when a job attaches to or claims an attempt (for trace recording). */
-	onAttempt?: (jobId: string, attemptId: string) => void
+	onAttempt?: (attempt: Attempt) => void
 }
 
 /** A send that says nothing for this long will not: longer than any submit timeout. */
@@ -239,12 +239,20 @@ export class Run {
 		}
 	}
 
+	#notifyAttempt(attempt: Attempt) {
+		try {
+			this.#o.onAttempt?.(attempt)
+		} catch {
+			// Recording must never interfere with execution.
+		}
+	}
+
 	/** One move from the state the ledger has; null means look again. */
 	async #step(
 		attempt: Attempt,
 		start: (replaces: Attempt) => Promise<Outcome | null>,
 	): Promise<Outcome | null> {
-		this.#o.onAttempt?.(attempt.jobId, attempt.id)
+		this.#notifyAttempt(attempt)
 		const { ledger } = this.#o
 		switch (attempt.state) {
 			case 'claimed':
@@ -352,7 +360,7 @@ export class Run {
 				`${formatUsd(claim.spentNanoUsd)} of the ${formatUsd(claim.limitNanoUsd)} per ${claim.limit} is spent; this one is quoted at ${formatUsd(prepared.price?.quote.nanoUsd ?? 0)}.`,
 			)
 		}
-		this.#o.onAttempt?.(claim.attempt.jobId, claim.attempt.id)
+		this.#notifyAttempt(claim.attempt)
 		return await this.#submit(
 			claim.attempt,
 			provider,

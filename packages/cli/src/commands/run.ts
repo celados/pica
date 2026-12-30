@@ -28,7 +28,7 @@ const boardField = v.optional(
 		v.string(),
 		v.nonEmpty(),
 		v.description(
-			'Board name to record this run under; defaults to the project folder name.',
+			'Board name to group runs under; defaults to the project folder name.',
 		),
 	),
 )
@@ -102,10 +102,9 @@ export async function executeRunTurn<C>(
 export default base.command(
 	{
 		description:
-			'Run a script with generate(model, params), file(from) and job(id). From a file: `pica run --code - < clip.js`. Top-level `await` and `return` work, and the last expression (a bare trailing object literal too) is printed as YAML. Each run starts fresh: completed jobs are reused from the ledger at no cost, running ones are picked up, and only new requests are paid. If a run times out (`PENDING`), run the same file again. Records the graph to `boards.db` under the project board (or `--board <name>`). `console.*` goes to `$pica.logs`; every run is recorded in `~/.cache/pica/run/exec_<n>.yaml` (latest 64 kept). Guest API: `pica @doc.peek pica.d.ts`.',
+			'Run a script with generate(model, params), file(from) and job(id). From a file: `pica run --code - < clip.js`. Top-level `await` and `return` work, and the last expression (a bare trailing object literal too) is printed as YAML. Each run starts fresh: completed jobs are reused from the ledger at no cost, running ones are picked up, and only new requests are paid. If a run times out (`PENDING`), run the same file again. `console.*` goes to `$pica.logs`; every run is recorded in `~/.cache/pica/run/exec_<n>.yaml` (latest 64 kept). Guest API: `pica @doc.peek pica.d.ts`.',
 		examples: [
 			'pica run --code - < clip.js',
-			'pica run --board intro --code - < clip.js',
 			"pica run --code - <<'EOF'\nconst hero = await generate('fal:fal-ai/flux/schnell', { prompt: 'a red bicycle' })\nawait hero.pull('./public/hero')\nhero\nEOF",
 		],
 		input: v.object({ code: codeField, board: boardField }),

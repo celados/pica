@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path'
 
 import type { CatalogModelRecord } from './catalog/db.ts'
 import type { PicaConfig } from './config/define.ts'
+import type { Attempt } from './ledger/ledger.ts'
 import type { Outcome, Stop } from './run/executor.ts'
 
 import {
@@ -151,7 +152,7 @@ export type Bench = {
 	/** The project's `pica.config.ts` path, or null when none applies. */
 	projectConfig: string | null
 	/** One run of a command: it stops waiting after `waitMs`. */
-	run(options?: { onAttempt?: (jobId: string, attemptId: string) => void }): Run
+	run(options?: { onAttempt?: (attempt: Attempt) => void }): Run
 	/** Refuses what the model would, before anything is recorded or paid. */
 	validate(request: JobRequest, signal: AbortSignal): Promise<void>
 }

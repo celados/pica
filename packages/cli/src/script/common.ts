@@ -222,23 +222,28 @@ export function fileSourceOf(
 
 /**
  * Walks a finished job's `result`, converting each `FileRef` via `makeFile`
- * with its RFC 6901 JSON Pointer and collecting every file into `assets` in
- * traversal order.
+ * with its RFC 6901 JSON Pointer and collecting each distinct file once into
+ * `assets` in first-seen order (matching 3.1.0 `filesOf(result)`), tagged with
+ * the pointer of its first occurrence.
  */
 export function hydrateJobResult(
 	doc: unknown,
 	makeFile: (sha256: string, pointer: string, extra?: unknown) => unknown,
 ): { result: unknown; assets: unknown[] } {
 	const assets: unknown[] = []
+	const seen = new Set<string>()
 	const visit = (value: unknown, segments: (string | number)[]): unknown => {
 		if (Array.isArray(value))
 			return value.map((item, index) => visit(item, [...segments, index]))
 		if (!isRecord(value)) return value
 		if (isFileRef(value)) {
 			const raw: Record<string, unknown> = value
-			const file = makeFile(value.$file, pointerOf(segments), raw.extra)
-			assets.push(file)
-			return file
+			const pointer = pointerOf(segments)
+			if (!seen.has(value.$file)) {
+				seen.add(value.$file)
+				assets.push(makeFile(value.$file, pointer))
+			}
+			return makeFile(value.$file, pointer, raw.extra)
 		}
 		return Object.fromEntries(
 			Object.entries(value).map(([key, item]) => [

@@ -221,6 +221,8 @@ export type PlanState = {
 	stopController: AbortController
 	recorder?: TraceRecorder | null
 	finished?: boolean
+	/** In-flight quote tasks started before an early stop; awaited before fingerprinting. */
+	pendingQuotes?: Set<Promise<void>>
 }
 
 type PlanHostOptions = {
@@ -229,6 +231,8 @@ type PlanHostOptions = {
 	record?: boolean
 	boardsDbPath?: string
 	boardStoreOptions?: BoardStoreOptions
+	/** Abort signal for in-flight quotes (decoupled from `PLAN_STOP` so early stops stay deterministic). */
+	quoteSignal?: AbortSignal
 	/** Test seam: provide an in-memory `PlanEnv` instead of reading config/ledger from disk. */
 	openEnv?: (cwd: string) => Promise<PlanEnv>
 }
@@ -239,6 +243,7 @@ type PlanTurn = {
 	state: PlanState
 	recorder: TraceRecorder | null
 	statements: StatementInfo[]
+	quoteSignal: AbortSignal
 	callSeq: number
 	nodeSeq: number
 	placeholderSeq: number
@@ -257,13 +262,26 @@ type PlanTurn = {
 const syntheticSha = (id: string) =>
 	createHash('sha256').update(`pica:plan:placeholder:${id}`).digest('hex')
 
-/** Finalizes the trace recorded for a `plan` turn, if one was opened. */
-export function finishPlanTrace(
+/**
+ * Waits for any in-flight quotes started before an early stop (bounded by
+ * `endGraceMs`), then finalizes the trace recorded for a `plan` turn.
+ */
+export async function finishPlanTrace(
 	state: PlanState,
 	error: ReplError | undefined,
-): void {
+): Promise<void> {
 	if (state.finished) return
 	state.finished = true
+	if (state.pendingQuotes && state.pendingQuotes.size > 0) {
+		let timer: ReturnType<typeof setTimeout> | undefined
+		await Promise.race([
+			Promise.allSettled([...state.pendingQuotes]),
+			new Promise<void>((resolve) => {
+				timer = setTimeout(resolve, 5_000)
+			}),
+		])
+		clearTimeout(timer)
+	}
 	if (!state.recorder) return
 	let endReason: EndReason = 'done'
 	let endCode: string | null = state.stopped ? 'PLAN_STOP' : null
@@ -594,373 +612,386 @@ function recordDuplicateStep(
 
 async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 	const turn = call.context
-	const callSeq = ++turn.callSeq
-	const taintedAtCall = turn.tainted
-	const prevReg = turn.registerChain
-	const regDone = Promise.withResolvers<void>()
-	turn.registerChain = regDone.promise
+	const pendingQuotes = (turn.state.pendingQuotes ??= new Set())
+	const runWork = async (): Promise<unknown> => {
+		const callSeq = ++turn.callSeq
+		const taintedAtCall = turn.tainted
+		const prevReg = turn.registerChain
+		const regDone = Promise.withResolvers<void>()
+		turn.registerChain = regDone.promise
 
-	type NewJobWork = {
-		nodeSeq: number
-		model: string
-		take: number
-		request: JobRequest
-		recordedParams: Record<string, unknown>
-		sources: FileSource[]
-		placeholderShas: Set<string>
-		described: CatalogModelRecord
-		visibleId: string | null
-		wire: unknown
-		stmt: StatementInfo | null
-		planKind: 'known' | 'estimated'
-	}
+		type NewJobWork = {
+			nodeSeq: number
+			model: string
+			take: number
+			request: JobRequest
+			recordedParams: Record<string, unknown>
+			sources: FileSource[]
+			placeholderShas: Set<string>
+			described: CatalogModelRecord
+			visibleId: string | null
+			wire: unknown
+			stmt: StatementInfo | null
+			planKind: 'known' | 'estimated'
+		}
 
-	let newJob: NewJobWork | null = null
-	try {
-		const { model, params, take } = parseGenerateArgs(args)
-		const placeholderShas = new Set<string>()
-		const resolved = await resolveParams(
-			turn.files,
-			params,
-			'params',
-			call.signal,
-			(id) => {
-				const sha = turn.placeholderSha.get(id)
-				const info = turn.placeholderInfo.get(id)
-				if (!sha || !info)
-					throw badArguments(
-						'Unknown placeholder file.',
-						'Pass a file returned by an earlier generate() call.',
+		let newJob: NewJobWork | null = null
+		try {
+			const { model, params, take } = parseGenerateArgs(args)
+			const placeholderShas = new Set<string>()
+			const resolved = await resolveParams(
+				turn.files,
+				params,
+				'params',
+				turn.quoteSignal,
+				(id) => {
+					const sha = turn.placeholderSha.get(id)
+					const info = turn.placeholderInfo.get(id)
+					if (!sha || !info)
+						throw badArguments(
+							'Unknown placeholder file.',
+							'Pass a file returned by an earlier generate() call.',
+						)
+					placeholderShas.add(sha)
+					return { $file: sha, source: info.source }
+				},
+			)
+
+			const hasPlaceholder = placeholderShas.size > 0
+			const request: JobRequest = { model, input: resolved.input, take }
+			const { id } = await identityOf(request)
+
+			await prevReg
+
+			const existing = turn.nodeByKey.get(id)
+			if (existing) {
+				if (existing.kind === 'failed') {
+					turn.state.steps.push({
+						seq: callSeq,
+						nodeSeq: existing.seq,
+						sources: [],
+						kind: 'failed',
+						jobId: existing.jobId,
+						model: existing.model,
+						message: existing.message,
+					})
+					throw jobFailedError({
+						model: existing.model,
+						jobId: existing.jobId,
+						attemptId: existing.attemptId,
+						message: existing.message,
+					})
+				}
+				if (!hasPlaceholder && !turn.state.stopped) {
+					call.notice(
+						`${id} was asked for twice and is one job. For another draw: generate(model, params, { take: ${request.take + 1} }).`,
 					)
-				placeholderShas.add(sha)
-				return { $file: sha, source: info.source }
-			},
-		)
+				}
+				recordDuplicateStep(turn, callSeq, existing)
+				return existing.wire
+			}
 
-		const hasPlaceholder = placeholderShas.size > 0
-		const request: JobRequest = { model, input: resolved.input, take }
-		const { id } = await identityOf(request)
+			const stmt = turn.statements[call.statement] ?? null
+			const attempt = hasPlaceholder ? null : turn.env.ledger.current(id)
 
-		await prevReg
+			if (attempt?.state === 'done') {
+				const nodeSeq = ++turn.nodeSeq
+				const sources = extractEdges(nodeSeq, resolved.recorded).map(
+					(edge) => edge.from,
+				)
+				const planKind = taintedAtCall ? 'estimated' : 'hit'
+				const wire = doneViewOf(turn.env, id, attempt, {
+					kind: 'step',
+					step: nodeSeq,
+				})
+				turn.nodeByKey.set(id, {
+					seq: nodeSeq,
+					kind: 'ok',
+					stepKind: planKind,
+					jobId: id,
+					model,
+					ledgerState: taintedAtCall ? 'hit' : null,
+					wire,
+				})
+				turn.state.steps.push(
+					taintedAtCall
+						? {
+								seq: callSeq,
+								nodeSeq,
+								sources,
+								kind: 'estimated',
+								jobId: id,
+								model,
+								ledgerState: 'hit',
+								quote: null,
+								unpricedReason: null,
+								allowedUnpriced: true,
+								dependsOnUpstream: false,
+								duplicate: false,
+							}
+						: {
+								seq: callSeq,
+								nodeSeq,
+								sources,
+								kind: 'hit',
+								jobId: id,
+								model,
+								duplicate: false,
+							},
+				)
+				turn.recorder?.recordNode({
+					seq: nodeSeq,
+					model,
+					take,
+					params: resolved.recorded,
+					statement: Number.isInteger(call.statement) ? call.statement : null,
+					line: stmt?.line ?? null,
+					variable: stmt?.variable ?? null,
+					title: titleOf(stmt, resolved.input),
+					planKind: 'hit',
+					quoteNanoUsd: null,
+					quoteBound: null,
+					unpricedReason: null,
+					dependsOnUpstream: false,
+					jobId: id,
+					attemptId: attempt.id,
+				})
+				return wire
+			}
 
-		const existing = turn.nodeByKey.get(id)
-		if (existing) {
-			if (existing.kind === 'failed') {
+			if (
+				attempt?.state === 'failed' &&
+				(attempt.failure.kind === 'rejected' ||
+					attempt.failure.kind === 'failed')
+			) {
+				const nodeSeq = ++turn.nodeSeq
+				const sources = extractEdges(nodeSeq, resolved.recorded).map(
+					(edge) => edge.from,
+				)
+				turn.nodeByKey.set(id, {
+					seq: nodeSeq,
+					kind: 'failed',
+					jobId: id,
+					model,
+					attemptId: attempt.id,
+					message: attempt.failure.message,
+				})
 				turn.state.steps.push({
 					seq: callSeq,
-					nodeSeq: existing.seq,
-					sources: [],
+					nodeSeq,
+					sources,
 					kind: 'failed',
-					jobId: existing.jobId,
-					model: existing.model,
-					message: existing.message,
+					jobId: id,
+					model,
+					message: attempt.failure.message,
+				})
+				turn.recorder?.recordNode({
+					seq: nodeSeq,
+					model,
+					take,
+					params: resolved.recorded,
+					statement: Number.isInteger(call.statement) ? call.statement : null,
+					line: stmt?.line ?? null,
+					variable: stmt?.variable ?? null,
+					title: titleOf(stmt, resolved.input),
+					planKind: 'failed',
+					quoteNanoUsd: null,
+					quoteBound: null,
+					unpricedReason: null,
+					dependsOnUpstream: false,
+					jobId: id,
+					attemptId: attempt.id,
 				})
 				throw jobFailedError({
-					model: existing.model,
-					jobId: existing.jobId,
-					attemptId: existing.attemptId,
-					message: existing.message,
+					model,
+					jobId: id,
+					attemptId: attempt.id,
+					message: attempt.failure.message,
 				})
 			}
-			if (!hasPlaceholder) {
-				call.notice(
-					`${id} was asked for twice and is one job. For another draw: generate(model, params, { take: ${request.take + 1} }).`,
+
+			const described = turn.env.describe
+				? await turn.env.describe(model)
+				: await describeModel(turn.env.providers, model)
+
+			if (attempt && isRunningAttempt(attempt)) {
+				const nodeSeq = ++turn.nodeSeq
+				const sources = extractEdges(nodeSeq, resolved.recorded).map(
+					(edge) => edge.from,
 				)
+				const planKind = taintedAtCall ? 'estimated' : 'running'
+				const wire = makePlanJobWire(
+					turn,
+					described.model,
+					resolved.input,
+					nodeSeq,
+					id,
+					{ kind: 'step', step: nodeSeq },
+				)
+				turn.nodeByKey.set(id, {
+					seq: nodeSeq,
+					kind: 'ok',
+					stepKind: planKind,
+					jobId: id,
+					model,
+					ledgerState: taintedAtCall ? 'running' : null,
+					runningState: attempt.state,
+					wire,
+				})
+				turn.state.steps.push(
+					taintedAtCall
+						? {
+								seq: callSeq,
+								nodeSeq,
+								sources,
+								kind: 'estimated',
+								jobId: id,
+								model,
+								ledgerState: 'running',
+								quote: null,
+								unpricedReason: null,
+								allowedUnpriced: true,
+								dependsOnUpstream: false,
+								duplicate: false,
+							}
+						: {
+								seq: callSeq,
+								nodeSeq,
+								sources,
+								kind: 'running',
+								jobId: id,
+								model,
+								state: attempt.state,
+								duplicate: false,
+							},
+				)
+				turn.recorder?.recordNode({
+					seq: nodeSeq,
+					model,
+					take,
+					params: resolved.recorded,
+					statement: Number.isInteger(call.statement) ? call.statement : null,
+					line: stmt?.line ?? null,
+					variable: stmt?.variable ?? null,
+					title: titleOf(stmt, resolved.input),
+					planKind: 'running',
+					quoteNanoUsd: attempt.price?.quote.nanoUsd ?? null,
+					quoteBound: attempt.price?.quote.bound ?? null,
+					unpricedReason: null,
+					dependsOnUpstream: false,
+					jobId: id,
+					attemptId: attempt.id,
+				})
+				return wire
 			}
-			recordDuplicateStep(turn, callSeq, existing)
-			return existing.wire
-		}
 
-		const stmt = turn.statements[call.statement] ?? null
-		const attempt = hasPlaceholder ? null : turn.env.ledger.current(id)
+			// New job: validate params just as `run` would before claiming.
+			validateInput(described.model, resolved.input)
+			turn.quoteSignal.throwIfAborted()
 
-		if (attempt?.state === 'done') {
 			const nodeSeq = ++turn.nodeSeq
 			const sources = extractEdges(nodeSeq, resolved.recorded).map(
 				(edge) => edge.from,
 			)
-			const planKind = taintedAtCall ? 'estimated' : 'hit'
-			const wire = doneViewOf(turn.env, id, attempt, {
-				kind: 'step',
-				step: nodeSeq,
-			})
-			turn.nodeByKey.set(id, {
-				seq: nodeSeq,
-				kind: 'ok',
-				stepKind: planKind,
-				jobId: id,
-				model,
-				ledgerState: taintedAtCall ? 'hit' : null,
-				wire,
-			})
-			turn.state.steps.push(
-				taintedAtCall
-					? {
-							seq: callSeq,
-							nodeSeq,
-							sources,
-							kind: 'estimated',
-							jobId: id,
-							model,
-							ledgerState: 'hit',
-							quote: null,
-							unpricedReason: null,
-							allowedUnpriced: true,
-							dependsOnUpstream: false,
-							duplicate: false,
-						}
-					: {
-							seq: callSeq,
-							nodeSeq,
-							sources,
-							kind: 'hit',
-							jobId: id,
-							model,
-							duplicate: false,
-						},
-			)
-			turn.recorder?.recordNode({
-				seq: nodeSeq,
-				model,
-				take,
-				params: resolved.recorded,
-				statement: Number.isInteger(call.statement) ? call.statement : null,
-				line: stmt?.line ?? null,
-				variable: stmt?.variable ?? null,
-				title: titleOf(stmt, resolved.input),
-				planKind: 'hit',
-				quoteNanoUsd: null,
-				quoteBound: null,
-				unpricedReason: null,
-				dependsOnUpstream: false,
-				jobId: id,
-				attemptId: attempt.id,
-			})
-			return wire
-		}
-
-		if (
-			attempt?.state === 'failed' &&
-			(attempt.failure.kind === 'rejected' || attempt.failure.kind === 'failed')
-		) {
-			const nodeSeq = ++turn.nodeSeq
-			const sources = extractEdges(nodeSeq, resolved.recorded).map(
-				(edge) => edge.from,
-			)
-			turn.nodeByKey.set(id, {
-				seq: nodeSeq,
-				kind: 'failed',
-				jobId: id,
-				model,
-				attemptId: attempt.id,
-				message: attempt.failure.message,
-			})
-			turn.state.steps.push({
-				seq: callSeq,
-				nodeSeq,
-				sources,
-				kind: 'failed',
-				jobId: id,
-				model,
-				message: attempt.failure.message,
-			})
-			turn.recorder?.recordNode({
-				seq: nodeSeq,
-				model,
-				take,
-				params: resolved.recorded,
-				statement: Number.isInteger(call.statement) ? call.statement : null,
-				line: stmt?.line ?? null,
-				variable: stmt?.variable ?? null,
-				title: titleOf(stmt, resolved.input),
-				planKind: 'failed',
-				quoteNanoUsd: null,
-				quoteBound: null,
-				unpricedReason: null,
-				dependsOnUpstream: false,
-				jobId: id,
-				attemptId: attempt.id,
-			})
-			throw jobFailedError({
-				model,
-				jobId: id,
-				attemptId: attempt.id,
-				message: attempt.failure.message,
-			})
-		}
-
-		const described = turn.env.describe
-			? await turn.env.describe(model)
-			: await describeModel(turn.env.providers, model)
-
-		if (attempt && isRunningAttempt(attempt)) {
-			const nodeSeq = ++turn.nodeSeq
-			const sources = extractEdges(nodeSeq, resolved.recorded).map(
-				(edge) => edge.from,
-			)
-			const planKind = taintedAtCall ? 'estimated' : 'running'
+			const visibleId = hasPlaceholder ? null : id
+			const planKind = taintedAtCall ? 'estimated' : 'known'
 			const wire = makePlanJobWire(
 				turn,
 				described.model,
 				resolved.input,
 				nodeSeq,
-				id,
+				visibleId,
 				{ kind: 'step', step: nodeSeq },
 			)
 			turn.nodeByKey.set(id, {
 				seq: nodeSeq,
 				kind: 'ok',
 				stepKind: planKind,
-				jobId: id,
+				jobId: visibleId,
 				model,
-				ledgerState: taintedAtCall ? 'running' : null,
-				runningState: attempt.state,
+				ledgerState: null,
 				wire,
 			})
-			turn.state.steps.push(
-				taintedAtCall
-					? {
-							seq: callSeq,
-							nodeSeq,
-							sources,
-							kind: 'estimated',
-							jobId: id,
-							model,
-							ledgerState: 'running',
-							quote: null,
-							unpricedReason: null,
-							allowedUnpriced: true,
-							dependsOnUpstream: false,
-							duplicate: false,
-						}
-					: {
-							seq: callSeq,
-							nodeSeq,
-							sources,
-							kind: 'running',
-							jobId: id,
-							model,
-							state: attempt.state,
-							duplicate: false,
-						},
-			)
-			turn.recorder?.recordNode({
-				seq: nodeSeq,
+			newJob = {
+				nodeSeq,
 				model,
 				take,
-				params: resolved.recorded,
-				statement: Number.isInteger(call.statement) ? call.statement : null,
-				line: stmt?.line ?? null,
-				variable: stmt?.variable ?? null,
-				title: titleOf(stmt, resolved.input),
-				planKind: 'running',
-				quoteNanoUsd: attempt.price?.quote.nanoUsd ?? null,
-				quoteBound: attempt.price?.quote.bound ?? null,
-				unpricedReason: null,
-				dependsOnUpstream: false,
-				jobId: id,
-				attemptId: attempt.id,
-			})
-			return wire
+				request,
+				recordedParams: resolved.recorded,
+				sources,
+				placeholderShas,
+				described,
+				visibleId,
+				wire,
+				stmt,
+				planKind,
+			}
+		} finally {
+			regDone.resolve()
 		}
 
-		// New job: validate params just as `run` would before claiming.
-		validateInput(described.model, resolved.input)
-		call.check()
-
-		const nodeSeq = ++turn.nodeSeq
-		const sources = extractEdges(nodeSeq, resolved.recorded).map(
-			(edge) => edge.from,
+		const accounts = turn.env.providers.filter((each) =>
+			newJob.model.startsWith(`${each.prefix}:`),
 		)
-		const visibleId = hasPlaceholder ? null : id
-		const planKind = taintedAtCall ? 'estimated' : 'known'
-		const wire = makePlanJobWire(
+		const endpoint = newJob.model.slice(newJob.model.indexOf(':') + 1)
+		const { quote, unpricedReason, dependsOnUpstream } = await quoteNewJob(
 			turn,
-			described.model,
-			resolved.input,
-			nodeSeq,
-			visibleId,
-			{ kind: 'step', step: nodeSeq },
+			accounts,
+			endpoint,
+			newJob.described,
+			newJob.request,
+			newJob.placeholderShas,
+			turn.quoteSignal,
 		)
-		turn.nodeByKey.set(id, {
-			seq: nodeSeq,
-			kind: 'ok',
-			stepKind: planKind,
-			jobId: visibleId,
-			model,
+
+		const allowedUnpriced = turn.env.config.budget.allowUnpriced.includes(
+			newJob.model,
+		)
+
+		turn.state.steps.push({
+			seq: callSeq,
+			nodeSeq: newJob.nodeSeq,
+			sources: newJob.sources,
+			kind: newJob.planKind,
+			jobId: newJob.visibleId,
+			model: newJob.model,
 			ledgerState: null,
-			wire,
+			quote,
+			unpricedReason,
+			allowedUnpriced,
+			dependsOnUpstream,
+			duplicate: false,
 		})
-		newJob = {
-			nodeSeq,
-			model,
-			take,
-			request,
-			recordedParams: resolved.recorded,
-			sources,
-			placeholderShas,
-			described,
-			visibleId,
-			wire,
-			stmt,
-			planKind,
-		}
-	} finally {
-		regDone.resolve()
+
+		turn.recorder?.recordNode({
+			seq: newJob.nodeSeq,
+			model: newJob.model,
+			take: newJob.take,
+			params: newJob.recordedParams,
+			statement: Number.isInteger(call.statement) ? call.statement : null,
+			line: newJob.stmt?.line ?? null,
+			variable: newJob.stmt?.variable ?? null,
+			title: titleOf(newJob.stmt, newJob.request.input),
+			planKind: newJob.planKind,
+			quoteNanoUsd: quote?.nanoUsd ?? null,
+			quoteBound: quote?.bound ?? null,
+			unpricedReason,
+			dependsOnUpstream,
+			jobId: newJob.visibleId,
+			attemptId: null,
+		})
+
+		return newJob.wire
 	}
 
-	const accounts = turn.env.providers.filter((each) =>
-		newJob.model.startsWith(`${each.prefix}:`),
+	const promise = runWork()
+	const tracked = promise.then(
+		() => undefined,
+		() => undefined,
 	)
-	const endpoint = newJob.model.slice(newJob.model.indexOf(':') + 1)
-	const { quote, unpricedReason, dependsOnUpstream } = await quoteNewJob(
-		turn,
-		accounts,
-		endpoint,
-		newJob.described,
-		newJob.request,
-		newJob.placeholderShas,
-		call.signal,
-	)
-
-	const allowedUnpriced = turn.env.config.budget.allowUnpriced.includes(
-		newJob.model,
-	)
-
-	turn.state.steps.push({
-		seq: callSeq,
-		nodeSeq: newJob.nodeSeq,
-		sources: newJob.sources,
-		kind: newJob.planKind,
-		jobId: newJob.visibleId,
-		model: newJob.model,
-		ledgerState: null,
-		quote,
-		unpricedReason,
-		allowedUnpriced,
-		dependsOnUpstream,
-		duplicate: false,
-	})
-
-	turn.recorder?.recordNode({
-		seq: newJob.nodeSeq,
-		model: newJob.model,
-		take: newJob.take,
-		params: newJob.recordedParams,
-		statement: Number.isInteger(call.statement) ? call.statement : null,
-		line: newJob.stmt?.line ?? null,
-		variable: newJob.stmt?.variable ?? null,
-		title: titleOf(newJob.stmt, newJob.request.input),
-		planKind: newJob.planKind,
-		quoteNanoUsd: quote?.nanoUsd ?? null,
-		quoteBound: quote?.bound ?? null,
-		unpricedReason,
-		dependsOnUpstream,
-		jobId: newJob.visibleId,
-		attemptId: null,
-	})
-
-	return newJob.wire
+	pendingQuotes.add(tracked)
+	void tracked.finally(() => pendingQuotes.delete(tracked))
+	return await promise
 }
 
 async function planDispatch(
@@ -1121,6 +1152,7 @@ export function createPlanHost(
 				state,
 				recorder,
 				statements,
+				quoteSignal: options.quoteSignal ?? new AbortController().signal,
 				callSeq: 0,
 				nodeSeq: 0,
 				placeholderSeq: 0,
@@ -1135,7 +1167,11 @@ export function createPlanHost(
 		mask,
 		lint(input) {
 			lintScript(input.ast)
-			statements = extractStatements(input.code, input.ast)
+			try {
+				statements = extractStatements(input.code, input.ast)
+			} catch {
+				statements = []
+			}
 		},
 		get limits() {
 			const ms = turnMs()

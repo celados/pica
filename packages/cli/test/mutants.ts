@@ -282,8 +282,8 @@ const MUTANTS: Mutant[] = [
 	graph(
 		'provenance enters the job id',
 		'cli/src/script/host.ts',
-		'request = { model, input: resolved.input, take }',
-		'request = { model, input: resolved.recorded, take }',
+		'const request: JobRequest = { model, input: resolved.input, take }',
+		'const request: JobRequest = { model, input: resolved.recorded, take }',
 	),
 	graph(
 		'provenance leaks onto resolved input file refs',
@@ -306,8 +306,14 @@ const MUTANTS: Mutant[] = [
 	graph(
 		'duplicate requests create duplicate nodes',
 		'cli/src/script/host.ts',
-		'if (existingSeq !== undefined) {',
-		'if (false && existingSeq !== undefined) {',
+		'const duplicate = existingSeq !== undefined',
+		'const duplicate = false && existingSeq !== undefined',
+	),
+	graph(
+		'job.assets repeats duplicate files instead of matching 3.1.0 filesOf',
+		'cli/src/script/common.ts',
+		'if (!seen.has(value.$file)) {',
+		'if (true) {',
 	),
 ]
 
