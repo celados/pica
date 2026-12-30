@@ -256,12 +256,20 @@ function mergeCatalogSnapshots(args: {
 }
 
 /**
- * A rank alone is no change: fal's order moves every hour, and each publish
- * makes every CLI download the package again. New ranks ride along with the
- * next real change.
+ * What counts as a change, since each publish makes every CLI download the
+ * package again. A rank alone does not: fal's order moves every hour, and new
+ * ranks ride along with the next real change. Nor does a field that is null on
+ * one side and absent on the other: a published package reads back with nulls
+ * its collector never wrote.
  */
 const contentOf = (model: CatalogModel): string =>
-	canonical({ ...model, popularityRank: null })
+	canonical(
+		Object.fromEntries(
+			Object.entries(model).filter(
+				([field, value]) => field !== 'popularityRank' && value != null,
+			),
+		),
+	)
 
 /**
  * Diffs two snapshots by model content only (`generatedAt` is ignored so a run
