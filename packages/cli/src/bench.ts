@@ -102,7 +102,7 @@ export async function readConfig(cwd: string) {
 		if (!(error instanceof ConfigError)) throw error
 		const masked = mask(error.message)
 		const doc = masked.includes('defineProvider')
-			? 'extension.d.ts'
+			? 'extension.md'
 			: 'config.d.ts'
 		throw domainError('INVALID_CONFIG', masked, {
 			hint: `Fix that file; its types: pica @doc.peek ${doc}`,

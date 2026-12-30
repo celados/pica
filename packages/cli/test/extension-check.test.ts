@@ -1031,24 +1031,21 @@ describe('self-check gate on the real send path', () => {
 })
 
 describe('extension.d.ts runnable example, links, and type/runtime parity', () => {
-	test('the example extracted directly from extension.d.ts loads in the built CLI and passes self-check', async () => {
-		const dts = readFileSync(join(DOCS_DIR, 'extension.d.ts'), 'utf8')
-		const match = /```ts\n([\s\S]*?)\n \* ```/u.exec(dts)
-		expect(match).not.toBeNull()
-		const exampleCode = match![1]!
-			.split('\n')
-			.map((line) => line.replace(/^ \* ?/u, ''))
-			.join('\n')
+	test('the example in extension.md loads in the built CLI and passes self-check', async () => {
+		const guide = readFileSync(join(DOCS_DIR, 'extension.md'), 'utf8')
+		const exampleCode = /```ts\n([\s\S]*?)\n```/u.exec(guide)![1]!
 
 		const dir = mkdtempSync(join(tempDir, 'dts-example-'))
 		seedCatalog(dir)
 
 		// Serve a local fake balance endpoint on localhost and point example's baseUrl at it
 		// ONLY for the live balance call in `config.check` (self-check stays 100% offline).
+		let asked = 0
 		const srv = Bun.serve({
 			hostname: '127.0.0.1',
 			port: 0,
 			fetch(req) {
+				asked += 1
 				if (new URL(req.url).pathname === '/v1/account/balance') {
 					return Response.json({ data: { credits: 250, plan: 'pro' } })
 				}
@@ -1072,11 +1069,15 @@ export default definePica({
 `,
 			)
 
-			// Built CLI exposes extension.d.ts via @doc.peek
-			const peek = await runCli(dir, ['@doc.peek', 'extension.d.ts'])
-			expect(peek.code).toBe(0)
-			expect(peek.stdout).toContain('defineProvider')
-			expect(peek.stdout).toContain('429 and 403')
+			// Both are read whole, in one call
+			for (const [doc, says] of [
+				['extension.d.ts', '429 and 403'],
+				['extension.md', "label: 'sample-attempt-1'"],
+			] as const) {
+				const peek = await runCli(dir, ['@doc.peek', doc])
+				expect(peek.code).toBe(0)
+				expect(peek.stdout).toContain(says)
+			}
 
 			// Built CLI loads the example and passes config.check + offline self-check
 			const check = await runCli(dir, ['config.check'], {
@@ -1088,18 +1089,36 @@ export default definePica({
 			expect(check.stdout).toContain('status: ok')
 			expect(check.stdout).not.toContain('not_checked:')
 			expect(check.stdout).not.toContain('failed:')
+
+			// Offline: no key, and the vendor is not asked.
+			asked = 0
+			const offline = await runCli(dir, ['config.check', '{ offline: true }'])
+			expect(offline.code).toBe(0)
+			expect(offline.stdout).toContain('prefix: acme')
+			expect(asked).toBe(0)
+
+			writeFileSync(
+				join(dir, 'acme.ts'),
+				runnable.replace("{ kind: 'waiting' }", "{ kind: 'done', data: {} }"),
+			)
+			const broken = await runCli(dir, ['config.check', '{ offline: true }'])
+			expect(broken.code).toBe(1)
+			expect(broken.stdout + broken.stderr).toContain('EXTENSION_FAILED')
+			expect(broken.stdout + broken.stderr).toContain('poll.waiting')
+			expect(asked).toBe(0)
 		} finally {
 			void srv.stop(true)
 		}
 	})
 
-	test('config.d.ts and guide.md link extension.d.ts, and extension.d.ts stays in sync with runtime sets', () => {
+	test('config.d.ts and guide.md link extension.md, and extension.d.ts stays in sync with runtime sets', () => {
 		const configDts = readFileSync(join(DOCS_DIR, 'config.d.ts'), 'utf8')
 		const guideMd = readFileSync(join(DOCS_DIR, 'guide.md'), 'utf8')
 		const extDts = readFileSync(join(DOCS_DIR, 'extension.d.ts'), 'utf8')
 
-		expect(configDts).toContain('extension.d.ts')
-		expect(guideMd).toContain('extension.d.ts')
+		expect(configDts).toContain('extension.md')
+		expect(guideMd).toContain('extension.md')
+		expect(extDts).toContain('extension.md')
 
 		const extractUnion = (typeName: string): string[] => {
 			const re = new RegExp(

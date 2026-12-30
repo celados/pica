@@ -1558,6 +1558,30 @@ export default definePica({
 		expect(rt.text).toMatch(/bad-runtime\.ts:3\b/u)
 		expect(rt.text).not.toContain(SECRET_VAL)
 		expect(rt.text).not.toContain('unknownIdent')
+
+		// A wrong import name, in the config and in a file it imports
+		writeFileSync(
+			join(dir, 'extensions', 'bad-import.ts'),
+			`import { defineVendor } from '@celados/pica/extension'\nexport const x = defineVendor\n`,
+		)
+		for (const [code, name, has] of [
+			[
+				`import { defineConfig } from '@celados/pica/config'\nexport default defineConfig({})\n`,
+				'defineConfig',
+				'definePica, fal, higgsfield, r2',
+			],
+			[
+				`import { definePica } from '@celados/pica/config'\nimport './extensions/bad-import.ts'\nexport default definePica({})\n`,
+				'defineVendor',
+				'defineProvider, output',
+			],
+		] as const) {
+			writeFileSync(join(dir, 'pica.config.ts'), code)
+			const wrong = await runCli(['config.check'])
+			expect(wrong.code).toBe(1)
+			expect(wrong.text).toContain(`imports '${name}' from`)
+			expect(wrong.text).toContain(`it has ${has}`)
+		}
 	})
 
 	test('broken config lets query read catalog models with builtins and explicitly warns extension models are missing', async () => {

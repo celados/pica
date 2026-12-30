@@ -18,8 +18,8 @@ pica run --code - < hero.js               # generate; run it again to pick it up
 pica query --sql "SELECT id, prompt, cost_usd FROM jobs"
 ```
 
-Another vendor is one TypeScript file you write: `pica @doc.peek extension.d.ts` has
-the types and an example, and `pica config.check` tests it offline.
+Another vendor is one TypeScript file you write: `pica @doc.peek extension.md` has
+an example, and `pica config.check "{ offline: true }"` tests it.
 
 Status: fal and Higgsfield, extensions, the model catalog, `plan`, `run`, the review
 page, `job.*`, `query` and R2 work. Pica Cloud is the next phase of
