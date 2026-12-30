@@ -1,20 +1,16 @@
 name: Mutants
 
-# Breaks the safeguards one at a time and expects the tests to notice. Only the
-# code that guards payments, and what proves it, can change the answer.
+# Breaks the safeguards one at a time and expects the tests to notice. Any code
+# with a safeguard in it, and any test that proves one, can change the answer.
 on:
   pull_request:
     branches: [main]
     paths:
-      - 'packages/cli/src/ledger/**'
-      - 'packages/cli/src/run/**'
-      - 'packages/cli/test/mutants.ts'
-      - 'packages/cli/test/mutate.ts'
-      - 'packages/cli/test/run.oracle.test.ts'
-      - 'packages/fal/src/**'
-      - 'packages/fal/test/contract.test.ts'
-      - 'packages/higgsfield/src/**'
-      - 'packages/higgsfield/test/contract.test.ts'
+      - 'packages/core/src/**'
+      - 'packages/cli/src/**'
+      - 'packages/cli/test/**'
+      - 'packages/fal/**'
+      - 'packages/higgsfield/**'
       - 'packages/testkit/**'
       - '.github/workflows/mutants.yml'
 
