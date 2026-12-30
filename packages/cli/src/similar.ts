@@ -1,11 +1,46 @@
+import { domainError } from '@celados/argc'
 import { closestName } from '@celados/pica-core/schema'
 import { Database } from 'bun:sqlite'
+
+import { formatCatalogAge } from './catalog/cache.ts'
+
+/** The command that prints a model's parameters and response. */
+export const specCommand = (id: string) => `pica query "SELECT spec('${id}')"`
+
+/** The id somebody meant who left out the provider or wrote it as a path. */
+function withProvider(db: Database, id: string): string | null {
+	const known = db.query('SELECT 1 FROM models WHERE id = ?')
+	return (
+		[id.replace(/^(fal|hf)\//u, '$1:'), `fal:${id}`, `hf:${id}`].find(
+			(each) => each !== id && known.get(each) !== null,
+		) ?? null
+	)
+}
+
+/** Said wherever a model is asked for by an id the catalog does not have. */
+export function modelNotFound(
+	catalog: { dbPath: string; generatedAt: string | null },
+	id: string,
+	{
+		now = Date.now(),
+		checkFailed,
+	}: { now?: number; checkFailed?: string } = {},
+) {
+	const near = similarModelsInCatalog(catalog.dbPath, id)
+	const age = `Catalog snapshot: ${catalog.generatedAt ?? 'unknown'} (${formatCatalogAge(catalog.generatedAt, now)}).${checkFailed ? ` Looking for a newer one failed (${checkFailed}), so a model added since is not known here.` : ''}`
+	return domainError('MODEL_NOT_FOUND', `There is no model ${id}.`, {
+		hint: near.length
+			? `Did you mean ${near.join(', ')}? ${age}`
+			: `Find models with \`pica query --help\`. ${age}`,
+		...(near.length ? { did_you_mean: near } : {}),
+	})
+}
 
 /**
  * Finds model ids in the local catalog that look like `id`, best first.
  * Zero network calls, zero vendor searches.
  */
-export function similarModelsInCatalog(dbPath: string, id: string): string[] {
+function similarModelsInCatalog(dbPath: string, id: string): string[] {
 	const colon = id.indexOf(':')
 	const prefix = colon > 0 ? id.slice(0, colon) : ''
 	const bare = colon > 0 ? id.slice(colon + 1) : id
@@ -17,6 +52,9 @@ export function similarModelsInCatalog(dbPath: string, id: string): string[] {
 	let db: Database | null = null
 	try {
 		db = new Database(dbPath, { readonly: true, strict: true })
+
+		const meant = withProvider(db, id)
+		if (meant) return [meant]
 
 		// 1. Levenshtein match on models of the same provider (or all models).
 		const rows = (

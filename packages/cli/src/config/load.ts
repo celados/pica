@@ -17,10 +17,12 @@ import {
 const FILE = 'pica.config.ts'
 const MODULE = '@celados/pica/config'
 
-type LoadedConfig = {
+export type LoadedConfig = {
 	config: PicaConfig
 	/** The files it was read from, the project's first; empty when there are none. */
 	paths: string[]
+	/** The same files with what each one says. */
+	layers: { path: string; layer: ConfigLayer }[]
 	/** Where `outDir` starts: the project's config, or else the current folder. */
 	root: string
 }
@@ -82,12 +84,17 @@ export async function loadConfig(cwd: string): Promise<LoadedConfig> {
 	const nearest = find(from)
 	const project =
 		nearest !== null && realpathSync(nearest) !== shared ? nearest : null
+	const layers = await Promise.all(
+		[project, shared]
+			.filter((path) => path !== null)
+			.map(async (path) => ({ path, layer: await readLayer(path) })),
+	)
+	const layerOf = (path: string | null) =>
+		layers.find((each) => each.path === path)?.layer ?? {}
 	return {
-		config: resolveConfig(
-			project === null ? {} : await readLayer(project),
-			shared === null ? {} : await readLayer(shared),
-		),
-		paths: [project, shared].filter((path) => path !== null),
+		config: resolveConfig(layerOf(project), layerOf(shared)),
+		paths: layers.map((each) => each.path),
+		layers,
 		root: project === null ? from : dirname(project),
 	}
 }

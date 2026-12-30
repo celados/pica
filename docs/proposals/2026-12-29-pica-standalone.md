@@ -214,7 +214,7 @@ export default definePica({
   - `perRunUsd` 只管一次命令，防一段脚本写错。重跑会重新计，由每日上限兜底。
   - 超出时只停新的发送，已付费的任务照常收完。
   - 两者按报价控制。报价标为 `estimate` 的模型（§8）可能超出，结算后计入当天。
-  - **报不出价的模型默认拒绝**，要在配置里逐个写明：`budget.allowUnpriced: ['fal:…']`。360 个 fal 模型里能报价的约一半（2026-12-29），其余按 `units`、计算秒或输出时长计费，提交前没有依据。`peek` 里仍能看到单价。
+  - **报不出价的模型默认拒绝**，要在配置里逐个写明：`budget.allowUnpriced: ['fal:…']`。360 个 fal 模型里能报价的约一半（2026-12-29），其余按 `units`、计算秒或输出时长计费，提交前没有依据。`spec(id)` 里仍能看到单价。
 
 ## 7. 接口
 
@@ -245,8 +245,7 @@ export default definePica({
 命令一共这些：
 
 ```text
-pica query --sql -      只读 SQL：找模型、字段、示例提示词、任务、历史、文件、花费
-pica peek <provider:model>  原生参数和返回值的 TypeScript
+pica query --sql -      只读 SQL，看一切：模型与签名 spec(id)、任务、历史、文件、花费、账号、配置
 pica plan <file.js>     试运行：复用哪些、新建哪些、大约多少钱
 pica repl <file.js>     执行；短片段可用 --code -
 pica job.wait [job]…    等完并存好；不写 job 则收尾本机全部在途任务
@@ -256,7 +255,9 @@ pica config.{init,check}
 pica auth.{login,logout}   只在用云端时需要
 ```
 
-脚本（字段名以 `pica peek` 为准）：
+**`query` 是视图，`repl` 是行动**：看都用 SQL、不花钱，只有跑脚本会付费。曾有的 `pica peek` 与 `spec(id)` 输出相同，1.1.0 删除，看签名只留一种写法。
+
+脚本（字段名以 `spec(id)` 为准）：
 
 ```js
 const hero = await generate('fal:bytedance/seedream-5.5', { prompt: '…' })
@@ -269,7 +270,7 @@ await clip.pull() // <outDir>/job_…/video.mp4
 
 ### 签名
 
-`pica peek fal:<endpoint>…` 把厂商公布的 JSON Schema 转成 TypeScript，一次可看多个。没有手写的类型，新模型上线就能看：
+`SELECT spec('fal:<endpoint>')` 把厂商公布的 JSON Schema 转成 TypeScript，一次可看多个。没有手写的类型，新模型上线就能看：
 
 ```ts
 // fal:google/nano-banana-3/layer-decomposition · image-to-image · <单价>
@@ -289,7 +290,7 @@ type Response = {
 - **必填在前**，其余按厂商给的顺序；说明、默认值、取值范围写在行尾。
 - **整份输出，不做 tap 那种按深度展开。** 用现有渲染器跑 360 个模型全部成功，中位数 1.6 KB，九成在 3.4 KB 内，只有 8 个超过 8 KB。
 - **返回值里可空的字段保留 `| null`。** 现有渲染器会丢掉它，参数里无妨，返回值里会让脚本漏判，第 1 步修正。
-- **提交前按同一份 schema 在本地校验参数**：字段写错报 `INVALID_PARAMS`，指出位置、最接近的正确名字和对应的 `peek` 命令，不花钱。
+- **提交前按同一份 schema 在本地校验参数**：字段写错报 `INVALID_PARAMS`，指出位置、最接近的正确名字和查看签名的命令，不花钱。
 - **`sync_mode: true` 会让 fal 直接返回 data URI**，同样收成 `File`。
 
 ### 任务
@@ -305,7 +306,7 @@ generate(model, params, options?: { take?: number }): Promise<Job<Response>>
 ```ts
 type Job<Response> = {
 	id: string
-	result: Response // peek 看到的 Response，原样
+	result: Response // spec(id) 看到的 Response，原样
 	assets: File[] // 结果里的全部文件，按出现顺序
 	costUsd: number | null
 	pull(dir?: string): Promise<File[]>
@@ -339,7 +340,7 @@ type Job<Response> = {
 
 依据：360 个 fal 模型的公开 schema（取自列表前 600 个，2026-12-29），按名称、说明和标记筛出约 510 个文件参数，3 个不合命名规律；346 个的返回值里有文件，其余几乎都只返回文字或数据。
 
-没有公布返回结构的模型，`peek` 写明未知，`plan` 同样停在用到它结果的地方。
+没有公布返回结构的模型，`spec(id)` 写明未知，`plan` 同样停在用到它结果的地方。
 
 ### 执行规则
 
@@ -366,10 +367,12 @@ type Job<Response> = {
 
 ### SQL 视图与 `spec(id)`
 
-- 目录：`models`（含跨 provider 统一的 `task`、`takes`、`makes` 三列，后两列是输入、输出的媒介，只用于查找，不参与调用；同时直接带 `unit_price`、`unit`、`default_credits`、`quotable`、`popularity_rank`、`released_at`、`updated_at`、`tags`、`family`、`kind`、`license` 便于单表筛选，不再另拆 `rates` 表；`unit_price` 为美元单价，`default_credits` 为积分计费厂商的默认请求估算积分）、`model_fields`（`dir`、`path`、`type`、`required`、`is_file`、`default_value`、`enum_values`、`description`）、`examples`（厂商自带的示例提示词与输入）、`models_fts`（对 `id`、名称、说明、标签、示例全文检索）、`model_schemas`（每个模型的原生 `inputSchema` / `outputSchema` JSON，供 `spec(id)` 与 `peek`/`generate` 使用）。
-- **`spec(id)` 同步 SQL 函数**：在 `SELECT`、`WHERE`、`ORDER BY`、`JOIN` 中均可调用，直接读取本机目录并用与 `pica peek` 相同的 `renderSpecs` 渲染 TypeScript 签名（带目录价格，单次查询内按 id 缓存，未知 id 返回 `NULL`）。限制只在输出阶段生效：单次查询结果超过 10 个不同签名时，只完整输出前 10 个，其余显示 id 并提示 `pica peek`，不报错。
+- 目录：`models`（含跨 provider 统一的 `task`、`takes`、`makes` 三列，后两列是输入、输出的媒介，只用于查找，不参与调用；同时直接带 `unit_price`、`unit`、`default_credits`、`quotable`、`popularity_rank`、`released_at`、`updated_at`、`tags`、`family`、`kind`、`license` 便于单表筛选，不再另拆 `rates` 表；`unit_price` 为美元单价，`default_credits` 为积分计费厂商的默认请求估算积分）、`model_fields`（`dir`、`path`、`type`、`required`、`is_file`、`default_value`、`enum_values`、`description`）、`examples`（厂商自带的示例提示词与输入）、`models_fts`（对 `id`、名称、说明、标签、示例全文检索）、`model_schemas`（每个模型的原生 `inputSchema` / `outputSchema` JSON，供 `spec(id)` 与 `generate` 使用）。
+- **`spec(id)` 同步 SQL 函数**：在 `SELECT`、`WHERE`、`ORDER BY`、`JOIN` 中均可调用，直接读取本机目录并用 `renderSpecs` 渲染 TypeScript 签名（带目录价格，单次查询内按 id 缓存）。直接写出的 id 不存在时报 `MODEL_NOT_FOUND` 并给出相近的 id（漏写 `fal:` 也认得）；从行里来的（例如历史任务用过、后来下架的模型）返回 `NULL`。限制只在输出阶段生效：单次查询结果超过 10 个不同签名时，只完整输出前 10 个，其余显示 id 并给出查下一批的 SQL，不报错。
 - 账本：`jobs`（提示词单独成列）、`attempts`、`files`（含本地 `path`）、`job_files`、`spend`、`jobs_fts`（对历史提示词全文检索）。
 - 账号：`accounts`（`id`、`provider`、`account`、`priority`、`plan`、`balance_usd`、`credits`、`usd_per_credit`、`state`、`trouble`），来自配置，余额在查询时实时向厂商读，不缓存；读不到的账号照样有一行，并写明原因。`id` 就是 `attempts.provider`，可以直接和 `spend` 连。余额经 `Provider.balance` 读取；fal 有文档的账单接口要专门权限，普通 key 用的是它网页后台那个接口（`rest.fal.ai/billing/user_balance`），失效时只影响这一列。美元和积分各占一列，不折算成一个数。
+- 配置：`config`（`key`、`value`、`file`），当前目录实际生效的值，以及是哪个 `pica.config.ts` 写的（`null` 为默认值）。它只读不改；要改就编辑 `file` 指的文件。
+- **结构可以自省**：`sqlite_schema`、`PRAGMA table_info` 返回上面全部表和视图，带列注释，不加载任何数据、不联网。表的说明只写一处（`packages/cli/src/tables.ts`），`--help`、自省和报错提示都从它生成。结构与数据不能在一条 SQL 里一起查，否则数据表会显示为空，所以直接拒绝。
 - **脚本里没有 `query()`**：查询结果每次可能不同，拿它拼参数会让重跑变成新任务、再付一次。先查，再把选中的 `job_…`、`sha256:…` 写进脚本。
 - 目录表（含 `spec(id)`）与账本表按 SQL 实际引用惰性加载：只查账本时不打开目录也不联网；查目录时返回附 `snapshot_at`。
 - `pica query --help` 直接列出全部视图、列说明、`spec(id)` 与检索示例；常见报错（未知列、未知表、FTS5 语法）附直接可改写的提示。
@@ -378,13 +381,13 @@ type Job<Response> = {
 
 - **契约与版本**：单份高压缩 zstd JSON（`<sha256>.json.zst`，不可变，含全量 `inputSchema`/`outputSchema`），末尾用条件 PUT（`If-Match`）更新 `latest.json`（`no-cache`，`{ format: 1, sha256, size, generatedAt, url, models }`）。格式号在路径中：向 v1 增加可选字段保持兼容，旧 CLI 忽略未知字段；破坏性变更发往 `v2/`，旧 `v1/` 保留不动，旧 CLI 仍可在逐渐变旧的数据上继续工作，并在 `snapshot_at` 看到时效。边界解析器与类型在 `packages/core/src/catalog.ts`，损坏或格式不符的包会被拒绝并保留本机旧版。
 - **本机缓存**：放在可随时删除的 `$XDG_CACHE_HOME/pica`。首次使用目录时同步下载并向 stderr 打印一行提示（离线则明确报错说明原因）；之后直接读本机 SQLite 缓存。文件名带 CLI 自己的表版本号，新 CLI 升级表结构时直接从本地已有的 `package.json.zst` 重建表，无需重新下载。距上次检查超过 1 小时后，由同一二进制的后台分离进程静默检查 `latest.json`，哈希变化时下载校验、在旧库旁建好新库后原子重命名替换（单机单实例、遇杀可接管、失败退避、可用 `PICA_NO_REFRESH=1`/`PICA_OFFLINE=1` 关闭，读进程永不被阻塞也不见半份文件）。
-- **`peek` 与 `generate`**：均直接读本机目录，不需要 key、账号或向厂商查 schema；遇到本机不存在的 id 时最多每分钟同步检查一次 `latest.json`。付费提交前仍实时向厂商询价。
+- **`spec(id)` 与 `generate`**：均直接读本机目录，不需要 key、账号或向厂商查 schema；遇到本机不存在的 id 时最多每分钟同步检查一次 `latest.json`。付费提交前仍实时向厂商询价。
 
 查询读的是账本的内存副本与只读目录副本，怎么写都改不到账本。视图是明确挑选的列，不含 `wire`、`ticket`、`draft` 和 `source_url`，因为里面可能有仍然有效的签名地址。
 
 ## 9. 云端叠加与应用
 
-- `picaCloud()` 实现同一个 Provider 类型，前缀 `pica:`。精选模型（统一过的参数、多模式合一、固定默认值）是它的目录，CLI 用同一个 `peek` 读到。CLI 只看到价格，看不到积分。
+- `picaCloud()` 实现同一个 Provider 类型，前缀 `pica:`。精选模型（统一过的参数、多模式合一、固定默认值）是它的目录，CLI 用同一个 `spec(id)` 读到。CLI 只看到价格，看不到积分。
 - 团队共享历史、跨机器去重由云端按组织完成，本地账本照常记录本机的部分。
 - 积分扣款、文件登记、任务成功在云端是同一个事务，所以业务整体提供，不拆成插件。
 - 产品应用直接调用云端 API，不运行本地执行器（Worker 和 Convex 里没有 SQLite 与文件系统）。终端用户的额度归应用，云端用 `subject` 区分用户并返回成本。
@@ -397,7 +400,7 @@ type Job<Response> = {
 1. **地基**，不花钱：
    - 账本与执行器，配假 provider。
    - `File` 与 `{"$file"}`，SVG 放开；`peek` 渲染原生 schema，本地校验参数；fal 实现 `describe`、`prepare` 和文件标记；修正报价标记；不认识的 fal 状态算读取异常而不是等待。
-   - 移出精选目录和映射（`catalog.ts` 的模型表、`routes.ts`），Delta 自带的那份继续用；其中的计价公式改写成按 endpoint 的计价补充。`pica peek` 改为 `fal:…`。
+   - 移出精选目录和映射（`catalog.ts` 的模型表、`routes.ts`），Delta 自带的那份继续用；其中的计价公式改写成按 endpoint 的计价补充。模型 id 改为 `fal:…`。
    - argc-repl 补一个通用能力：宿主终止本轮。引擎内部已有不可捕获的 `stop()`（`CALL_LIMIT` 在用），要开放给宿主，并把“停收新调用”与“取消在途调用”分开。时钟和随机数由 Pica 自己的语法检查拒绝，不用改 argc。
    - 验收：oracle 测试在任意交错的崩溃、丢应答、并发、作废和重跑下，下面的不变量全部成立。
 2. **一次真实生成（已完成）**：`fal:` 模型、`repl`、`pull`、`job.*`、顺带收尾、预算、只含账本的 `query`。

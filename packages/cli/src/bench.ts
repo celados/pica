@@ -21,7 +21,6 @@ import {
 	catalogDbPath,
 	checkCatalogForMissing,
 	ensureCatalogDb,
-	formatCatalogAge,
 	maybeSpawnBackgroundRefresh,
 } from './catalog/cache.ts'
 import { lookupCatalogModel } from './catalog/db.ts'
@@ -34,7 +33,7 @@ import { cacheDir, dataDir } from './paths.ts'
 import { Run } from './run/executor.ts'
 import { machine } from './run/machine.ts'
 import { mask, readSecret } from './secrets.ts'
-import { similarModelsInCatalog } from './similar.ts'
+import { modelNotFound, specCommand } from './similar.ts'
 
 /** How long one command waits for results, below the two minutes agents allow. */
 const WAIT_MS = 85_000
@@ -138,7 +137,7 @@ export async function readConfig(cwd: string) {
 	} catch (error) {
 		if (!(error instanceof ConfigError)) throw error
 		throw domainError('INVALID_CONFIG', mask(error.message), {
-			hint: 'Fix pica.config.ts (pica @doc.peek config.d.ts).',
+			hint: 'Fix that file; its types: pica @doc.peek config.d.ts',
 		})
 	}
 }
@@ -272,15 +271,7 @@ export async function describeModel(
 		return record
 	}
 
-	const near = similarModelsInCatalog(ensured.dbPath, id)
-	const age = formatCatalogAge(ensured.generatedAt)
-	const ageNote = `Catalog snapshot: ${ensured.generatedAt ?? 'unknown'} (${age}).`
-	throw domainError('MODEL_NOT_FOUND', `There is no model ${id}.`, {
-		hint: near.length
-			? `Did you mean ${near.join(', ')}? ${ageNote}`
-			: `Find models with \`pica query --help\`. ${ageNote}`,
-		...(near.length ? { did_you_mean: near } : {}),
-	})
+	throw modelNotFound(ensured, id)
 }
 
 export function validateInput(
@@ -304,7 +295,7 @@ export function validateInput(
 			.slice(0, 5)
 			.map((issue) => `${issue.path || 'params'} ${issue.message}`)
 			.join('; ')}.`,
-		{ hint: `Its parameters: pica peek ${model.id}` },
+		{ hint: `Its parameters: ${specCommand(model.id)}` },
 	)
 }
 

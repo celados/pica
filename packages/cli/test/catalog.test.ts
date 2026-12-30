@@ -369,6 +369,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 			{
 				openLedgerAndFiles: () => ({ ledger, files }),
 				addAccounts: async () => {},
+				addConfig: async () => {},
 				catalog: {
 					cacheDir: emptyCache,
 					skipBackgroundRefresh: true,
@@ -386,15 +387,16 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 		])
 	})
 
-	test('spec(id) works in SELECT, WHERE, ORDER BY, joins with ledger, and across all models; unknown returns NULL', async () => {
+	test('spec(id) works in SELECT, WHERE, ORDER BY, joins with ledger, and across all models; an unknown one in a row is NULL', async () => {
 		const { ledger, files } = makeTestLedger()
 
-		// Unknown id -> NULL
+		// An id from a row, such as a past job of a model since removed -> NULL
 		const unknown = await executeQuery(
-			"SELECT spec('fal:acme/does-not-exist') AS s",
+			"SELECT spec(id) AS s FROM (SELECT 'gone:' || 'model' AS id)",
 			{
 				openLedgerAndFiles: () => ({ ledger, files }),
 				addAccounts: async () => {},
+				addConfig: async () => {},
 				catalog: {
 					cacheDir,
 					skipBackgroundRefresh: true,
@@ -409,6 +411,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 			{
 				openLedgerAndFiles: () => ({ ledger, files }),
 				addAccounts: async () => {},
+				addConfig: async () => {},
 				catalog: { cacheDir, skipBackgroundRefresh: true },
 			},
 		)
@@ -427,6 +430,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 			{
 				openLedgerAndFiles: () => ({ ledger, files }),
 				addAccounts: async () => {},
+				addConfig: async () => {},
 				catalog: { cacheDir, skipBackgroundRefresh: true },
 			},
 		)
@@ -440,6 +444,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 			{
 				openLedgerAndFiles: () => ({ ledger, files }),
 				addAccounts: async () => {},
+				addConfig: async () => {},
 				catalog: { cacheDir, skipBackgroundRefresh: true },
 			},
 		)
@@ -458,6 +463,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 				{
 					openLedgerAndFiles: () => ({ ledger, files }),
 					addAccounts: async () => {},
+					addConfig: async () => {},
 					catalog: { cacheDir, skipBackgroundRefresh: true },
 				},
 			),
@@ -469,6 +475,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 			{
 				openLedgerAndFiles: () => ({ ledger, files }),
 				addAccounts: async () => {},
+				addConfig: async () => {},
 				catalog: { cacheDir, skipBackgroundRefresh: true },
 			},
 		)
@@ -477,19 +484,20 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 		)
 	})
 
-	test('caps output at 10 distinct declarations with ids and pica peek hint without failing', async () => {
+	test('caps output at 10 distinct declarations and names the query for the rest', async () => {
 		const res = await executeQuery(
 			"SELECT id, spec(id) AS decl FROM models WHERE id LIKE 'fal:acme/model-%' ORDER BY id",
 			{
 				openLedgerAndFiles: () => makeTestLedger(),
 				addAccounts: async () => {},
+				addConfig: async () => {},
 				catalog: { cacheDir, skipBackgroundRefresh: true },
 			},
 		)
 		expect(res.rows).toHaveLength(15)
 		expect(res.omitted_specs).toHaveLength(15 - MAX_SPEC_DECLARATIONS)
 		expect(res.hint).toContain('Showing 10 of 15')
-		expect(res.hint).toContain('pica peek')
+		expect(res.hint).toContain('SELECT spec(id) FROM models WHERE id IN (')
 
 		const rows = res.rows as { id: string; decl: string }[]
 		for (let i = 0; i < 10; i += 1) {
@@ -497,7 +505,6 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 		}
 		for (let i = 10; i < 15; i += 1) {
 			expect(rows[i]!.decl).toContain(rows[i]!.id)
-			expect(rows[i]!.decl).toContain('pica peek')
 			expect(rows[i]!.decl).not.toContain('type Params =')
 		}
 	})
@@ -641,6 +648,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 			const q = await executeQuery('SELECT count(*) AS n FROM models', {
 				openLedgerAndFiles: () => makeTestLedger(),
 				addAccounts: async () => {},
+				addConfig: async () => {},
 				catalog: { cacheDir, skipBackgroundRefresh: true },
 			})
 			expect(q.rows).toEqual([{ n: 3 }])
@@ -765,7 +773,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 		}
 	})
 
-	test('missing model id in SQL or peek checks latest.json at most once a minute and finds newly published models', async () => {
+	test('missing model id in SQL checks latest.json at most once a minute and finds newly published models', async () => {
 		const srv = startCatalogServer(SAMPLE_SNAPSHOT)
 		try {
 			const dir = mkdtempSync(join(tempDir, 'missing-id-'))
@@ -796,8 +804,8 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 				['query', "SELECT spec('fal:acme/brand-new') AS decl"],
 				env,
 			)
-			expect(tooSoon.exitCode).toBe(0)
-			expect(tooSoon.stdout).toContain('decl: null')
+			expect(tooSoon.exitCode).toBe(1)
+			expect(tooSoon.stderr).toContain('MODEL_NOT_FOUND')
 			expect(srv.manifestHits).toBe(0)
 
 			// Move last check > 1 minute ago -> immediately checks latest.json, downloads, and returns spec!
@@ -817,12 +825,25 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 			expect(srv.manifestHits).toBe(1)
 			expect(srv.packageHits).toBe(1)
 
-			// Asking `pica peek` for a genuinely nonexistent model fails with MODEL_NOT_FOUND + catalog age.
-			const missingPeek = await runBuilt(['peek', 'fal:acme/inpaint-typo'], env)
-			expect(missingPeek.exitCode).toBe(1)
-			expect(missingPeek.stderr).toContain('MODEL_NOT_FOUND')
-			expect(missingPeek.stderr).toContain('fal:acme/inpaint')
-			expect(missingPeek.stderr).toContain('2026-12-30T04:00:00.000Z')
+			// A model that does not exist: an error for spec(), a notice for a filter.
+			const typo = await runBuilt(
+				['query', "SELECT spec('fal:acme/inpaint-typo')"],
+				env,
+			)
+			expect(typo.exitCode).toBe(1)
+			expect(typo.stderr).toContain('MODEL_NOT_FOUND')
+			expect(typo.stderr).toContain('fal:acme/inpaint')
+			expect(typo.stderr).toContain('2026-12-30T04:00:00.000Z')
+			const filtered = await runBuilt(
+				['query', "SELECT name FROM models WHERE id = 'fal:acme/inpaint-typo'"],
+				env,
+			)
+			expect(filtered.exitCode).toBe(0)
+			expect(filtered.stdout).toContain('There is no model')
+			for (const id of ['acme/brand-new', 'fal/acme/brand-new']) {
+				const bare = await runBuilt(['query', `SELECT spec('${id}')`], env)
+				expect(bare.stderr).toContain('Did you mean fal:acme/brand-new?')
+			}
 		} finally {
 			srv.stop()
 		}

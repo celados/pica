@@ -12,8 +12,11 @@ Run `pica config.init` to write a `pica.config.ts` from what this machine alread
 has (`FAL_KEY` and `mcpx` Higgsfield accounts), then `pica config.check` to verify
 every account and storage with free reads. Accounts a whole team or machine shares
 go into `~/.pica/pica.config.ts`; a project's own file then holds only what differs.
-Without either, `FAL_KEY` in the environment is enough to start. See `pica @doc.peek config.d.ts` for all
-options, including R2.
+Without either, `FAL_KEY` in the environment is enough to start.
+
+Both files are plain TypeScript to read and edit; `pica @doc.peek config.d.ts` has all
+options, including R2. `pica query "SELECT * FROM config"` shows what applies in the
+current folder and which file says so.
 
 ## Find a model and its parameters
 
@@ -41,14 +44,14 @@ pica query "SELECT m.id, f.path, f.enum_values FROM models m JOIN model_fields f
   instruction take text too: `takes LIKE '%image%' AND takes LIKE '%text%' AND makes LIKE '%image%'`.
 - `retires_at` is set when the vendor has announced the end of a model; `replacement`
   names the next one.
-- When you already know the model id (or a query matches more than 10 models,
-  where `spec(id)` caps output at 10), run `pica peek <id>…` (reads the same
-  local catalog, needs no key or account).
+- When you already know the model id: `SELECT spec('fal:fal-ai/flux/schnell')`. One
+  query prints at most 10 models' declarations.
 - Every catalog result reports `snapshot_at`. Paid requests still quote live
   prices before submitting.
 - `takes` / `makes` list media in and out for finding only; `unit_price` is USD
   (`fal`), `default_credits` is default-request credits (`hf`).
-- Full schema and copyable examples: `pica query --help`.
+- All tables and copyable examples: `pica query --help`. One table: `SELECT sql FROM
+  sqlite_schema WHERE name = 'models'`.
 
 ## A script
 
@@ -64,7 +67,7 @@ const clip = await generate('fal:fal-ai/ltx-video/image-to-video', {
 await clip.result.video.pull('./public/boat.mp4')
 ```
 
-- Parameters and results are the model's own: use `spec(id)` in `pica query` or `pica peek <model>…` first.
+- Parameters and results are the model's own: read `SELECT spec('<id>')` first.
 - The last expression is printed. A job prints its result with each file's `path`.
 - A file goes in as `job.result.<field>`, `file('./photo.png')`,
   `file('https://…')` or `file('sha256:…')`.

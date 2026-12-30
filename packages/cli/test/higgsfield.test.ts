@@ -140,7 +140,9 @@ await generate('hf:draw', { prompt: 'a boat' })`,
 
 test("a signed-out account stands in nobody's way", async () => {
 	const env = { PICA_TEST_HF_SIGNED_OUT: 'one' }
-	expect((await pica(['peek', 'hf:draw'], env)).text).toContain('rawUrl: File')
+	expect((await pica(['query', "SELECT spec('hf:draw')"], env)).text).toContain(
+		'rawUrl: File',
+	)
 	expect((await pica(['plan', 'script.js'], env)).text).toContain('$0.02')
 	expect(await pica(['repl', 'script.js'], env)).toMatchObject({ code: 0 })
 	expect(generated()).toEqual(['two'])

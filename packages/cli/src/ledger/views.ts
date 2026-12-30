@@ -4,39 +4,7 @@ import { Database } from 'bun:sqlite'
 import type { LocalFiles } from '../files/local.ts'
 import type { Ledger } from './ledger.ts'
 
-/** What `pica query` reads from this machine's ledger, and what its help prints. */
-export const VIEWS = `-- Past work on this machine (loaded only when named; copied to memory)
-CREATE TABLE jobs (
-	id TEXT, model TEXT, take INTEGER,
-	prompt TEXT, -- input.prompt, when there is one
-	input TEXT, -- JSON; a file is {"$file": sha256}
-	state TEXT, -- claimed | sending | unknown | accepted | delivering | done | failed; null: given up, not asked for again
-	attempt TEXT, -- the attempt that speaks for it
-	result TEXT, -- JSON as the provider gave it, files as above
-	cost_usd REAL, -- all its attempts; the quote where the cost is not known
-	created_at TEXT -- ISO 8601, UTC
-);
-CREATE TABLE attempts (
-	id TEXT, job TEXT, provider TEXT, run TEXT, state TEXT,
-	failure_kind TEXT, -- rejected | busy | account | failed; only failed may have been charged
-	failure TEXT,
-	trouble TEXT, -- why the last read failed, while it still goes on
-	quoted_usd REAL, cost_usd REAL,
-	claimed_at TEXT, sent_at TEXT, settled_at TEXT, dismissed_at TEXT
-);
-CREATE TABLE files (
-	sha256 TEXT, path TEXT, content_type TEXT, bytes INTEGER,
-	width INTEGER, height INTEGER, duration_seconds REAL, fps REAL, created_at TEXT
-);
-CREATE TABLE job_files (
-	job TEXT, role TEXT, -- input | output
-	pointer TEXT, -- where in input or result: /images/0
-	sha256 TEXT
-);
-CREATE VIEW spend AS SELECT date(a.claimed_at, 'localtime') AS day, j.model,
-	a.provider, count(*) AS attempts, sum(coalesce(a.cost_usd, a.quoted_usd)) AS usd
-	FROM attempts a JOIN jobs j ON j.id = a.job GROUP BY 1, 2, 3;
-CREATE VIRTUAL TABLE jobs_fts USING fts5(id UNINDEXED, model, prompt, tokenize='porter unicode61'); -- full-text search over past prompts`
+import { LEDGER_TABLES_SQL } from '../tables.ts'
 
 type Value = string | number | null
 
@@ -53,7 +21,7 @@ const parsed = (json: Value | undefined): unknown =>
  * touched.
  */
 function populateViews(db: Database, ledger: Ledger, files: LocalFiles): void {
-	db.run(VIEWS)
+	db.run(LEDGER_TABLES_SQL)
 	const insert = (table: string, rows: Value[][]) => {
 		if (!rows[0]) return
 		const row = db.query(

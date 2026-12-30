@@ -4,6 +4,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	realpathSync,
 	symlinkSync,
 	writeFileSync,
 } from 'node:fs'
@@ -177,6 +178,7 @@ describe('pica config.init and pica config.check', () => {
 	async function pica(
 		args: string[],
 		envOverrides: Record<string, string | undefined> = {},
+		cwd = dir,
 	) {
 		const env: Record<string, string | undefined> = {
 			...process.env,
@@ -197,7 +199,7 @@ describe('pica config.init and pica config.check', () => {
 		const proc = Bun.spawn(
 			[process.execPath, '--preload', PRELOAD, BIN, ...args],
 			{
-				cwd: dir,
+				cwd,
 				stdin: 'ignore',
 				stdout: 'pipe',
 				stderr: 'pipe',
@@ -334,6 +336,42 @@ FROM accounts a LEFT JOIN spend s ON s.provider = a.id GROUP BY a.id ORDER BY a.
 		expect(refused.stdout).toContain('state: refused')
 		expect(refused.stdout).toContain('HTTP 401')
 		expect(refused.stdout).not.toContain('n: 0')
+	})
+
+	test('the config table tells what applies here, which file says so, and no secret', async () => {
+		share()
+		writeFileSync(
+			join(dir, 'pica.config.ts'),
+			`import { definePica, r2 } from '@celados/pica/config'
+export default definePica({
+	budget: { perRunUsd: 1 },
+	outDir: './out',
+	storage: r2({ accountId: 'acct', bucket: 'media', prefix: 'pica', accessKeyId: 'env:R2_ID', secretAccessKey: 'env:R2_SECRET' }),
+})`,
+		)
+		const below = join(dir, 'below')
+		mkdirSync(below)
+		const asked = await pica(
+			['query', 'SELECT * FROM config'],
+			{ FAL_KEY: FAL_SECRET },
+			below,
+		)
+		expect(asked.code).toBe(0)
+		expect(asked.text).not.toContain('env:')
+		const { rows } = Bun.YAML.parse(asked.stdout) as {
+			rows: { key: string; value: string | null; file: string | null }[]
+		}
+		const here = realpathSync(dir)
+		const own = join(here, 'pica.config.ts')
+		const team = join(here, 'team', 'pica.config.ts')
+		expect(rows.map((row) => [row.key, row.value, row.file])).toEqual([
+			['providers', '["fal:team","hf:work","hf:spare"]', team],
+			['budget.perRunUsd', '1', own],
+			['budget.perDayUsd', '20', null],
+			['budget.allowUnpriced', '[]', null],
+			['outDir', join(here, 'out'), own],
+			['storage', 'r2:acct/media/pica', own],
+		])
 	})
 
 	test('config.init over a shared config writes only what is the project’s own', async () => {

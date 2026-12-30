@@ -2,7 +2,7 @@ import type { Model } from './types.ts'
 
 /**
  * Renders a provider's native JSON Schema into the TypeScript signature an
- * agent writes `generate(...)` calls against (`pica peek`).
+ * agent writes `generate(...)` calls against (`spec(id)` in SQL).
  *
  * Web APIs only: plain data in, text out.
  */
@@ -296,7 +296,7 @@ export type RenderSpecOptions = {
 }
 
 /**
- * One model's signature for `pica peek`: header with copyable `generate(...)`
+ * One model's signature: header with copyable `generate(...)`
  * call and price, then `type Params` and `type Response` (or `unknown` when
  * the provider publishes no response schema).
  */

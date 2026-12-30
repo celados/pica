@@ -28,7 +28,7 @@ type File = {
 type Job<Response = any> = {
 	/** `job_…`: the same request has the same id everywhere. */
 	id: string
-	/** The model's own response as `pica peek` prints it, each file a `File`. */
+	/** The model's own response as `spec(id)` prints it, each file a `File`. */
 	result: Response
 	/** Every file of the result, in order. */
 	assets: File[]
@@ -45,7 +45,7 @@ type Job<Response = any> = {
  * Makes sure this generation exists, and returns it. Done before: returned at
  * once, for free. Running: waited for. Never asked for: sent, and paid.
  *
- * `params` are the model's own (`pica peek <model>`), checked before anything
+ * `params` are the model's own (`pica query "SELECT spec('<id>')"`), checked before anything
  * is sent. Independent ones run side by side with `Promise.all`.
  *
  * Only `JOB_FAILED` can be caught: the model turned this input down, as it

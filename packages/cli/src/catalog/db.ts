@@ -11,6 +11,8 @@ import type { LocalFiles } from '../files/local.ts'
 import type { Ledger } from '../ledger/ledger.ts'
 
 import { openViews } from '../ledger/views.ts'
+import { modelNotFound } from '../similar.ts'
+import { isIndexInternal, openStructure } from '../tables.ts'
 import {
 	checkCatalogForMissing,
 	ensureCatalogDb,
@@ -19,6 +21,7 @@ import {
 } from './cache.ts'
 import {
 	inspectSqlTables,
+	isCatalogTable,
 	isReadOnlyStatement,
 	queryErrorHint,
 } from './schema.ts'
@@ -79,9 +82,9 @@ function priceLabelOf(args: {
 
 /**
  * Renders one catalog model to its TypeScript declaration using `renderSpecs`
- * and the catalog's price. Shared by `spec(id)` in SQL and `pica peek`.
+ * and the catalog's price, for `spec(id)`.
  */
-export function renderCatalogSpec(entry: CatalogModelRecord): string {
+function renderCatalogSpec(entry: CatalogModelRecord): string {
 	const price = priceLabelOf(entry)
 	const prices = new Map<string, string | null>([[entry.model.id, price]])
 	return renderSpecs([entry.model], { prices })
@@ -136,6 +139,15 @@ function readSnapshotAt(db: Database): string | null {
 		return typeof row?.value === 'string' ? row.value : null
 	} catch {
 		return null
+	}
+}
+
+function readSnapshotOf(dbPath: string): string | null {
+	const db = new Database(dbPath, { readonly: true, strict: true })
+	try {
+		return readSnapshotAt(db)
+	} finally {
+		db.close()
 	}
 }
 
@@ -253,7 +265,8 @@ function capSpecOutput(
 				continue
 			}
 			omittedIds.add(modelId)
-			nextRow[col] = `${modelId} (omitted; run: pica peek ${modelId})`
+			nextRow[col] =
+				`${modelId} (omitted: at most ${MAX_SPEC_DECLARATIONS} per query)`
 			modified = true
 		}
 		outRows.push(modified ? nextRow : row)
@@ -263,12 +276,14 @@ function capSpecOutput(
 
 	const omittedSpecs = [...omittedIds]
 	const total = shownIds.size + omittedSpecs.length
-	const preview = omittedSpecs.slice(0, 5).join(' ')
-	const ellipsis = omittedSpecs.length > 5 ? ' …' : ''
+	const next = omittedSpecs
+		.slice(0, MAX_SPEC_DECLARATIONS)
+		.map((id) => `'${id}'`)
+		.join(', ')
 	return {
 		rows: outRows,
 		omittedSpecs,
-		hint: `Showing ${shownIds.size} of ${total} distinct declarations. Inspect the rest with: pica peek ${preview}${ellipsis}`,
+		hint: `Showing ${shownIds.size} of ${total} distinct declarations. The next: SELECT spec(id) FROM models WHERE id IN (${next})`,
 	}
 }
 
@@ -284,6 +299,8 @@ type ExecuteQueryOptions = {
 	openLedgerAndFiles: () => { ledger: Ledger; files: LocalFiles }
 	/** Reads the configured accounts into the database; asked only when named. */
 	addAccounts: (db: Database) => Promise<void>
+	/** Writes what `pica.config.ts` says into the database; asked only when named. */
+	addConfig: (db: Database) => Promise<void>
 	/** Optional cache overrides (for tests). */
 	catalog?: EnsureCatalogOptions & {
 		checkIntervalMs?: number
@@ -293,14 +310,90 @@ type ExecuteQueryOptions = {
 	}
 }
 
+/** Has `sqlite_schema` leave out what SQLite keeps behind a full-text index. */
+function withoutInternals(sql: string): string {
+	const start = /^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/u.exec(sql)![0]
+		.length
+	const body = sql.slice(start)
+	const first = /^(?:select|with(?:\s+recursive)?)\b/iu.exec(body)?.[0]
+	if (first === undefined) return sql
+	const own = ['sqlite_schema', 'sqlite_master']
+		.map(
+			(name) =>
+				`${name} AS (SELECT * FROM main.sqlite_schema WHERE NOT is_internal(name))`,
+		)
+		.join(', ')
+	return /^with/iu.test(first)
+		? `WITH RECURSIVE ${own}, ${body.slice(first.length)}`
+		: `WITH ${own} ${body}`
+}
+
+/** Answers which tables and columns there are, without loading any of them. */
+function askStructure(
+	sql: string,
+	usage: ReturnType<typeof inspectSqlTables>,
+): QueryResult {
+	if (usage.firstKeyword !== 'pragma' && usage.referencedTables.length > 0)
+		throw domainError(
+			'SQL_ERROR',
+			`Ask for the structure and for the rows of ${usage.referencedTables.join(', ')} in separate queries.`,
+			{
+				hint: "A table's name as text takes single quotes: SELECT sql FROM sqlite_schema WHERE name = 'models'",
+			},
+		)
+	const db = openStructure()
+	try {
+		return {
+			rows: db
+				.query(withoutInternals(sql))
+				.all()
+				.filter(
+					(row) => !isRecord(row) || !Object.values(row).some(isIndexInternal),
+				),
+		}
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error)
+		throw domainError('SQL_ERROR', message, queryErrorHint(sql, message))
+	} finally {
+		db.close()
+	}
+}
+
 /**
  * Executes a read-only SQL query over the local model catalog cache and/or this
- * machine's ledger and accounts. Loads the catalog only when named (or when
- * `spec(...)` is called), and the ledger and accounts only when named.
+ * machine's ledger, accounts and config. Loads the catalog only when named (or
+ * when `spec(...)` is called), and the others only when named. A question about
+ * the structure is answered from the documented tables, whatever is loaded.
  */
 export async function executeQuery(
 	sql: string,
 	options: ExecuteQueryOptions,
+): Promise<QueryResult> {
+	try {
+		return await runQuery(sql, options, new Set())
+	} catch (error) {
+		if (!(error instanceof MissingTables)) throw error
+		return await runQuery(sql, options, error.tables)
+	}
+}
+
+/**
+ * Tables that cost something to load, a vendor's answer or a config that may be
+ * broken. SQLite says when one is really read; a word in the text is no proof.
+ */
+const COSTLY_TABLES = ['accounts', 'config'] as const
+type CostlyTable = (typeof COSTLY_TABLES)[number]
+
+class MissingTables extends Error {
+	constructor(readonly tables: ReadonlySet<CostlyTable>) {
+		super(`not loaded yet: ${[...tables].join(', ')}`)
+	}
+}
+
+async function runQuery(
+	sql: string,
+	options: ExecuteQueryOptions,
+	loaded: ReadonlySet<CostlyTable>,
 ): Promise<QueryResult> {
 	const usage = inspectSqlTables(sql)
 	if (!usage.firstKeyword) {
@@ -327,13 +420,16 @@ export async function executeQuery(
 		)
 	}
 
+	if (usage.asksStructure) return askStructure(sql, usage)
+
 	const openMemory = async () => {
 		let opened: Database
 		if (usage.usesLedger) {
 			const { ledger, files } = options.openLedgerAndFiles()
 			opened = openViews(ledger, files)
 		} else opened = new Database(':memory:', { strict: true })
-		if (usage.usesAccounts) await options.addAccounts(opened)
+		if (loaded.has('accounts')) await options.addAccounts(opened)
+		if (loaded.has('config')) await options.addConfig(opened)
 		return opened
 	}
 
@@ -349,7 +445,9 @@ export async function executeQuery(
 
 		// If the SQL names explicit model IDs not in the local catalog yet, check
 		// `latest.json` now with a short limit (at most once a minute).
-		const missing = findMissingModelIds(ensured.dbPath, usage.namedModelIds)
+		const missing = findMissingModelIds(ensured.dbPath, [
+			...new Set([...usage.namedModelIds, ...usage.specLiterals]),
+		])
 		if (missing.length > 0) {
 			const check = await checkCatalogForMissing({
 				cacheDir: ensured.cacheDir,
@@ -362,9 +460,31 @@ export async function executeQuery(
 			if (check.error) {
 				notice = `Catalog check for ${missing.join(', ')} failed (${check.error}); queried local catalog instead.`
 			}
+			const catalog = {
+				dbPath: ensured.dbPath,
+				generatedAt: check.updated
+					? readSnapshotOf(ensured.dbPath)
+					: ensured.generatedAt,
+			}
+			const unknown = findMissingModelIds(ensured.dbPath, missing)
+			const answerOf = (id: string) =>
+				modelNotFound(catalog, id, {
+					now: options.catalog?.now?.(),
+					checkFailed: check.error,
+				})
+			const asked = unknown.find((id) => usage.specLiterals.includes(id))
+			if (asked !== undefined) throw answerOf(asked)
+			// Beside past work or accounts, `hf:<name>` may be an account.
+			const onlyModels = usage.referencedTables.every((name) =>
+				isCatalogTable(name),
+			)
+			if (unknown[0] !== undefined && onlyModels) {
+				const { body } = answerOf(unknown[0])
+				notice ??= `${body.message} ${body.hint}`
+			}
 		}
 
-		if (usage.usesLedger || usage.usesAccounts) {
+		if (usage.usesLedger || loaded.size > 0) {
 			db = await openMemory()
 			// A plain path: SQLite on Linux is built without file: URIs.
 			db.query('ATTACH DATABASE ? AS cat').run(ensured.dbPath)
@@ -409,6 +529,13 @@ export async function executeQuery(
 		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error)
+		const missing = /no such table: (?:main\.)?(\w+)$/iu.exec(message)?.[1]
+		if (COSTLY_TABLES.some((name) => name === missing && !loaded.has(name)))
+			throw new MissingTables(
+				new Set(
+					COSTLY_TABLES.filter((name) => usage.referencedTables.includes(name)),
+				),
+			)
 		throw domainError('SQL_ERROR', message, queryErrorHint(sql, message))
 	} finally {
 		specHandle?.close()
