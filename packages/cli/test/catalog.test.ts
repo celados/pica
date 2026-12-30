@@ -1,16 +1,20 @@
 import type { CatalogModel, CatalogSnapshot } from '@celados/pica-core/catalog'
 
+import { Database } from 'bun:sqlite'
 import { afterAll, describe, expect, test } from 'bun:test'
 import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	rmSync,
+	statSync,
 	unlinkSync,
+	utimesSync,
 	writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 import { packCatalogPackage } from '../../catalog/src/build.ts'
 import {
@@ -181,6 +185,8 @@ function startCatalogServer(initial: CatalogSnapshot) {
 	let currentSha = ''
 
 	const server = Bun.serve({
+		// Only here: on every interface, another program may hold this port on loopback.
+		hostname: '127.0.0.1',
 		port: 0,
 		async fetch(req) {
 			const url = new URL(req.url)
@@ -349,7 +355,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 	}
 	const cacheDir = mkdtempSync(join(tempDir, 'spec-cache-'))
 	const sha = 'b'.repeat(64)
-	buildCatalogDbFile(manySnapshot, sha, catalogDbPath(cacheDir))
+	buildCatalogDbFile(manySnapshot, sha, cacheDir)
 	writeCacheState(cacheDir, {
 		sha256: sha,
 		generatedAt: manySnapshot.generatedAt,
@@ -585,13 +591,46 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 			})
 			expect(upgraded.downloaded).toBe(false)
 			expect(upgraded.rebuilt).toBe(true)
-			expect(existsSync(catalogDbPath(cacheDir, 3))).toBe(true)
-			expect(existsSync(catalogDbPath(cacheDir, 2))).toBe(false)
+			expect(catalogDbPath(cacheDir, 3)).toBe(upgraded.dbPath)
 			expect(srv.manifestHits).toBe(1)
 			expect(srv.packageHits).toBe(1)
 		} finally {
 			srv.stop()
 		}
+	})
+
+	test('a new catalog leaves the database others are reading alone, and old ones go later', () => {
+		const cacheDir = mkdtempSync(join(tempDir, 'takeover-'))
+		const databases = () =>
+			readdirSync(cacheDir).filter((name) => name.endsWith('.db'))
+		const build = (sha: string) =>
+			buildCatalogDbFile(SAMPLE_SNAPSHOT, sha.repeat(64), cacheDir)
+
+		const first = build('a')
+		const reader = new Database(first, { readonly: true, strict: true })
+		const firstFile = statSync(first).ino
+		const second = build('b')
+		expect(catalogDbPath(cacheDir)).toBe(second)
+		// macOS fails this read when the file under the reader was replaced.
+		expect(reader.query('SELECT count(*) AS n FROM models').get()).toEqual({
+			n: SAMPLE_SNAPSHOT.models.length,
+		})
+		expect(statSync(first).ino).toBe(firstFile)
+		reader.close()
+
+		// The first was taken over from two hours ago, the second only now.
+		const hoursAgo = (hours: number) => Date.now() / 1000 - hours * 3600
+		utimesSync(first, hoursAgo(9), hoursAgo(9))
+		utimesSync(second, hoursAgo(2), hoursAgo(2))
+		const third = build('c')
+		expect(databases().toSorted()).toEqual(
+			[basename(second), basename(third)].toSorted(),
+		)
+		expect(catalogDbPath(cacheDir)).toBe(third)
+
+		// A damaged newest one does not hide the good one before it.
+		writeFileSync(third, 'not a database')
+		expect(catalogDbPath(cacheDir)).toBe(second)
 	})
 
 	test('damaged or wrong-format package is refused, local DB stays intact, and backoff is recorded', async () => {
@@ -885,7 +924,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 			expect(srv.packageHits).toBe(1)
 
 			// Delete the SQLite DB file while keeping package.json.zst -> rebuilds with zero download!
-			unlinkSync(catalogDbPath(cache))
+			unlinkSync(catalogDbPath(cache)!)
 			const r2 = await runBuilt(
 				['query', 'SELECT count(*) AS n FROM models'],
 				env,

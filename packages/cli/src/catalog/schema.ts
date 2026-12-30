@@ -10,7 +10,7 @@ import { tableColumns } from '../tables.ts'
  */
 
 /** Bumping this rebuilds local SQLite tables from cached `package.json.zst` without a download. */
-export const CATALOG_TABLE_VERSION = 3
+export const CATALOG_TABLE_VERSION = 4
 
 const CATALOG_TABLES: ReadonlySet<string> = new Set([
 	'models',
@@ -61,8 +61,8 @@ const SIGNATURE_WORDS: ReadonlySet<string> = new Set([
 /** Semantic column aliases agents commonly guess instead of the real names. */
 const COLUMN_ALIASES: Readonly<Record<string, readonly string[]>> = {
 	balance: ['balance_usd', 'credits'],
-	price: ['unit_price', 'default_credits'],
-	cost: ['unit_price', 'default_credits', 'cost_usd'],
+	price: ['default_usd', 'unit_price', 'default_credits'],
+	cost: ['default_usd', 'default_credits', 'cost_usd'],
 	credits: ['default_credits'],
 	credit: ['default_credits'],
 	date: ['released_at', 'updated_at'],
@@ -107,6 +107,7 @@ CREATE TABLE models (
 	makes TEXT NOT NULL,
 	unit_price REAL,
 	unit TEXT,
+	default_usd REAL,
 	default_credits REAL,
 	quotable INTEGER NOT NULL,
 	popularity_rank INTEGER,
@@ -155,6 +156,7 @@ export const CATALOG_INDEXES = `
 CREATE INDEX idx_models_task ON models(task);
 CREATE INDEX idx_models_provider ON models(provider);
 CREATE INDEX idx_models_price ON models(unit_price);
+CREATE INDEX idx_models_default ON models(default_usd);
 CREATE INDEX idx_models_credits ON models(default_credits);
 CREATE INDEX idx_models_released ON models(released_at);
 CREATE INDEX idx_models_popularity ON models(popularity_rank);

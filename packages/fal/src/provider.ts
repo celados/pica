@@ -11,13 +11,7 @@ import type {
 
 import { filesOf, isFileRef, replaceValues } from '@celados/pica-core/file'
 import { isRecord } from '@celados/pica-core/pointer'
-import {
-	costNanoUsd,
-	externalEstimate,
-	externalMeasure,
-	externalRateCard,
-	quoteOf,
-} from '@celados/pica-core/pricing'
+import { costNanoUsd, externalMeasure } from '@celados/pica-core/pricing'
 
 import {
 	bytesToBase64,
@@ -32,7 +26,6 @@ import {
 	sanitizeError,
 	SUBMIT_TIMEOUT_MS,
 	uploadToFalStorage,
-	type ExternalPrice,
 	type FetchLike,
 } from './client.ts'
 import { INPUT_FILE_OVERRIDES, isBase64InputField } from './openapi.ts'
@@ -40,6 +33,8 @@ import {
 	hasPricingSupplement,
 	measureSupplement,
 	supplementPricing,
+	unitPriceQuote,
+	type ReadPrice,
 } from './pricing.ts'
 
 const PRICE_CACHE_TTL_MS = 5 * 60_000
@@ -58,9 +53,6 @@ export type FalProviderOptions = {
 	/** Injectable clock for rate card dates. */
 	now?: () => Date
 }
-
-/** `live` is false for the catalog's price, which may be a day old. */
-type ReadPrice = ExternalPrice & { live: boolean }
 
 type PreparedFalRequest = {
 	endpoint: string
@@ -92,20 +84,6 @@ function parseWire(wire: Wire): {
 		throw new Error('Invalid fal wire input')
 	}
 	return { endpoint, input }
-}
-
-/** What the model uses for a field the caller left out, by its own schema. */
-function defaultsOf(
-	schema: Record<string, unknown> | undefined,
-): Record<string, unknown> {
-	const fields = isRecord(schema?.properties) ? schema.properties : {}
-	return Object.fromEntries(
-		Object.entries(fields).flatMap(([name, field]) =>
-			isRecord(field) && field.default !== undefined && field.default !== null
-				? [[name, field.default]]
-				: [],
-		),
-	)
 }
 
 function abortIfNeeded(signal: AbortSignal): void {
@@ -364,29 +342,15 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 		const unitPrice = await priceOf(request, signal)
 		if (!unitPrice) return { request: preparedRequest, price: null }
 
-		const rateCard = externalRateCard({
-			endpoint,
-			price: unitPrice,
-			now: now(),
-		})
-		if (!rateCard) return { request: preparedRequest, price: null }
-
-		const estimate = externalEstimate(
-			rateCard,
-			request.input,
-			defaultsOf(request.inputSchema),
-		)
-		if (!estimate) return { request: preparedRequest, price: null }
-
 		return {
 			request: preparedRequest,
-			price: {
-				quote: quoteOf(
-					rateCard,
-					unitPrice.live ? estimate : { ...estimate, bound: 'estimate' },
-				),
-				rateCard,
-			},
+			price: unitPriceQuote({
+				endpoint,
+				price: unitPrice,
+				input: request.input,
+				inputSchema: request.inputSchema,
+				now: now(),
+			}),
 		}
 	}
 

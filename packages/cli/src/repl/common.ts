@@ -32,7 +32,7 @@ export const jobFailedError = (failed: {
 		failed.model ? `${failed.model}: ${failed.message}` : failed.message,
 		{
 			hint: WITHDRAWN.test(failed.message)
-				? 'The vendor turned this model off; no parameters bring it back. Pick another: pica query "SELECT id, name, unit_price, unit FROM models WHERE task = \'text-to-image\' ORDER BY popularity_rank LIMIT 5" (with your task)'
+				? 'The vendor turned this model off; no parameters bring it back. Pick another: pica query "SELECT id, name, default_usd FROM models WHERE task = \'text-to-image\' ORDER BY popularity_rank LIMIT 5" (with your task)'
 				: `It fails the same way each time. Change the parameters or the model. To pay for the same again: pica job.retry ${failed.attemptId}`,
 			job: failed.jobId,
 			attempt: failed.attemptId,

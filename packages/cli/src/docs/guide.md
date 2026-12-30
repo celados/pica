@@ -30,11 +30,11 @@ declarations in one command:
 # Find quotable image-to-video models and print their declarations in one step
 pica query "SELECT id, spec(id) AS decl FROM models WHERE task = 'image-to-video' AND quotable = 1 ORDER BY popularity_rank LIMIT 3"
 
-# Compare quotable image-to-video models across fal (USD) and hf (default credits)
-pica query "SELECT id, provider, name, unit_price, unit, default_credits FROM models WHERE takes LIKE '%image%' AND makes LIKE '%video%' AND quotable = 1 AND ((provider = 'fal' AND unit = 'videos' AND unit_price <= 0.05) OR (provider = 'hf' AND default_credits <= 10)) ORDER BY provider, unit_price, default_credits LIMIT 12"
+# The cheapest models for a task across fal and hf, by what one default call costs
+pica query "SELECT m.id, m.name, coalesce(m.default_usd, m.default_credits * a.rate) AS usd FROM models m LEFT JOIN (SELECT provider, max(usd_per_credit) AS rate FROM accounts GROUP BY 1) a ON a.provider = m.provider WHERE m.task = 'image-to-video' AND m.quotable = 1 AND usd <= 0.5 ORDER BY usd LIMIT 20"
 
 # Full-text search across both vendors (names, descriptions, tags, examples)
-pica query "SELECT m.id, m.name, m.task, m.unit_price, m.default_credits FROM models_fts f JOIN models m ON m.id = f.id WHERE models_fts MATCH 'upscale' ORDER BY f.rank LIMIT 10"
+pica query "SELECT m.id, m.name, m.task, m.default_usd, m.default_credits FROM models_fts f JOIN models m ON m.id = f.id WHERE models_fts MATCH 'upscale' ORDER BY f.rank LIMIT 10"
 
 # Check which fields a model accepts (e.g. a mask)
 pica query "SELECT m.id, f.path, f.enum_values FROM models m JOIN model_fields f ON f.model = m.id WHERE m.makes LIKE '%image%' AND f.dir = 'params' AND (f.path LIKE '%mask%' OR f.enum_values LIKE '%mask%') LIMIT 10"
@@ -48,8 +48,10 @@ pica query "SELECT m.id, f.path, f.enum_values FROM models m JOIN model_fields f
   query prints at most 10 models' declarations.
 - Every catalog result reports `snapshot_at`. Paid requests still quote live
   prices before submitting.
-- `takes` / `makes` list media in and out for finding only; `unit_price` is USD
-  (`fal`), `default_credits` is default-request credits (`hf`).
+- `takes` / `makes` list media in and out for finding only.
+- Compare prices by `default_usd` (`fal`) and `default_credits` (`hf`): one call with
+  default parameters. `unit_price` is per `unit` and says little by itself. Null means
+  the parameters decide it; `pica plan` prices a real request.
 - All tables and copyable examples: `pica query --help`. One table: `SELECT sql FROM
   sqlite_schema WHERE name = 'models'`.
 

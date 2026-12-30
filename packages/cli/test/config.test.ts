@@ -338,6 +338,23 @@ FROM accounts a LEFT JOIN spend s ON s.provider = a.id GROUP BY a.id ORDER BY a.
 		expect(refused.stdout).not.toContain('n: 0')
 	})
 
+	test('models of both vendors compare by what one default call costs', async () => {
+		share()
+		const help = await pica(['query', '--help'], {})
+		const example =
+			/pica query --sql - <<'SQL'\n(SELECT m\.id, m\.name, coalesce[\s\S]*?)\nSQL/u
+				.exec(help.stdout)![1]!
+				.replace('image-to-video', 'text-to-image')
+		const asked = await pica(['query', example], { FAL_KEY: FAL_SECRET })
+		const { rows } = Bun.YAML.parse(asked.stdout) as {
+			rows: { id: string; usd: number }[]
+		}
+		const usd = Object.fromEntries(rows.map((row) => [row.id, row.usd]))
+		expect(usd['fal:acme/draw']).toBe(0.01)
+		// Half a credit at $0.05.
+		expect(usd['hf:draw']).toBe(0.025)
+	})
+
 	test('the config table tells what applies here, which file says so, and no secret', async () => {
 		share()
 		writeFileSync(

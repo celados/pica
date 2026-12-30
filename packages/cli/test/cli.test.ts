@@ -8,11 +8,7 @@ import { join } from 'node:path'
 
 import { falModelToCatalog } from '../../catalog/src/fal.ts'
 import falFixtures from '../../fal/test/fixtures/openapi-samples.json' with { type: 'json' }
-import {
-	buildCatalogDbFile,
-	catalogDbPath,
-	writeCacheState,
-} from '../src/catalog/cache.ts'
+import { buildCatalogDbFile, writeCacheState } from '../src/catalog/cache.ts'
 import { executeQuery } from '../src/catalog/db.ts'
 import { catalogTestOptions } from './query-options.ts'
 
@@ -70,7 +66,7 @@ describe('spec(id) (catalog-only, no key or vendor calls)', () => {
 		models: [vectorize, router],
 	}
 	const sha = 'a'.repeat(64)
-	buildCatalogDbFile(snapshot, sha, catalogDbPath(cacheDir))
+	buildCatalogDbFile(snapshot, sha, cacheDir)
 	writeCacheState(cacheDir, {
 		sha256: sha,
 		generatedAt: snapshot.generatedAt,

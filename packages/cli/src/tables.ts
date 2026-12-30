@@ -19,7 +19,8 @@ export const CATALOG_TABLES_SQL = `CREATE TABLE models ( -- every model fal and 
 	makes TEXT,           -- comma-separated output media (for finding only): text,image,video,audio,3d,file
 	unit_price REAL,      -- USD per unit (fal; null when unpublished or credit-priced)
 	unit TEXT,            -- billing unit for unit_price: image(s) | megapixel(s) | second(s) | video(s) | request(s) | ...
-	default_credits REAL, -- credits for one default non-unlim request (hf; null when USD-priced or unquotable)
+	default_usd REAL,     -- USD for one call with the model's default parameters, to compare models by (fal; null when the parameters decide it, as with billed text, or pica cannot tell)
+	default_credits REAL, -- credits for one default non-unlim request (hf; null when USD-priced or unquotable); in USD: times accounts.usd_per_credit
 	quotable INTEGER,     -- 1: pica can quote before sending without budget.allowUnpriced; 0: needs allowUnpriced
 	popularity_rank INTEGER, -- 1 = most popular in provider listing; null when vendor says nothing
 	released_at TEXT,     -- ISO 8601 release date (null when unpublished)

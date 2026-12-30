@@ -11,7 +11,7 @@ export default defineArgc({
 	summary: `\`pica query\` looks at everything with SQL and is free. \`pica repl\` acts: it runs a script, and only that pays.
 
 0. Is this machine set up? \`pica query "SELECT * FROM accounts"\` shows each account and what is left on it. None ready: \`pica config.init\`.
-1. Find a model: \`pica query "SELECT id, name, unit_price, unit, default_credits FROM models WHERE task = 'text-to-image' ORDER BY popularity_rank LIMIT 10"\`.
+1. Find a model: \`pica query "SELECT id, name, default_usd, default_credits FROM models WHERE task = 'text-to-image' ORDER BY popularity_rank LIMIT 10"\`.
 2. Read its parameters and response as TypeScript: \`pica query "SELECT spec('fal:fal-ai/flux/schnell')"\`.
 3. Write a script and see what it would reuse and cost: \`pica plan <file.js>\`.
 4. Run it: \`pica repl <file.js>\`.

@@ -10,7 +10,7 @@ import { createFalProvider } from '@celados/pica-fal/provider'
 import { mcpxCall } from '@celados/pica-higgsfield/mcpx'
 import { createHiggsfieldProvider } from '@celados/pica-higgsfield/provider'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import type { CatalogModelRecord } from './catalog/db.ts'
@@ -179,7 +179,7 @@ export async function openBench(cwd: string): Promise<Bench> {
 		let record = schemaCache.get(id) ?? null
 		if (!record) {
 			const dbPath = catalogDbPath(cacheDir())
-			if (!existsSync(dbPath)) return null
+			if (dbPath === null) return null
 			record = lookupCatalogModel(dbPath, id)
 			if (!record) return null
 			schemaCache.set(id, record)
@@ -263,7 +263,7 @@ export async function describeModel(
 			cacheDir: ensured.cacheDir,
 		})
 		if (refreshed.updated) {
-			record = lookupCatalogModel(ensured.dbPath, id)
+			record = lookupCatalogModel(refreshed.dbPath, id)
 		}
 	}
 	if (record) {

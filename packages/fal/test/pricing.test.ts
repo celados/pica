@@ -6,11 +6,13 @@ import {
 import { describe, expect, it } from 'bun:test'
 
 import {
+	defaultCallUsd,
 	formatExternalPrice,
 	measureSupplement,
 	SUPPLEMENTED_ENDPOINTS,
 	supplementPricing,
 } from '../src/pricing.ts'
+import { createFalProvider } from '../src/provider.ts'
 
 const cents = (nanoUsd: number) => Math.ceil(nanoUsd / 1e7)
 
@@ -533,5 +535,55 @@ describe('HappyWan, Gemini Omni Flash 1.2, Nano Banana 2.1, Seedream 5.5', () =>
 				currency: 'USD',
 			}),
 		).toBe('$0.0005 / 1000 tokens')
+	})
+})
+
+describe('what one default call costs', () => {
+	const usdOf = (
+		unitPrice: number | null,
+		unit: string | null,
+		defaults: Record<string, unknown> = {},
+		endpoint = 'acme/model',
+	) =>
+		defaultCallUsd({
+			endpoint,
+			unitPrice,
+			unit,
+			inputSchema: {
+				properties: Object.fromEntries(
+					Object.entries(defaults).map(([name, value]) => [
+						name,
+						{ default: value },
+					]),
+				),
+			},
+		})
+
+	it('is the unit price times what the defaults ask for', () => {
+		expect(usdOf(0.05, 'videos')).toBe(0.05)
+		expect(usdOf(0.02, 'images', { num_images: 4 })).toBe(0.08)
+		expect(usdOf(0.05, 'seconds', { duration: '5' })).toBe(0.25)
+		expect(usdOf(0.003, 'megapixels', { image_size: 'landscape_4_3' })).toBe(
+			0.003,
+		)
+	})
+
+	it('is null when the parameters decide it, or pica cannot tell', () => {
+		expect(usdOf(0.05, 'seconds', { duration: 'auto' })).toBeNull()
+		expect(usdOf(0.05, 'seconds')).toBeNull()
+		expect(usdOf(0.1, '1000 characters')).toBeNull()
+		expect(usdOf(0.1, 'compute seconds')).toBeNull()
+		expect(usdOf(null, null)).toBeNull()
+	})
+
+	it('is what a request with only a prompt is quoted, supplements included', async () => {
+		const endpoint = 'bytedance/seedream/v5.5/text-to-image'
+		const provider = createFalProvider({ account: 'main', apiKey: 'key' })
+		const { price } = await provider.prepare(
+			{ model: endpoint, take: 0, input: { prompt: 'a cat' }, files: {} },
+			AbortSignal.timeout(1000),
+		)
+		// The unit fal publishes for it says nothing by itself.
+		expect(usdOf(0.03, 'units', {}, endpoint)).toBe(price!.quote.nanoUsd / 1e9)
 	})
 })
