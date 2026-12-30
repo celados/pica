@@ -21,6 +21,9 @@
 - After changing help, hints, tables or commands, run `bun run exam`: two agents that
   know nothing do real tasks for a few cents. Read `calls.jsonl` of what they missed
   or did in a roundabout way; fix what the tool said, not the task.
+- After a push or a merge, wait with `bun tooling/ci/wait.ts --pr <n>` (or `--commit
+  <sha>`) in the background → [tooling/ci](tooling/ci/README.md). It also ends on a
+  merge conflict, where the checks would never start. Never poll.
 - Every input has a name: no positional arguments.
 - Team TypeScript rules → `~/workspace/docs/guide/typescript.md`; argc CLIs →
   `~/workspace/.agents/skills/argc-celados/SKILL.md`.
