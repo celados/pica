@@ -1,6 +1,7 @@
 import { isRecord } from '@celados/pica-core/pointer'
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { dirname, extname, join, resolve } from 'node:path'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import type { Vendor } from '../vendors/vendor.ts'
 
@@ -23,21 +24,11 @@ import {
 const FILE = 'pica.config.ts'
 const CONFIG_MODULE = '@celados/pica/config'
 const EXTENSION_MODULE = '@celados/pica/extension'
-const ALLOWED_VIRTUAL_MODULES: ReadonlySet<string> = new Set([
-	CONFIG_MODULE,
-	EXTENSION_MODULE,
-])
-const RELATIVE_EXTS = [
-	'.ts',
-	'.mts',
-	'.cts',
-	'.tsx',
-	'.js',
-	'.mjs',
-	'.cjs',
-	'.jsx',
-	'.json',
-] as const
+
+const OWN_FILE = realpathSync(fileURLToPath(import.meta.url))
+const OWN_SRC_DIR = OWN_FILE.endsWith('/config/load.ts')
+	? `${dirname(dirname(OWN_FILE))}/`
+	: null
 
 export type LoadedConfig = {
 	config: PicaConfig
@@ -82,47 +73,34 @@ function serveModules() {
 	})
 }
 
-function loaderFor(filePath: string): 'ts' | 'tsx' | 'js' | 'jsx' | null {
-	switch (extname(filePath).toLowerCase()) {
-		case '.ts':
-		case '.mts':
-		case '.cts':
-			return 'ts'
-		case '.tsx':
-			return 'tsx'
-		case '.js':
-		case '.mjs':
-		case '.cjs':
-			return 'js'
-		case '.jsx':
-			return 'jsx'
-		default:
-			return null
+function isOwnFrame(file: string): boolean {
+	if (
+		file === OWN_FILE ||
+		file.startsWith('native:') ||
+		file.startsWith('bun:')
+	) {
+		return true
+	}
+	if (OWN_SRC_DIR !== null && file.startsWith(OWN_SRC_DIR)) return true
+	try {
+		const real = realpathSync(file)
+		return (
+			real === OWN_FILE ||
+			(OWN_SRC_DIR !== null && real.startsWith(OWN_SRC_DIR))
+		)
+	} catch {
+		return false
 	}
 }
 
-function resolveRelativeFile(
-	importer: string,
-	specifier: string,
-): string | null {
-	const base = resolve(dirname(importer), specifier)
-	const isFile = (candidate: string) => {
-		const st = statSync(candidate, { throwIfNoEntry: false })
-		return st !== undefined && st.isFile()
+/** 1-based line number where `specifier` appears in `filePath` (never returns line text). */
+function findSpecifierLine(filePath: string, specifier: string): number | null {
+	let source: string
+	try {
+		source = readFileSync(filePath, 'utf8')
+	} catch {
+		return null
 	}
-	if (isFile(base)) return realpathSync(base)
-	for (const ext of RELATIVE_EXTS) {
-		if (isFile(`${base}${ext}`)) return realpathSync(`${base}${ext}`)
-	}
-	for (const ext of RELATIVE_EXTS) {
-		const indexPath = join(base, `index${ext}`)
-		if (isFile(indexPath)) return realpathSync(indexPath)
-	}
-	return null
-}
-
-/** 1-based line number where `specifier` appears in `source` (never returns line text). */
-function findSpecifierLine(source: string, specifier: string): number | null {
 	const lines = source.split('\n')
 	const quoted = [`'${specifier}'`, `"${specifier}"`, `\`${specifier}\``]
 	for (let i = 0; i < lines.length; i += 1) {
@@ -132,157 +110,105 @@ function findSpecifierLine(source: string, specifier: string): number | null {
 	return null
 }
 
-/**
- * Recursively scans static/dynamic literal imports in `pica.config.ts` and its
- * relative imports BEFORE calling `import()`. Blocks external packages so Bun
- * never auto-installs from npm even when invoked without the CLI shebang.
- */
-function guardImports(entryPath: string): void {
-	const visited = new Set<string>()
-	const visit = (filePath: string): void => {
-		let real: string
-		try {
-			real = realpathSync(filePath)
-		} catch {
-			return
-		}
-		if (visited.has(real)) return
-		visited.add(real)
-
-		const loader = loaderFor(real)
-		if (!loader) return
-		let source: string
-		try {
-			source = readFileSync(real, 'utf8')
-		} catch {
-			return
-		}
-
-		let imports: { path: string }[]
-		try {
-			imports = new Bun.Transpiler({ loader }).scanImports(source)
-		} catch {
-			// Syntax errors are reported with structured file:line by import() below.
-			return
-		}
-
-		for (const item of imports) {
-			const spec = item.path
-			if (ALLOWED_VIRTUAL_MODULES.has(spec)) continue
-			if (spec.startsWith('./') || spec.startsWith('../')) {
-				const target = resolveRelativeFile(real, spec)
-				if (target) visit(target)
-				continue
-			}
-			const line = findSpecifierLine(source, spec)
-			const at = line !== null ? `${real}:${line}` : real
-			if (spec.startsWith('@celados/pica/')) {
-				throw new ConfigError(
-					`${at}: unknown module "${spec}" — only ${CONFIG_MODULE} and ${EXTENSION_MODULE} are available.`,
-				)
-			}
-			throw new ConfigError(
-				`${at}: cannot import "${spec}" — config and extensions may only import relative paths and @celados/pica/* (external packages are blocked so loading never installs from npm).`,
-			)
-		}
-	}
-	visit(entryPath)
-}
-
-type BuildPosition = { file?: unknown; line?: unknown }
-
-function extractBuildLocation(
+function extractMessage(
 	error: unknown,
-): { file: string | null; line: number | null } | null {
-	const inspect = (candidate: unknown) => {
-		if (!isRecord(candidate)) return null
-		const pos = candidate.position
-		if (isRecord(pos)) {
-			const { file, line } = pos as BuildPosition
-			return {
-				file: typeof file === 'string' && file.length > 0 ? file : null,
-				line:
-					typeof line === 'number' && Number.isInteger(line) && line > 0
-						? line
-						: null,
-			}
-		}
-		if (candidate.name === 'BuildMessage') {
-			return { file: null, line: null }
-		}
-		return null
-	}
-	const direct = inspect(error)
+	kind: 'BuildMessage' | 'ResolveMessage',
+): Record<string, unknown> | null {
+	const match = (candidate: unknown) =>
+		isRecord(candidate) && candidate.name === kind ? candidate : null
+	const direct = match(error)
 	if (direct) return direct
 	if (isRecord(error) && Array.isArray(error.errors)) {
 		for (const inner of error.errors) {
-			const found = inspect(inner)
+			const found = match(inner)
 			if (found) return found
 		}
 	}
 	return null
 }
 
-function extractRuntimeLocation(
+function positionOf(message: Record<string, unknown>): {
+	file: string | null
+	line: number | null
+} {
+	const pos = message.position
+	if (!isRecord(pos)) return { file: null, line: null }
+	return {
+		file: typeof pos.file === 'string' && pos.file.length > 0 ? pos.file : null,
+		line:
+			typeof pos.line === 'number' && Number.isInteger(pos.line) && pos.line > 0
+				? pos.line
+				: null,
+	}
+}
+
+/** First stack frame outside Pica's own bundle/source, or null. */
+function extractUserFrame(
 	error: unknown,
-	rootDir: string,
-): { file: string | null; line: number | null } {
-	if (isRecord(error)) {
-		const sourceURL =
-			typeof error.sourceURL === 'string' && error.sourceURL.length > 0
-				? error.sourceURL
-				: null
-		const line =
-			typeof error.line === 'number' &&
-			Number.isInteger(error.line) &&
-			error.line > 0
-				? error.line
-				: null
-		if (sourceURL && line !== null) {
-			return { file: sourceURL, line }
-		}
+): { file: string; line: number } | null {
+	if (!(error instanceof Error) || typeof error.stack !== 'string') return null
+	for (const frame of error.stack.split('\n').slice(1)) {
+		const match =
+			/\(([^()\n]+):(\d+):\d+\)/u.exec(frame) ??
+			/at\s+([^\s()\n]+):(\d+):\d+/u.exec(frame)
+		if (!match) continue
+		const raw = match[1]!
+		const file = raw.startsWith('file://') ? fileURLToPath(raw) : raw
+		const line = Number(match[2]!)
+		if (!Number.isInteger(line) || line <= 0) continue
+		if (isOwnFrame(file)) continue
+		return { file, line }
 	}
-	if (error instanceof Error && typeof error.stack === 'string') {
-		const frames = error.stack.split('\n').slice(1)
-		const parsed: { file: string; line: number }[] = []
-		for (const frame of frames) {
-			const match =
-				/\(([^()\n]+):(\d+):\d+\)/u.exec(frame) ??
-				/at\s+([^\s()\n]+):(\d+):\d+/u.exec(frame)
-			if (!match) continue
-			const file = match[1]!
-			const line = Number(match[2]!)
-			if (!Number.isInteger(line) || line <= 0) continue
-			parsed.push({ file, line })
-		}
-		const inTree = parsed.find((each) => each.file.startsWith(rootDir))
-		if (inTree) return inTree
-		if (parsed[0]) return parsed[0]
-	}
-	return { file: null, line: null }
+	return null
 }
 
 /**
  * Formats any config or extension load failure as a `ConfigError` with file
- * and line number, NEVER quoting the source line (which may hold a secret).
+ * and line number (never pointing into Pica's own bundle and never quoting the
+ * source line, which may hold a secret).
  */
 function formatLoadError(entryPath: string, error: unknown): ConfigError {
-	if (error instanceof ConfigError) {
-		if (error.message.startsWith('/')) return error
-		const loc = extractRuntimeLocation(error, dirname(entryPath))
-		const file = loc.file ?? entryPath
-		const at = loc.line !== null ? `${file}:${loc.line}` : file
-		return new ConfigError(`${at}: ${error.message}`)
+	const resolveMsg = extractMessage(error, 'ResolveMessage')
+	if (resolveMsg) {
+		const specifier =
+			typeof resolveMsg.specifier === 'string' ? resolveMsg.specifier : null
+		const referrer =
+			typeof resolveMsg.referrer === 'string' && resolveMsg.referrer.length > 0
+				? resolveMsg.referrer
+				: null
+		const pos = positionOf(resolveMsg)
+		const file = pos.file ?? referrer ?? entryPath
+		const line =
+			pos.line ?? (specifier ? findSpecifierLine(file, specifier) : null)
+		const at = line !== null ? `${file}:${line}` : file
+		if (specifier) {
+			const isLocal =
+				specifier.startsWith('./') ||
+				specifier.startsWith('../') ||
+				specifier.startsWith('/')
+			if (!isLocal) {
+				return new ConfigError(
+					`${at}: Cannot find package '${specifier}'. Pica never installs packages; install it next to the config.`,
+				)
+			}
+			return new ConfigError(`${at}: Cannot find module '${specifier}'.`)
+		}
+		return new ConfigError(`${at}: cannot resolve import`)
 	}
-	const buildLoc = extractBuildLocation(error)
-	if (buildLoc) {
-		const file = buildLoc.file ?? entryPath
-		const at = buildLoc.line !== null ? `${file}:${buildLoc.line}` : file
+
+	const buildMsg = extractMessage(error, 'BuildMessage')
+	if (buildMsg) {
+		const pos = positionOf(buildMsg)
+		const file = pos.file ?? entryPath
+		const at = pos.line !== null ? `${file}:${pos.line}` : file
 		return new ConfigError(`${at}: syntax error`)
 	}
-	const loc = extractRuntimeLocation(error, dirname(entryPath))
-	const file = loc.file ?? entryPath
-	const at = loc.line !== null ? `${file}:${loc.line}` : file
+
+	const frame = extractUserFrame(error)
+	const at = frame ? `${frame.file}:${frame.line}` : entryPath
+	if (error instanceof ConfigError) {
+		return new ConfigError(`${at}: ${error.message}`)
+	}
 	const kind = error instanceof Error ? error.name : 'error'
 	return new ConfigError(`${at}: it cannot be loaded (${kind})`)
 }
@@ -290,7 +216,6 @@ function formatLoadError(entryPath: string, error: unknown): ConfigError {
 async function readLayer(path: string): Promise<ConfigLayer> {
 	serveModules()
 	try {
-		guardImports(path)
 		const loaded = (await import(path)) as { default?: unknown }
 		return parseLayer(loaded.default)
 	} catch (error) {

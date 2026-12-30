@@ -880,6 +880,17 @@ function createExtensionProvider(
 							if (error.status === 401) {
 								return { kind: 'account', message: error.message }
 							}
+							if (
+								error.status !== undefined &&
+								error.status >= 400 &&
+								error.status < 500 &&
+								error.status !== 408 &&
+								error.status !== 429
+							) {
+								throw new ExtensionAuthorError(
+									`Extension "${def.prefix}" upload() was refused: ${error.message}`,
+								)
+							}
 							throw error
 						}
 						if (isAbortError(error, turn.signal)) throw error

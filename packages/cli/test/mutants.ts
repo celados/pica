@@ -470,6 +470,11 @@ const MUTANTS: Mutant[] = [
 		'if (false && !sent && isAuthorError(error)) {',
 		'cli/src/run/executor.ts',
 	),
+	extension(
+		'refused upload 4xx is retried as busy',
+		'error.status !== undefined &&\n\t\t\t\t\t\t\t\terror.status >= 400 &&\n\t\t\t\t\t\t\t\terror.status < 500 &&',
+		'false && error.status !== undefined && error.status >= 400 && error.status < 500 &&',
+	),
 ]
 
 const packages = join(import.meta.dir, '../..')

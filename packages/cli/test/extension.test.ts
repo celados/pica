@@ -28,7 +28,6 @@ import {
 	parseLayer,
 	vendorsOfConfig,
 } from '../src/config/define.ts'
-import { loadConfig } from '../src/config/load.ts'
 import {
 	defineProvider,
 	output,
@@ -82,6 +81,8 @@ class FakeExtensionServer {
 	readMode: ServerReadMode = 'done'
 	accountMode: ServerAccountMode = 'fine'
 	uploadFailOnce = false
+	uploadFailStatus: { status: number; body: string; once: boolean } | null =
+		null
 	omitCredits = false
 	reportedCredits = 12
 	findOverride: ((tasks: readonly StoredTask[]) => unknown) | null = null
@@ -149,6 +150,11 @@ class FakeExtensionServer {
 		if (request.method === 'POST' && url.pathname === '/v1/files') {
 			this.uploadCount += 1
 			this.onUpload?.()
+			if (this.uploadFailStatus) {
+				const fail = this.uploadFailStatus
+				if (fail.once) this.uploadFailStatus = null
+				return new Response(fail.body, { status: fail.status })
+			}
 			if (this.uploadFailOnce) {
 				this.uploadFailOnce = false
 				return new Response('temporarily unavailable', { status: 503 })
@@ -857,29 +863,67 @@ describe('extension adapter safeguards', () => {
 		expect(server.uploadCount).toBe(1)
 		expect(ledger2.current(jobId)).toBeNull()
 
-		// 3. Transient network 503 during upload IS retried and succeeds on retry
-		const ledger3 = new Ledger(':memory:')
-		ledger3.addFile(facts, null, 1_000_000)
+		// 3. Transient network 503, 408, and 429 during upload ARE retried and succeed
+		for (const transientStatus of [503, 408, 429] as const) {
+			const ledgerRetry = new Ledger(':memory:')
+			ledgerRetry.addFile(facts, null, 1_000_000)
+			server.uploadCount = 0
+			server.paidCount = 0
+			server.uploadFailStatus = {
+				status: transientStatus,
+				body: `transient ${transientStatus}`,
+				once: true,
+			}
+			server.nextAnswer = 'accepts'
+			server.readMode = 'done'
+			const okExt = makeProvider()
+			const runRetry = new Run({
+				ledger: ledgerRetry,
+				files,
+				providers: [okExt.provider],
+				machine: makeMachine(201, alive),
+				runId: `run_retry_${transientStatus}`,
+				budget: { perRunNanoUsd: 10e9, perDayNanoUsd: 10e9, dayStart: 0 },
+				allowUnpriced: new Set(),
+				deadline: 1_090_000,
+			})
+			const resRetry = await runRetry.generate(req)
+			expect(resRetry.kind).toBe('done')
+			expect(server.uploadCount).toBe(2)
+			expect(server.paidCount).toBe(1)
+		}
+
+		// 4. Upload refused with non-retryable 4xx (e.g. 413 file too large) stops immediately with vendor words, no failed attempt, upload called ONCE
+		const ledger413 = new Ledger(':memory:')
+		ledger413.addFile(facts, null, 1_000_000)
 		server.uploadCount = 0
 		server.paidCount = 0
-		server.uploadFailOnce = true
-		server.nextAnswer = 'accepts'
-		server.readMode = 'done'
-		const okExt = makeProvider()
-		const run3 = new Run({
-			ledger: ledger3,
+		server.uploadFailStatus = {
+			status: 413,
+			body: 'file too large (max 10MB)',
+			once: false,
+		}
+		const okExt413 = makeProvider()
+		const run413 = new Run({
+			ledger: ledger413,
 			files,
-			providers: [okExt.provider],
+			providers: [okExt413.provider],
 			machine: makeMachine(201, alive),
-			runId: 'run_net_retry',
+			runId: 'run_413',
 			budget: { perRunNanoUsd: 10e9, perDayNanoUsd: 10e9, dayStart: 0 },
 			allowUnpriced: new Set(),
 			deadline: 1_090_000,
 		})
-		const res3 = await run3.generate(req)
-		expect(res3.kind).toBe('done')
-		expect(server.uploadCount).toBe(2)
-		expect(server.paidCount).toBe(1)
+		const res413 = await run413.generate(req)
+		server.uploadFailStatus = null
+		expect(res413.kind).toBe('stopped')
+		if (res413.kind === 'stopped') {
+			expect(res413.stop.code).toBe('EXTENSION_ERROR')
+			expect(res413.stop.message).toContain('file too large (max 10MB)')
+		}
+		expect(server.uploadCount).toBe(1)
+		expect(server.paidCount).toBe(0)
+		expect(ledger413.current(jobId)).toBeNull()
 	})
 
 	test('credits freeze at submit, missing credits use quote, usdPerCredit: 0 is $0, throwing price is unpriced, duplicate files upload once, unknown poll state is no_answer', async () => {
@@ -1424,46 +1468,155 @@ export default definePica({
 		expect(res.stdout).toContain('extension models')
 	})
 
-	test('blocks external package imports without auto-installing from npm (both static guard and released CLI shebang)', async () => {
-		// 1. Bare npm package import in extension -> blocked before import()
+	test('built CLI errors never point into dist/pica: config validation, missing default export, and extension in another folder', async () => {
+		// 1. budget.perRunUsd: -1 -> names pica.config.ts, never dist/pica
+		writeFileSync(
+			join(dir, 'pica.config.ts'),
+			`import { definePica, fal } from '@celados/pica/config'
+export default definePica({
+	providers: [fal({ apiKey: 'env:FAL_KEY' })],
+	budget: { perRunUsd: -1 },
+})
+`,
+		)
+		const negBudget = await runCli(['config.check'])
+		expect(negBudget.code).toBe(1)
+		expect(negBudget.text).toContain('INVALID_CONFIG')
+		expect(negBudget.text).toContain('pica.config.ts')
+		expect(negBudget.text).not.toContain('dist/pica')
+
+		// 2. Unknown key -> names pica.config.ts, never dist/pica
+		writeFileSync(
+			join(dir, 'pica.config.ts'),
+			`import { definePica } from '@celados/pica/config'
+export default definePica({ unknownOption: 1 } as never)
+`,
+		)
+		const badKey = await runCli(['config.check'])
+		expect(badKey.code).toBe(1)
+		expect(badKey.text).toContain('INVALID_CONFIG')
+		expect(badKey.text).toContain('pica.config.ts')
+		expect(badKey.text).not.toContain('dist/pica')
+
+		// 3. Missing default export -> names pica.config.ts with NO line number, never dist/pica
+		writeFileSync(join(dir, 'pica.config.ts'), `export const x = 1\n`)
+		const noDefault = await runCli(['config.check'])
+		expect(noDefault.code).toBe(1)
+		expect(noDefault.text).toContain('INVALID_CONFIG')
+		expect(noDefault.text).toContain('pica.config.ts:')
+		expect(noDefault.text).not.toMatch(/pica\.config\.ts:\d+/u)
+		expect(noDefault.text).not.toContain('dist/pica')
+
+		// 4. Extension in a DIFFERENT folder than pica.config.ts -> names that file and line, never dist/pica
+		const otherDir = mkdtempSync(join(tmpdir(), 'pica-ext-other-'))
+		try {
+			const extPath = join(otherDir, 'external-ext.ts')
+			writeFileSync(
+				extPath,
+				`const keep = 1\nconst secret = '${SECRET_VAL}'\nexport const broken = missingGlobal + keep\n`,
+			)
+			writeFileSync(
+				join(dir, 'pica.config.ts'),
+				`import { definePica } from '@celados/pica/config'
+import '${extPath}'
+export default definePica({})
+`,
+			)
+			const otherErr = await runCli(['config.check'])
+			expect(otherErr.code).toBe(1)
+			expect(otherErr.text).toContain('INVALID_CONFIG')
+			expect(otherErr.text).toMatch(/external-ext\.ts:3\b/u)
+			expect(otherErr.text).not.toContain('dist/pica')
+			expect(otherErr.text).not.toContain(SECRET_VAL)
+		} finally {
+			rmSync(otherDir, { recursive: true, force: true })
+		}
+	})
+
+	test('allows node builtins and installed packages, while built CLI never auto-installs missing packages', async () => {
+		chmodSync(BIN, 0o755)
+
+		// 1. node:fs and a locally installed package in node_modules both load cleanly
+		writeWorkingExtension('acme')
+		mkdirSync(join(dir, 'node_modules', 'local-pica-helper'), {
+			recursive: true,
+		})
+		writeFileSync(
+			join(dir, 'node_modules', 'local-pica-helper', 'package.json'),
+			JSON.stringify({ name: 'local-pica-helper', main: 'index.js' }),
+		)
+		writeFileSync(
+			join(dir, 'node_modules', 'local-pica-helper', 'index.js'),
+			`export const rate = 0.02\n`,
+		)
+		writeFileSync(join(dir, 'key.txt'), `${SECRET_VAL}\n`)
+		writeFileSync(
+			join(dir, 'pica.config.ts'),
+			`import { readFileSync } from 'node:fs'
+import { definePica } from '@celados/pica/config'
+import { rate } from 'local-pica-helper'
+import { acme } from './extensions/acme.ts'
+
+const key = readFileSync('${join(dir, 'key.txt')}', 'utf8').trim()
+export default definePica({
+	providers: [acme({ apiKey: key, usdPerCredit: rate })],
+})
+`,
+		)
+		const okBuiltins = await runCli(['config.check'], {}, { directExec: true })
+		expect(okBuiltins.code).toBe(0)
+		expect(okBuiltins.stdout).toContain('acme:main')
+
+		// 2. Missing package in extension -> INVALID_CONFIG with file:line, clear message, never downloads from npm, never leaks line text
 		writeFileSync(
 			join(dir, 'extensions', 'npm-dep.ts'),
-			`import { defineProvider } from '@celados/pica/extension'\nimport odd from 'is-odd-nonexistent-pica-test-pkg'\nexport const x = [defineProvider, odd]\n`,
+			`import { defineProvider } from '@celados/pica/extension'
+import odd from 'is-odd-nonexistent-pica-test-pkg' // ${SECRET_VAL}
+export const x = [defineProvider, odd]
+`,
 		)
 		writeFileSync(
 			join(dir, 'pica.config.ts'),
-			`import { definePica } from '@celados/pica/config'\nimport './extensions/npm-dep.ts'\nexport default definePica({})\n`,
+			`import { definePica } from '@celados/pica/config'
+import './extensions/npm-dep.ts'
+export default definePica({})
+`,
 		)
-		await expect(loadConfig(dir)).rejects.toThrow(
-			/npm-dep\.ts:2.*cannot import "is-odd-nonexistent-pica-test-pkg".*relative paths and @celados\/pica\/\*/u,
+		const missingStatic = await runCli(
+			['config.check'],
+			{},
+			{ directExec: true },
 		)
+		expect(missingStatic.code).toBe(1)
+		expect(missingStatic.text).toContain('INVALID_CONFIG')
+		expect(missingStatic.text).toMatch(/npm-dep\.ts:2\b/u)
+		expect(missingStatic.text).toContain(
+			"Cannot find package 'is-odd-nonexistent-pica-test-pkg'. Pica never installs packages; install it next to the config.",
+		)
+		expect(missingStatic.text).not.toContain('Resolving')
+		expect(missingStatic.text).not.toContain(SECRET_VAL)
 
-		// 2. node:* import in extension -> blocked before import()
-		writeFileSync(
-			join(dir, 'extensions', 'node-dep.ts'),
-			`import fs from 'node:fs'\nexport const x = fs\n`,
-		)
-		writeFileSync(
-			join(dir, 'pica.config.ts'),
-			`import { definePica } from '@celados/pica/config'\nimport './extensions/node-dep.ts'\nexport default definePica({})\n`,
-		)
-		await expect(loadConfig(dir)).rejects.toThrow(
-			/node-dep\.ts:1.*cannot import "node:fs"/u,
-		)
-
-		// 3. Dynamic non-literal import in released dist/pica (shebang: `#!/usr/bin/env -S bun --install=disable`)
-		chmodSync(BIN, 0o755)
+		// 3. Dynamic non-literal import in released dist/pica also fails without auto-installing
 		writeFileSync(
 			join(dir, 'extensions', 'dyn-dep.ts'),
-			`const pkg = 'is-' + 'odd-nonexistent-pica-test-pkg'\nawait import(pkg)\nexport const x = 1\n`,
+			`const pkg = 'is-' + 'odd-nonexistent-pica-test-pkg'
+await import(pkg)
+export const x = 1
+`,
 		)
 		writeFileSync(
 			join(dir, 'pica.config.ts'),
-			`import { definePica } from '@celados/pica/config'\nimport './extensions/dyn-dep.ts'\nexport default definePica({})\n`,
+			`import { definePica } from '@celados/pica/config'
+import './extensions/dyn-dep.ts'
+export default definePica({})
+`,
 		)
-		const res = await runCli(['config.check'], {}, { directExec: true })
-		expect(res.code).toBe(1)
-		expect(res.text).toContain('INVALID_CONFIG')
-		expect(res.text).not.toContain('Resolving')
+		const missingDyn = await runCli(['config.check'], {}, { directExec: true })
+		expect(missingDyn.code).toBe(1)
+		expect(missingDyn.text).toContain('INVALID_CONFIG')
+		expect(missingDyn.text).toContain(
+			"Cannot find package 'is-odd-nonexistent-pica-test-pkg'. Pica never installs packages; install it next to the config.",
+		)
+		expect(missingDyn.text).not.toContain('Resolving')
 	})
 })
