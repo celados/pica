@@ -83,6 +83,7 @@ class FakeExtensionServer {
 	uploadFailOnce = false
 	uploadFailStatus: { status: number; body: string; once: boolean } | null =
 		null
+	expireFirstAsset = false
 	omitCredits = false
 	reportedCredits = 12
 	findOverride: ((tasks: readonly StoredTask[]) => unknown) | null = null
@@ -92,6 +93,7 @@ class FakeExtensionServer {
 	uploadCount = 0
 	findCalls = 0
 	pollCalls = 0
+	readonly assetPolls = new Map<string, number>()
 	readonly tasks: StoredTask[] = []
 	#seq = 0
 
@@ -115,6 +117,9 @@ class FakeExtensionServer {
 
 		// Output file download (no auth required)
 		if (request.method === 'GET' && url.pathname.startsWith('/v1/assets/')) {
+			if (url.pathname.startsWith('/v1/assets/expired/')) {
+				return new Response('signed url expired', { status: 403 })
+			}
 			return new Response(PIXEL_BYTES, {
 				headers: { 'content-type': 'image/png' },
 			})
@@ -265,20 +270,27 @@ class FakeExtensionServer {
 			switch (this.readMode) {
 				case 'waiting':
 					return Response.json({ code: 0, data: { id, status: 'running' } })
-				case 'done':
+				case 'done': {
+					const seen = (this.assetPolls.get(id) ?? 0) + 1
+					this.assetPolls.set(id, seen)
+					const assetPath =
+						this.expireFirstAsset && seen === 1
+							? `/assets/expired/${id}.png`
+							: `/assets/${id}.png`
 					return Response.json({
 						code: 0,
 						data: {
 							id,
 							status: 'success',
 							output: {
-								image_url: `${this.url}/assets/${id}.png`,
+								image_url: `${this.url}${assetPath}`,
 							},
 							...(this.omitCredits
 								? {}
 								: { credits_consumed: this.reportedCredits }),
 						},
 					})
+				}
 				case 'failed':
 					return Response.json({
 						code: 0,
@@ -556,10 +568,20 @@ describe('extension adapter safeguards', () => {
 			isAlive: (id) => alivePids.has(id),
 			download: async (url, signal) => {
 				const res = await fetch(url, { signal })
-				if (!res.ok || !res.body) return null
+				if (res.status === 401 || res.status === 403) {
+					return { kind: 'refused', message: `HTTP ${res.status}` }
+				}
+				if (res.status === 404 || res.status === 410) {
+					return { kind: 'gone', message: `HTTP ${res.status}` }
+				}
+				if (!res.ok || !res.body) {
+					throw new Error(`HTTP ${res.status}`)
+				}
+				const contentType = res.headers.get('content-type')
 				return {
+					kind: 'ok',
 					body: res.body,
-					contentType: res.headers.get('content-type') ?? undefined,
+					...(contentType ? { contentType } : {}),
 				}
 			},
 		}
@@ -1154,6 +1176,39 @@ describe('extension adapter safeguards', () => {
 		expect(failOut.kind).toBe('failed')
 		expect(server.paidCount).toBe(1)
 	})
+
+	test('expired download address (403) refreshes via poll with the same ticket id and only one paid submit', async () => {
+		const ledger = new Ledger(':memory:')
+		const files = new LocalFiles(join(dir, 'files'))
+		const alive = new Set([401])
+		const { provider } = makeProvider()
+
+		server.nextAnswer = 'accepts'
+		server.readMode = 'done'
+		server.expireFirstAsset = true
+		server.paidCount = 0
+		server.pollCalls = 0
+
+		const run = new Run({
+			ledger,
+			files,
+			providers: [provider],
+			machine: makeMachine(401, alive),
+			runId: 'run_refetch',
+			budget: { perRunNanoUsd: 10e9, perDayNanoUsd: 10e9, dayStart: 0 },
+			allowUnpriced: new Set(),
+			deadline: 1_090_000,
+		})
+		const req = {
+			model: 'mockext:draw',
+			input: { prompt: 'expired-url-test' },
+			take: 0,
+		}
+		const out = await run.generate(req)
+		expect(out.kind).toBe('done')
+		expect(server.paidCount).toBe(1)
+		expect(server.pollCalls).toBe(2)
+	})
 })
 
 // 3. Config loading, prefix rules, error reporting without line leaks, no auto-installs, and built CLI E2E
@@ -1373,6 +1428,20 @@ export default definePica({
 		)
 		expect(secondRun.code).toBe(0)
 		expect(server.paidCount).toBe(1)
+
+		// boards.db masks extension secrets even if a script mentions one in its prompt
+		const leakScript = `await generate('acme:draw', { prompt: 'token ${SECRET_VAL}' })`
+		const leakedRun = await runCli(
+			['run', '--code', '-'],
+			{},
+			{ stdin: leakScript },
+		)
+		expect(leakedRun.code).toBe(0)
+		const boardsRaw = readFileSync(join(dir, 'home', 'boards.db')).toString(
+			'latin1',
+		)
+		expect(boardsRaw).not.toContain(SECRET_VAL)
+		expect(boardsRaw).toContain('[secret]')
 	})
 
 	test('syntax and runtime errors in an extension report INVALID_CONFIG with file:line and never leak the line text', async () => {
