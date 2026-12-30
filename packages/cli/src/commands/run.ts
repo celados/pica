@@ -161,6 +161,7 @@ export default base.command(
 			emitNotice()
 			throw cause
 		} finally {
+			state.bench?.close?.()
 			state.recorder?.close()
 		}
 	},

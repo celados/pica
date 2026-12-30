@@ -95,5 +95,9 @@ export const hfVendor: Vendor = {
 	explainUnpriced: async () => 'provider could not price this request',
 	usdPerCredit: (raw) => asHiggsfieldAccount(raw).usdPerCredit,
 	isModelId: isValidHiggsfieldModel,
-	defaultCallUsd: () => null,
+	defaultCallUsd(model, usdPerCredit) {
+		return model.defaultCredits !== null && usdPerCredit !== null
+			? Number((model.defaultCredits * usdPerCredit).toFixed(6))
+			: null
+	},
 }

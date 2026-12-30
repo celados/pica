@@ -1,5 +1,6 @@
 import type {
 	CatalogManifest,
+	CatalogModel,
 	CatalogSnapshot,
 } from '@celados/pica-core/catalog'
 
@@ -182,7 +183,7 @@ function removeSupersededDbs(dir: string): void {
 	}
 }
 
-function isAlive(pid: number): boolean {
+export function isAlive(pid: number): boolean {
 	if (!Number.isInteger(pid) || pid <= 0) return false
 	try {
 		process.kill(pid, 0)
@@ -242,9 +243,125 @@ function backoffMsFor(failures: number): number {
 }
 
 const defaultUsdOf = (
-	model: CatalogSnapshot['models'][number],
+	model: CatalogModel,
 	vendors: readonly Vendor[],
-) => vendorOf(vendors, model.provider)?.defaultCallUsd(model) ?? null
+	rates: ReadonlyMap<string, number>,
+) =>
+	vendorOf(vendors, model.provider)?.defaultCallUsd(
+		model,
+		rates.get(model.provider) ?? null,
+	) ?? null
+
+/**
+ * Inserts catalog models into `models`, `model_schemas`, `model_fields`,
+ * `examples`, and `models_fts`. Shared by base snapshot builds and per-command
+ * derived catalogs for extensions.
+ */
+export function insertCatalogModels(
+	db: Database,
+	models: readonly CatalogModel[],
+	vendors: readonly Vendor[],
+	rates: ReadonlyMap<string, number> = new Map(),
+): void {
+	const insertModel = db.query(
+		`INSERT INTO models (
+			id, provider, name, description, task, category,
+			takes, makes, unit_price, unit, default_usd, default_credits, quotable, popularity_rank,
+			released_at, updated_at, retires_at, replacement, tags, family, kind, license
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	)
+	const insertSchema = db.query(
+		'INSERT INTO model_schemas (model, input_schema, output_schema) VALUES (?, ?, ?)',
+	)
+	const insertField = db.query(
+		`INSERT INTO model_fields (
+			model, dir, path, type, required, is_file,
+			default_value, enum_values, description
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	)
+	const insertExample = db.query(
+		'INSERT INTO examples (model, field, prompt, value) VALUES (?, ?, ?, ?)',
+	)
+	const insertFts = db.query(
+		'INSERT INTO models_fts (id, name, description, tags, examples) VALUES (?, ?, ?, ?, ?)',
+	)
+
+	for (const model of models) {
+		const tagsText = model.tags.length > 0 ? model.tags.join(',') : null
+		const defaultUsd = defaultUsdOf(model, vendors, rates)
+		const vendor = vendorOf(vendors, model.provider)
+		const hasRate = rates.has(model.provider)
+		const quotable =
+			model.quotable &&
+			!(
+				vendor !== undefined &&
+				vendor.models.length > 0 &&
+				model.defaultCredits !== null &&
+				defaultUsd === null &&
+				!hasRate
+			)
+		insertModel.run(
+			model.id,
+			model.provider,
+			model.name,
+			model.description,
+			model.task,
+			model.category,
+			model.takes.join(','),
+			model.makes.join(','),
+			model.unitPrice,
+			model.unit,
+			defaultUsd,
+			model.defaultCredits ?? null,
+			quotable ? 1 : 0,
+			model.popularityRank,
+			model.releasedAt,
+			model.updatedAt,
+			model.retiresAt ?? null,
+			model.replacement ?? null,
+			tagsText,
+			model.family,
+			model.kind,
+			model.license,
+		)
+
+		if (model.inputSchema) {
+			insertSchema.run(
+				model.id,
+				JSON.stringify(model.inputSchema),
+				model.outputSchema ? JSON.stringify(model.outputSchema) : null,
+			)
+		}
+
+		for (const field of model.fields) {
+			insertField.run(
+				model.id,
+				field.dir,
+				field.path,
+				field.type,
+				field.required ? 1 : 0,
+				field.isFile ? 1 : 0,
+				field.defaultValue,
+				field.enumValues,
+				field.description,
+			)
+		}
+
+		const exampleTexts: string[] = []
+		for (const ex of model.examples) {
+			insertExample.run(model.id, ex.field, ex.prompt, ex.value)
+			if (ex.prompt) exampleTexts.push(ex.prompt)
+		}
+
+		insertFts.run(
+			model.id,
+			model.name,
+			model.description,
+			model.tags.join(' '),
+			exampleTexts.join('\n'),
+		)
+	}
+}
 
 /**
  * Builds a complete SQLite catalog database in `dir` under a new name and
@@ -274,28 +391,6 @@ export function buildCatalogDbFile(
 		const insertMeta = db.query(
 			'INSERT INTO catalog_meta (key, value) VALUES (?, ?)',
 		)
-		const insertModel = db.query(
-			`INSERT INTO models (
-				id, provider, name, description, task, category,
-				takes, makes, unit_price, unit, default_usd, default_credits, quotable, popularity_rank,
-				released_at, updated_at, retires_at, replacement, tags, family, kind, license
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		)
-		const insertSchema = db.query(
-			'INSERT INTO model_schemas (model, input_schema, output_schema) VALUES (?, ?, ?)',
-		)
-		const insertField = db.query(
-			`INSERT INTO model_fields (
-				model, dir, path, type, required, is_file,
-				default_value, enum_values, description
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		)
-		const insertExample = db.query(
-			'INSERT INTO examples (model, field, prompt, value) VALUES (?, ?, ?, ?)',
-		)
-		const insertFts = db.query(
-			'INSERT INTO models_fts (id, name, description, tags, examples) VALUES (?, ?, ?, ?, ?)',
-		)
 
 		db.transaction(() => {
 			insertMeta.run('format_version', String(snapshot.version))
@@ -303,70 +398,7 @@ export function buildCatalogDbFile(
 			insertMeta.run('sha256', sha256)
 			insertMeta.run('generated_at', snapshot.generatedAt)
 			insertMeta.run('model_count', String(snapshot.models.length))
-
-			for (const model of snapshot.models) {
-				const tagsText = model.tags.length > 0 ? model.tags.join(',') : null
-				insertModel.run(
-					model.id,
-					model.provider,
-					model.name,
-					model.description,
-					model.task,
-					model.category,
-					model.takes.join(','),
-					model.makes.join(','),
-					model.unitPrice,
-					model.unit,
-					defaultUsdOf(model, vendors),
-					model.defaultCredits ?? null,
-					model.quotable ? 1 : 0,
-					model.popularityRank,
-					model.releasedAt,
-					model.updatedAt,
-					model.retiresAt ?? null,
-					model.replacement ?? null,
-					tagsText,
-					model.family,
-					model.kind,
-					model.license,
-				)
-
-				if (model.inputSchema) {
-					insertSchema.run(
-						model.id,
-						JSON.stringify(model.inputSchema),
-						model.outputSchema ? JSON.stringify(model.outputSchema) : null,
-					)
-				}
-
-				for (const field of model.fields) {
-					insertField.run(
-						model.id,
-						field.dir,
-						field.path,
-						field.type,
-						field.required ? 1 : 0,
-						field.isFile ? 1 : 0,
-						field.defaultValue,
-						field.enumValues,
-						field.description,
-					)
-				}
-
-				const exampleTexts: string[] = []
-				for (const ex of model.examples) {
-					insertExample.run(model.id, ex.field, ex.prompt, ex.value)
-					if (ex.prompt) exampleTexts.push(ex.prompt)
-				}
-
-				insertFts.run(
-					model.id,
-					model.name,
-					model.description,
-					model.tags.join(' '),
-					exampleTexts.join('\n'),
-				)
-			}
+			insertCatalogModels(db, snapshot.models, vendors)
 		})()
 
 		db.run(CATALOG_INDEXES)

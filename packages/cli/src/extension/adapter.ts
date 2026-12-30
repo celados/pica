@@ -667,6 +667,43 @@ function parsePrepared(prepared: PreparedRequest): {
 	return { model: prepared.model, input: prepared.input }
 }
 
+function isDefaultCallExample(
+	inputSchema: Record<string, unknown>,
+	example: Record<string, unknown> | undefined,
+): example is Record<string, unknown> {
+	if (!example) return false
+	const required = Array.isArray(inputSchema.required)
+		? inputSchema.required.filter((k): k is string => typeof k === 'string')
+		: []
+	const requiredSet = new Set(required)
+	const exampleKeys = Object.entries(example)
+		.filter(([, value]) => value !== undefined)
+		.map(([key]) => key)
+	if (exampleKeys.length !== requiredSet.size) return false
+	return exampleKeys.every((key) => requiredSet.has(key))
+}
+
+function evalModelPrice(
+	model: ExtensionModelDef,
+	input: Record<string, unknown>,
+): ExtensionPrice | null {
+	if (!model.price) return null
+	let raw: unknown
+	try {
+		raw = model.price({ input, files: {} })
+	} catch {
+		return null
+	}
+	if (!isRecord(raw) || !isBound(raw.bound)) return null
+	if ('credits' in raw && isNonNegativeFinite(raw.credits)) {
+		return { credits: raw.credits, bound: raw.bound }
+	}
+	if ('usd' in raw && isNonNegativeFinite(raw.usd)) {
+		return { usd: raw.usd, bound: raw.bound }
+	}
+	return null
+}
+
 function buildCatalogModel(
 	prefix: string,
 	model: ExtensionModelDef,
@@ -681,21 +718,17 @@ function buildCatalogModel(
 		model.example ? [model.example] : [],
 	)
 	const { takes, makes } = deriveMedia({ task, category: null, fields })
-	let defaultCredits: number | null = null
-	if (model.price && model.example) {
-		try {
-			const quoted = model.price({ input: model.example, files: {} })
-			if (
-				isRecord(quoted) &&
-				'credits' in quoted &&
-				isNonNegativeFinite(quoted.credits)
-			) {
-				defaultCredits = quoted.credits
-			}
-		} catch {
-			defaultCredits = null
-		}
-	}
+	const samplePrice = model.example
+		? evalModelPrice(model, model.example)
+		: null
+	const isDefault = isDefaultCallExample(model.input, model.example)
+	const defaultCredits =
+		isDefault && samplePrice && 'credits' in samplePrice
+			? samplePrice.credits
+			: null
+	const quotable =
+		typeof model.price === 'function' &&
+		(model.example === undefined || samplePrice !== null)
 	return {
 		id: `${prefix}:${model.id}`,
 		provider: prefix,
@@ -708,7 +741,7 @@ function buildCatalogModel(
 		unitPrice: null,
 		unit: null,
 		defaultCredits,
-		quotable: typeof model.price === 'function',
+		quotable,
 		popularityRank: null,
 		releasedAt: null,
 		updatedAt: null,
@@ -1311,6 +1344,20 @@ export function createExtensionVendor(
 		isModelId(bareId) {
 			return modelById.has(bareId) || /^[a-z0-9][a-z0-9._/-]*$/iu.test(bareId)
 		},
-		defaultCallUsd: () => null,
+		defaultCallUsd(model, usdPerCredit) {
+			const bareId = model.id.startsWith(`${def.prefix}:`)
+				? model.id.slice(def.prefix.length + 1)
+				: model.id
+			const found = modelById.get(bareId)
+			if (!found || !isDefaultCallExample(found.input, found.example)) {
+				return null
+			}
+			const quoted = evalModelPrice(found, found.example)
+			if (!quoted) return null
+			if ('usd' in quoted) return Number(quoted.usd.toFixed(6))
+			return usdPerCredit !== null
+				? Number((quoted.credits * usdPerCredit).toFixed(6))
+				: null
+		},
 	}
 }

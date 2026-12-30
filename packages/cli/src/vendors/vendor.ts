@@ -55,7 +55,10 @@ export type Vendor = {
 	/** Whether a bare model id (after `<prefix>:`) has a valid shape for this vendor. */
 	isModelId(bareId: string): boolean
 	/** Default single-call USD cost when indexing a catalog snapshot, or null. */
-	defaultCallUsd(model: CatalogModel): number | null
+	defaultCallUsd(
+		model: CatalogModel,
+		usdPerCredit: number | null,
+	): number | null
 }
 
 export function vendorOf(
