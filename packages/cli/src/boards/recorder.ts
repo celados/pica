@@ -1,4 +1,3 @@
-import { canonical } from '@celados/pica-core/canonical'
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
@@ -21,6 +20,14 @@ import {
 	resolveBoardRoot,
 	type BoardStoreOptions,
 } from './store.ts'
+
+// The detached reader has no access to configuration or resolved secrets.
+// Redact while those are in scope, keeping the original inputs for identity.
+function displayParams(params: Record<string, unknown>) {
+	return JSON.stringify(params, (_, value: unknown) =>
+		typeof value === 'string' ? mask(value) : value,
+	)
+}
 
 type RecorderOptions = {
 	command: 'plan' | 'run'
@@ -59,6 +66,7 @@ type RecordedNodeEntry = {
 export class TraceRecorder {
 	#store: BoardStore | null = null
 	#traceId: string | null = null
+	readonly boardId: string | null = null
 	#disabled = false
 	#notice: string | null = null
 	readonly #command: 'plan' | 'run'
@@ -80,10 +88,11 @@ export class TraceRecorder {
 			this.#store = store
 			const now = this.#now()
 			const board = store.ensureBoard(root, name, now)
+			this.boardId = board.id
 			const trace = store.startTrace({
 				boardId: board.id,
 				command: options.command,
-				code: options.code,
+				code: mask(options.code),
 				codeSha256: this.#codeSha256,
 				cwd,
 				perRunNanoUsd: options.perRunNanoUsd,
@@ -147,11 +156,11 @@ export class TraceRecorder {
 				seq: args.seq,
 				model: args.model,
 				take: args.take,
-				paramsJson: canonical(args.params),
+				paramsJson: displayParams(args.params),
 				statement: args.statement,
 				line: args.line,
 				variable: args.variable,
-				title: args.title,
+				title: args.title === null ? null : mask(args.title),
 				planKind: args.planKind,
 				quoteNanoUsd: args.quoteNanoUsd,
 				quoteBound: args.quoteBound,
@@ -185,11 +194,11 @@ export class TraceRecorder {
 			this.#store.updateNodeOrigin({
 				traceId: this.#traceId,
 				seq: args.seq,
-				paramsJson: canonical(args.params),
+				paramsJson: displayParams(args.params),
 				statement: args.statement,
 				line: args.line,
 				variable: args.variable,
-				title: args.title,
+				title: args.title === null ? null : mask(args.title),
 			})
 		} catch (error) {
 			this.#fail(error)

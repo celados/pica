@@ -68,6 +68,20 @@ const higgsfield = (breaks: string, find: string, put: string): Mutant => ({
 const FORGET = `ledger.refused(attempt.id, { kind: 'busy', message: '' }, attempt, 0)`
 
 const MUTANTS: Mutant[] = [
+	{
+		breaks: 'live: server opens a writable ledger',
+		file: 'cli/src/live/read.ts',
+		test: 'cli/test/live-access.test.ts',
+		find: 'readonly: true',
+		put: 'readwrite: true',
+	},
+	{
+		breaks: 'live: any file hash can be read without a board reference',
+		file: 'cli/src/live/file.ts',
+		test: 'cli/test/live-access.test.ts',
+		find: 'const access = files.get(hash)',
+		put: "const access = files.get(hash) ?? {media:{type:'image/png'},local:null}",
+	},
 	ledger(
 		'given up attempts stop counting as spent',
 		'FROM attempts WHERE ${where}`',
@@ -346,6 +360,7 @@ const MUTANTS: Mutant[] = [
 								: {}),
 						})
 					: null
+			if (recorder) await options.onTrace?.(recorder)
 			const run = bench.run({
 				runId,
 				onAttempt: (attempt) => {

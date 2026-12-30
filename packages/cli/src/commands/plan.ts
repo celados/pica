@@ -10,6 +10,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import * as v from 'valibot'
 
+import { link } from '../live/link.ts'
 import {
 	createPlanHost,
 	finishPlanTrace,
@@ -122,9 +123,11 @@ export default base.command(
 		}
 
 		await finishPlanTrace(state, facts.error)
+		const url = await link(state.recorder ?? null, (line) => io.notice(line))
 
 		// Real error (not our early-stop signal): report as an error just like `run`.
 		if (facts.error && state.stopped === null) {
+			if (url) io.notice('Live: ' + url)
 			emitNotice()
 			return settle(facts, io, reply)
 		}
@@ -138,6 +141,7 @@ export default base.command(
 			for (const warning of facts.warnings) io.warn(warning)
 		}
 
-		return formatPlanReport(state)
+		const report = formatPlanReport(state)
+		return url ? report + 'Live: ' + url + '\n' : report
 	},
 )

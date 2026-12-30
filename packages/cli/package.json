@@ -7,7 +7,7 @@
 	},
 	"type": "module",
 	"scripts": {
-		"build": "vp build && chmod +x dist/pica"
+		"build": "bun run --cwd ../live build && vp build && chmod +x dist/pica"
 	},
 	"dependencies": {
 		"@celados/argc": "^20.0.0",

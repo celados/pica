@@ -102,13 +102,13 @@ export function defaultBoardName(root: string): string {
 /** Recognizes running, killed, or ended traces (live-review §5). */
 export function traceStatus(
 	trace: Pick<TraceRecord, 'endedAt' | 'endReason' | 'pid'>,
-	isAlive: (pid: number) => boolean = defaultIsAlive,
+	alive: (pid: number) => boolean = isAlive,
 ): 'running' | 'killed' | EndReason {
 	if (trace.endReason !== null) return trace.endReason
-	return isAlive(trace.pid) ? 'running' : 'killed'
+	return alive(trace.pid) ? 'running' : 'killed'
 }
 
-function defaultIsAlive(pid: number): boolean {
+export function isAlive(pid: number): boolean {
 	try {
 		process.kill(pid, 0)
 		return true
@@ -485,6 +485,40 @@ export class BoardStore {
 			)
 			.get(root, name)
 		return row ? boardOf(row) : null
+	}
+
+	dataVersion(): number {
+		return this.#db
+			.query<{ data_version: number }, []>('PRAGMA data_version')
+			.get()!.data_version
+	}
+
+	active(): boolean {
+		return this.#db
+			.query<{ pid: number }, []>(
+				'SELECT DISTINCT pid FROM trace WHERE end_reason IS NULL',
+			)
+			.all()
+			.some((row) => isAlive(row.pid))
+	}
+
+	latest(boardId: string): string | null {
+		return (
+			this.#db
+				.query<{ id: string }, [string]>(
+					'SELECT id FROM trace WHERE board_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1',
+				)
+				.get(boardId)?.id ?? null
+		)
+	}
+
+	page(boardId: string, traceId: string) {
+		const row = this.#db
+			.query<TraceRow & { name: string }, [string, string]>(
+				'SELECT t.*, b.name FROM trace t JOIN board b ON b.id=t.board_id WHERE b.id=? AND t.id=?',
+			)
+			.get(boardId, traceId)
+		return row ? { ...traceOf(row), name: row.name } : null
 	}
 
 	traces(boardId: string): TraceRecord[] {

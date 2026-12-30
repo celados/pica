@@ -4,6 +4,7 @@
 		"noUncheckedIndexedAccess": true,
 		"noFallthroughCasesInSwitch": true
 	},
+	"exclude": ["packages/live/src/**/*"],
 	"include": [
 		"packages/*/src/**/*",
 		"packages/*/test/**/*",

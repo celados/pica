@@ -1,0 +1,603 @@
+:root {
+	--table: #fff;
+	--card: #f4f4f4;
+	--pop: #fff;
+	--well: #f4f4f4;
+	--ink: #1a1a1a;
+	--soft: #666;
+	--line: #dedede;
+	--edge: #bdbdbd;
+
+	--print: 0 0 0 1px #00000017, 0 2px 8px #0000000f;
+	--h: 140px;
+	color-scheme: light;
+	font:
+		14px/1.5 -apple-system,
+		'PingFang SC',
+		'Helvetica Neue',
+		sans-serif;
+}
+* {
+	box-sizing: border-box;
+}
+body {
+	margin: 0;
+	background: var(--table);
+	color: var(--ink);
+	font-variant-numeric: tabular-nums;
+	min-height: 100dvh;
+	padding-bottom: 120px;
+}
+button {
+	font: inherit;
+	color: inherit;
+	cursor: pointer;
+	border: 0;
+	background: none;
+	padding: 0;
+}
+:focus-visible {
+	outline: 2px solid var(--ink);
+	outline-offset: 3px;
+	border-radius: 4px;
+}
+h1,
+h2,
+p {
+	margin: 0;
+}
+
+header.page {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	gap: 12px 32px;
+	padding: 28px 32px 16px;
+}
+.status {
+	color: var(--soft);
+	margin-top: 2px;
+}
+.status b {
+	color: var(--ink);
+	font-weight: 500;
+}
+.money {
+	margin-left: auto;
+	text-align: right;
+}
+.money strong {
+	font-size: 22px;
+	font-weight: 600;
+	line-height: 1.3;
+	display: block;
+}
+.money span {
+	color: var(--soft);
+}
+
+main {
+	overflow-x: auto;
+	padding: 8px 32px 24px;
+}
+#flow {
+	position: relative;
+	transition: height 0.5s;
+}
+#flow > * {
+	position: absolute;
+	left: 0;
+	top: 0;
+	transition:
+		transform 0.55s cubic-bezier(0.3, 0.8, 0.3, 1),
+		opacity 0.25s;
+}
+#flow > .new {
+	animation: appear 0.4s 0.15s both;
+}
+@keyframes appear {
+	from {
+		opacity: 0;
+	}
+}
+#edges {
+	overflow: visible;
+	pointer-events: none;
+	width: 1px;
+	height: 1px;
+}
+#edges path {
+	fill: none;
+	stroke: var(--edge);
+	stroke-width: 1.5;
+	transition:
+		d 0.55s cubic-bezier(0.3, 0.8, 0.3, 1),
+		stroke 0.15s,
+		opacity 0.25s;
+}
+#edges path.live {
+	stroke-dasharray: 5 5;
+	animation: run 0.6s linear infinite;
+	stroke: var(--ink);
+}
+
+@keyframes run {
+	to {
+		stroke-dashoffset: -10;
+	}
+}
+
+.head {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	white-space: nowrap;
+	line-height: 20px;
+}
+.head b {
+	font-size: 15px;
+	font-weight: 600;
+}
+.head span {
+	color: var(--soft);
+	font-size: 13px;
+}
+.head .sub {
+	max-width: 420px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.input {
+	width: 72px;
+	font-size: 13px;
+	line-height: 1.35;
+	color: var(--soft);
+	white-space: nowrap;
+}
+.input img {
+	display: block;
+	width: 72px;
+	height: 72px;
+	object-fit: cover;
+	border-radius: 3px;
+	box-shadow: var(--print);
+	margin-bottom: 7px;
+}
+
+.script {
+	position: fixed;
+	z-index: 8;
+	inset: 0 0 0 auto;
+	width: min(520px, 100vw);
+	background: var(--pop);
+	box-shadow: -10px 0 40px #0002;
+	display: flex;
+	flex-direction: column;
+}
+.script header {
+	padding: 16px 20px;
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+.script header b {
+	font-size: 15px;
+	font-weight: 600;
+}
+
+.script p {
+	padding: 0 20px 14px;
+	color: var(--soft);
+	font-size: 13px;
+}
+.script .code {
+	overflow: auto;
+	padding: 0 8px 120px;
+	flex: 1;
+}
+.script pre {
+	margin: 0;
+	padding: 7px 12px;
+	border-radius: 8px;
+	font:
+		12.5px/1.65 ui-monospace,
+		Menlo,
+		'PingFang SC',
+		monospace;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	border-left: 3px solid transparent;
+}
+@media (min-width: 1180px) {
+	.coding header.page,
+	.coding main {
+		margin-right: 520px;
+	}
+}
+.frame {
+	position: relative;
+	width: 100%;
+	height: var(--h);
+	border-radius: 3px;
+	background: var(--table);
+}
+.status button {
+	color: var(--ink);
+	text-decoration: underline;
+	text-decoration-color: var(--line);
+	text-underline-offset: 3px;
+	margin-left: 12px;
+}
+.frame .open {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	overflow: hidden;
+	border-radius: 3px;
+	text-align: left;
+}
+.frame img,
+.frame video {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	box-shadow: var(--print);
+	background: var(--card);
+}
+.shot[data-s='done'] .open {
+	box-shadow: var(--print);
+}
+.blank {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 10px 12px;
+	background: var(--card);
+	border-radius: 3px;
+	font-size: 13px;
+	line-height: 1.45;
+}
+.blank p {
+	color: var(--soft);
+	display: -webkit-box;
+	-webkit-line-clamp: 4;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+.shot[data-s='planned'] .blank,
+.shot[data-s='waiting'] .blank {
+	background: var(--table);
+	box-shadow: inset 0 0 0 1px var(--line);
+}
+.blank .now {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 2px 8px;
+	white-space: nowrap;
+}
+.blank .now b {
+	font-size: 20px;
+	font-weight: 500;
+	line-height: 1;
+}
+.blank .now span {
+	color: var(--soft);
+}
+.shot[data-s='running'] .blank::after {
+	content: '';
+	position: absolute;
+	right: 14px;
+	bottom: 15px;
+	width: 8px;
+	height: 8px;
+	border-radius: 9px;
+	background: var(--ink);
+	animation: beat 1.6s ease-in-out infinite;
+}
+@keyframes beat {
+	50% {
+		opacity: 0.15;
+	}
+}
+.shot[data-s='failed'] .blank p {
+	color: var(--ink);
+	-webkit-line-clamp: 5;
+}
+.shot.fresh img,
+.shot.fresh video {
+	animation: develop 1.1s cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+@keyframes develop {
+	from {
+		filter: grayscale(1) contrast(0.15) brightness(1.5);
+	}
+	40% {
+		filter: grayscale(1) contrast(0.6) brightness(1.2);
+	}
+	to {
+		filter: none;
+	}
+}
+
+.cap {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 8px;
+	margin-top: 7px;
+	font-size: 13px;
+	line-height: 1.4;
+	white-space: nowrap;
+}
+.cap .m {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.cap .c {
+	color: var(--soft);
+}
+.cap .m {
+	margin-right: auto;
+}
+dialog {
+	border: 0;
+	padding: 0;
+	margin: 0;
+	width: 100vw;
+	height: 100dvh;
+	max-width: none;
+	max-height: none;
+	background: var(--table);
+	color: var(--ink);
+}
+.look {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 320px;
+	height: 100dvh;
+}
+.stage {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	padding: 20px 24px 16px;
+	background: var(--well);
+	min-height: 0;
+}
+.view {
+	flex: 1;
+	min-height: 0;
+	display: grid;
+	gap: 18px;
+	place-items: center;
+	align-content: center;
+}
+.film {
+	display: flex;
+	gap: 8px;
+	justify-content: center;
+	margin-top: 14px;
+	min-height: 46px;
+}
+.film button {
+	height: 46px;
+	min-width: 32px;
+	border-radius: 3px;
+	overflow: hidden;
+	opacity: 0.55;
+	position: relative;
+}
+.film button[aria-current='true'] {
+	opacity: 1;
+	box-shadow:
+		0 0 0 2px var(--table),
+		0 0 0 4px var(--ink);
+}
+.film img {
+	height: 100%;
+	display: block;
+}
+.side {
+	padding: 20px 24px;
+	display: flex;
+	flex-direction: column;
+	gap: 18px;
+	overflow: auto;
+}
+.side .top {
+	display: flex;
+	gap: 8px;
+	align-items: center;
+}
+
+.side h2 {
+	font-size: 17px;
+	font-weight: 600;
+}
+.side .words {
+	font-size: 14px;
+	line-height: 1.6;
+}
+.side dl {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	gap: 5px 18px;
+	margin: 0;
+	font-size: 13px;
+}
+.side dt {
+	color: var(--soft);
+}
+.side dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+	header.page {
+		padding: 20px 16px 16px;
+	}
+	main {
+		padding-inline: 16px;
+	}
+	.money {
+		margin-left: 0;
+		text-align: left;
+	}
+	.look {
+		grid-template-columns: 1fr;
+		grid-template-rows: minmax(0, 1fr) auto;
+		overflow: auto;
+	}
+	.stage {
+		min-height: 58dvh;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		animation: none !important;
+		transition: none !important;
+	}
+}
+h1 {
+	font-size: 22px;
+	font-weight: 600;
+	line-height: 1.3;
+	overflow-wrap: anywhere;
+}
+a {
+	color: inherit;
+	text-underline-offset: 3px;
+}
+.head b,
+.input,
+.input span,
+.cap .c {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.head b {
+	flex-shrink: 0;
+	max-width: 100%;
+}
+.input span {
+	display: block;
+}
+.input {
+	overflow: visible;
+}
+.frame,
+.open,
+.shot {
+	transition:
+		width 0.55s cubic-bezier(0.3, 0.8, 0.3, 1),
+		height 0.55s cubic-bezier(0.3, 0.8, 0.3, 1);
+}
+.shot[data-s='trouble'] .blank p,
+.shot[data-s='failed'] .blank p,
+.shot[data-s='unknown'] .blank p {
+	display: block;
+	overflow: auto;
+	overflow-wrap: anywhere;
+}
+.blank p {
+	overflow-wrap: anywhere;
+}
+.blank .now {
+	white-space: normal;
+	font-size: 12px;
+}
+.cap {
+	flex-wrap: nowrap;
+}
+.cap .c {
+	flex-shrink: 0;
+	max-width: 100%;
+}
+.cap .t {
+	margin-left: auto;
+}
+.view img,
+.view video {
+	max-width: 100%;
+	max-height: 100%;
+	border-radius: 3px;
+	box-shadow: var(--print);
+	object-fit: contain;
+	min-height: 0;
+	min-width: 0;
+}
+.view {
+	grid-template-rows: minmax(0, 1fr);
+	grid-template-columns: minmax(0, 1fr);
+}
+.view pre {
+	white-space: pre-wrap;
+	overflow: auto;
+	max-height: 100%;
+	max-width: 100%;
+}
+.film {
+	overflow: auto;
+	padding: 5px;
+	min-height: 56px;
+	justify-content: safe center;
+}
+.film button {
+	flex-shrink: 0;
+}
+.side .top,
+.script header {
+	justify-content: space-between;
+}
+.side .top {
+	flex-wrap: wrap;
+}
+.side {
+	overflow-wrap: anywhere;
+}
+.count {
+	position: absolute;
+	bottom: 6px;
+	right: 6px;
+	background: #0009;
+	color: #fff;
+	border-radius: 5px;
+	padding: 1px 6px;
+	font-size: 12px;
+}
+.status a {
+	margin-left: 12px;
+}
+.frame .open:focus-visible {
+	outline-offset: 3px;
+}
+.script pre {
+	counter-increment: line;
+	padding-block: 0;
+}
+.script pre::before {
+	content: counter(line);
+	display: inline-block;
+	min-width: 3ch;
+	margin-right: 12px;
+	color: #999;
+	user-select: none;
+	text-align: right;
+}
+.script .code {
+	counter-reset: line;
+}
+
+.input img[hidden] {
+	display: none;
+}
+.script header button,
+.side .top button {
+	padding-inline: 12px;
+	min-width: 36px;
+}
