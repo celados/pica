@@ -1,10 +1,12 @@
 import type { Database } from 'bun:sqlite'
 
-import type { PicaConfig } from './config/define.ts'
+import type { Vendor, VendorAccount } from './vendors/vendor.ts'
 
 import { providersOf } from './bench.ts'
 import { mask } from './secrets.ts'
 import { ACCOUNTS_TABLE_SQL } from './tables.ts'
+import { BUILTIN_VENDORS } from './vendors/builtins.ts'
+import { requireVendor } from './vendors/vendor.ts'
 
 const READ_TIMEOUT_MS = 20_000
 
@@ -22,13 +24,17 @@ type AccountRow = {
 }
 
 /** Asks every account at once. One that cannot answer is a row that says why. */
-export async function readAccounts(config: PicaConfig): Promise<AccountRow[]> {
+export async function readAccounts(
+	config: { readonly providers: readonly VendorAccount[] },
+	vendors: readonly Vendor[] = BUILTIN_VENDORS,
+): Promise<AccountRow[]> {
 	const signal = AbortSignal.timeout(READ_TIMEOUT_MS)
 	const seen = new Map<string, number>()
-	const providers = providersOf(config)
+	const providers = providersOf(config, vendors)
 	return await Promise.all(
 		config.providers.map(async (each, index): Promise<AccountRow> => {
 			const provider = providers[index]!
+			const vendor = requireVendor(vendors, each.kind)
 			const priority = (seen.get(each.kind) ?? 0) + 1
 			seen.set(each.kind, priority)
 			const left = await provider.balance(signal)
@@ -41,7 +47,7 @@ export async function readAccounts(config: PicaConfig): Promise<AccountRow[]> {
 				plan: ok?.plan ?? null,
 				balance_usd: ok?.usd ?? null,
 				credits: ok?.credits ?? null,
-				usd_per_credit: each.kind === 'hf' ? each.usdPerCredit : null,
+				usd_per_credit: vendor.usdPerCredit(each),
 				state:
 					left.kind === 'ok'
 						? 'ready'
