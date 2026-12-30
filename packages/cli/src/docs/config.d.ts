@@ -23,6 +23,9 @@
  * })
  * ```
  *
+ * A key may also be the value itself, for example from a file Git ignores:
+ * `import { k } from './.secret.ts'`. Pica never prints it.
+ *
  * With Higgsfield, two accounts of it here:
  *
  * ```ts
@@ -36,7 +39,7 @@
 
 /** A fal account, with your own key. */
 export declare function fal(account: {
-	/** A reference, never the key: `env:NAME`, `file:<path>` or `latch://…`. */
+	/** `env:NAME`, `file:<path>`, `latch://…`, or the key itself. */
 	apiKey: string
 	/**
 	 * Names the account in the ledger, `main` by default. A job is only read back
@@ -68,9 +71,9 @@ export declare function higgsfield(account: {
 export declare function r2(storage: {
 	accountId: string
 	bucket: string
-	/** A reference, never the key: `env:NAME`, `file:<path>` or `latch://…`. */
+	/** `env:NAME`, `file:<path>`, `latch://…`, or the key itself. */
 	accessKeyId: string
-	/** A reference, never the key: `env:NAME`, `file:<path>` or `latch://…`. */
+	/** `env:NAME`, `file:<path>`, `latch://…`, or the key itself. */
 	secretAccessKey: string
 	/** Optional key prefix inside the bucket. */
 	prefix?: string
