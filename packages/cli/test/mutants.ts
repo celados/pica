@@ -146,11 +146,14 @@ const MUTANTS: Mutant[] = [
 		"? 'it is done; for another draw, pass a different take'",
 		'? null',
 	),
-	ledger(
-		'an equal request being sent is not noticed',
-		'.get(canonical(wire), id) !== null',
-		'.get(canonical(wire), id) === undefined',
-	),
+	{
+		// The simulation meets this race only when the machine is busy.
+		breaks: 'an equal request being sent is not noticed',
+		file: 'cli/src/ledger/ledger.ts',
+		test: 'cli/test/ledger.test.ts',
+		find: '.get(canonical(wire), id) !== null',
+		put: '.get(canonical(wire), id) === undefined',
+	},
 	ledger(
 		'refetch: a stale draft refresh overwrites a newer draft',
 		"WHERE id = ? AND state = 'delivering' AND draft = ?`",
