@@ -16,6 +16,20 @@ type Mutant = {
 }
 
 const SIMULATION = 'cli/test/run.oracle.test.ts'
+const GRAPH_ORACLE = 'cli/test/graph.oracle.test.ts'
+
+const graph = (
+	breaks: string,
+	file: string,
+	find: string,
+	put: string,
+): Mutant => ({
+	breaks: `graph: ${breaks}`,
+	file,
+	test: GRAPH_ORACLE,
+	find,
+	put,
+})
 
 const ledger = (breaks: string, find: string, put: string): Mutant => ({
 	breaks,
@@ -264,6 +278,36 @@ const MUTANTS: Mutant[] = [
 		'something is awaited after the gate',
 		'turn.send(wire)\n',
 		'turn.send(wire)\n		await null\n',
+	),
+	graph(
+		'provenance enters the job id',
+		'cli/src/script/host.ts',
+		'request = { model, input: resolved.input, take }',
+		'request = { model, input: resolved.recorded, take }',
+	),
+	graph(
+		'provenance leaks onto resolved input file refs',
+		'cli/src/script/common.ts',
+		'input: { $file: value.$file },\n\t\t\trecorded: recordedFile(source, value.$file),',
+		'input: { $file: value.$file, $source: source },\n\t\t\trecorded: recordedFile(source, value.$file),',
+	),
+	graph(
+		'a failing boards.db stops a run',
+		'cli/src/boards/recorder.ts',
+		'\t\t\tthis.#traceId = trace.id\n\t\t} catch (error) {\n\t\t\tthis.#fail(error)\n\t\t}',
+		'\t\t\tthis.#traceId = trace.id\n\t\t} catch (error) {\n\t\t\tthrow error\n\t\t}',
+	),
+	graph(
+		'guest drops file provenance on returned files',
+		'cli/src/script/guest.ts',
+		'if(x.$source)__sources.set(f,x.$source)',
+		'if(false)__sources.set(f,x.$source)',
+	),
+	graph(
+		'duplicate requests create duplicate nodes',
+		'cli/src/script/host.ts',
+		'if (existingSeq !== undefined) {',
+		'if (false && existingSeq !== undefined) {',
 	),
 ]
 

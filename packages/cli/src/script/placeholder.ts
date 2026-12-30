@@ -4,10 +4,16 @@
 // a trap node that stops `pica plan` cleanly when read by the script.
 import type { Model } from '@celados/pica-core/types'
 
-import { isRecord } from '@celados/pica-core/pointer'
+import { isRecord, pointerOf } from '@celados/pica-core/pointer'
 
 export type PlanNode =
-	| { kind: 'file'; id: string; path: string; extraFields: string[] }
+	| {
+			kind: 'file'
+			id: string
+			path: string
+			pointer: string
+			extraFields: string[]
+	  }
 	| { kind: 'trap'; path: string }
 	| { kind: 'object'; path: string; props: Record<string, PlanNode> }
 	| { kind: 'array'; path: string; items: PlanNode[] }
@@ -210,13 +216,18 @@ export function buildPlaceholders(
 	const placeholderIds: string[] = []
 	let hasUnknownAssetCount = false
 
-	function makeFile(schema: Record<string, unknown>, path: string): PlanNode {
+	function makeFile(
+		schema: Record<string, unknown>,
+		path: string,
+		segments: readonly (string | number)[],
+	): PlanNode {
 		const id = nextId()
 		placeholderIds.push(id)
 		const node: PlanNode = {
 			kind: 'file',
 			id,
 			path,
+			pointer: pointerOf(segments),
 			extraFields: fileExtraFields(schema),
 		}
 		assetNodes.push(node)
@@ -228,11 +239,12 @@ export function buildPlaceholders(
 		path: string,
 		fieldName: string,
 		depth: number,
+		segments: readonly (string | number)[],
 	): PlanNode {
 		if (depth > MAX_DEPTH || !isRecord(raw)) return { kind: 'trap', path }
 		const node = unwrapNullable(raw)
 		if (!node) return { kind: 'trap', path }
-		if (node.format === 'file') return makeFile(node, path)
+		if (node.format === 'file') return makeFile(node, path, segments)
 		if (node.type === 'array') {
 			if (!isRecord(node.items) || !hasFileDescendant(node.items, depth + 1))
 				return { kind: 'trap', path }
@@ -246,14 +258,18 @@ export function buildPlaceholders(
 			if (count.kind === 'known') {
 				const items: PlanNode[] = []
 				for (let i = 0; i < count.count; i += 1) {
-					items.push(build(node.items, `${path}[${i}]`, '', depth + 1))
+					items.push(
+						build(node.items, `${path}[${i}]`, '', depth + 1, [...segments, i]),
+					)
 				}
 				return { kind: 'array', path, items }
 			}
 			hasUnknownAssetCount = true
 			const guaranteed: PlanNode[] = []
 			for (let i = 0; i < count.guaranteed; i += 1) {
-				guaranteed.push(build(node.items, `${path}[${i}]`, '', depth + 1))
+				guaranteed.push(
+					build(node.items, `${path}[${i}]`, '', depth + 1, [...segments, i]),
+				)
 			}
 			return { kind: 'unknown-array', path, guaranteed }
 		}
@@ -267,14 +283,17 @@ export function buildPlaceholders(
 				return { kind: 'trap', path }
 			const props: Record<string, PlanNode> = {}
 			for (const [key, child] of Object.entries(node.properties)) {
-				props[key] = build(child, `${path}.${key}`, key, depth + 1)
+				props[key] = build(child, `${path}.${key}`, key, depth + 1, [
+					...segments,
+					key,
+				])
 			}
 			return { kind: 'object', path, props }
 		}
 		return { kind: 'trap', path }
 	}
 
-	const result = build(root, 'result', '', 0)
+	const result = build(root, 'result', '', 0, [])
 	const assets: PlanNode = hasUnknownAssetCount
 		? { kind: 'unknown-array', path: 'assets', guaranteed: assetNodes }
 		: { kind: 'array', path: 'assets', items: assetNodes }

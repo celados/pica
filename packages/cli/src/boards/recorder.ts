@@ -1,0 +1,286 @@
+import { canonical } from '@celados/pica-core/canonical'
+import { createHash } from 'node:crypto'
+import { join } from 'node:path'
+
+import type { Ledger } from '../ledger/ledger.ts'
+import type {
+	EndReason,
+	FingerprintNode,
+	RunNodeOutcome,
+	StoppedAt,
+} from './fingerprint.ts'
+import type { NodeRecord } from './store.ts'
+
+import { dataDir } from '../paths.ts'
+import { mask } from '../secrets.ts'
+import { traceFingerprint } from './fingerprint.ts'
+import {
+	BoardStore,
+	defaultBoardName,
+	resolveBoardRoot,
+	type BoardStoreOptions,
+} from './store.ts'
+
+type RecorderOptions = {
+	command: 'plan' | 'run'
+	code: string
+	cwd: string
+	projectConfigPath: string | null
+	boardName?: string | undefined
+	runId: string | null
+	pid?: number
+	now?: () => number
+	dbPath?: string
+	storeOptions?: BoardStoreOptions
+}
+
+type RecordedNodeEntry = {
+	seq: number
+	model: string
+	take: number
+	params: Record<string, unknown>
+	planKind: NodeRecord['planKind']
+	quoteNanoUsd: number | null
+	quoteBound: NodeRecord['quoteBound']
+	unpricedReason: string | null
+	dependsOnUpstream: boolean
+	jobId: string | null
+	attemptId: string | null
+}
+
+/**
+ * Fault-tolerant trace recorder for `boards.db`.
+ * Every operation swallows storage errors, disables further writes, and stores
+ * at most one masked notice line so recording can never affect `plan` or `run`.
+ */
+export class TraceRecorder {
+	#store: BoardStore | null = null
+	#traceId: string | null = null
+	#disabled = false
+	#notice: string | null = null
+	readonly #command: 'plan' | 'run'
+	readonly #codeSha256: string
+	readonly #now: () => number
+	readonly #nodes = new Map<number, RecordedNodeEntry>()
+
+	constructor(options: RecorderOptions) {
+		this.#command = options.command
+		this.#codeSha256 = createHash('sha256').update(options.code).digest('hex')
+		this.#now = options.now ?? (() => Date.now())
+		try {
+			const dbPath = options.dbPath ?? join(dataDir(), 'boards.db')
+			const root = resolveBoardRoot(options.cwd, options.projectConfigPath)
+			const custom = options.boardName?.trim()
+			const name = custom || defaultBoardName(root)
+			const store = new BoardStore(dbPath, options.storeOptions)
+			this.#store = store
+			const now = this.#now()
+			const board = store.ensureBoard(root, name, now)
+			const trace = store.startTrace({
+				boardId: board.id,
+				command: options.command,
+				code: options.code,
+				codeSha256: this.#codeSha256,
+				runId: options.runId,
+				pid: options.pid ?? process.pid,
+				startedAt: now,
+			})
+			this.#traceId = trace.id
+		} catch (error) {
+			this.#fail(error)
+		}
+	}
+
+	/** At most one notice line if `boards.db` could not be opened or written. */
+	get notice(): string | null {
+		return this.#notice
+	}
+
+	/** The recorded trace id, or null when recording was disabled. */
+	get traceId(): string | null {
+		return this.#traceId
+	}
+
+	recordNode(args: {
+		seq: number
+		model: string
+		take: number
+		params: Record<string, unknown>
+		statement: number | null
+		line: number | null
+		variable: string | null
+		title: string | null
+		planKind: NodeRecord['planKind']
+		quoteNanoUsd: number | null
+		quoteBound: NodeRecord['quoteBound']
+		unpricedReason: string | null
+		dependsOnUpstream: boolean
+		jobId: string | null
+		attemptId: string | null
+	}): void {
+		if (this.#disabled || !this.#store || !this.#traceId) return
+		this.#nodes.set(args.seq, {
+			seq: args.seq,
+			model: args.model,
+			take: args.take,
+			params: args.params,
+			planKind: args.planKind,
+			quoteNanoUsd: args.quoteNanoUsd,
+			quoteBound: args.quoteBound,
+			unpricedReason: args.unpricedReason,
+			dependsOnUpstream: args.dependsOnUpstream,
+			jobId: args.jobId,
+			attemptId: args.attemptId,
+		})
+		try {
+			this.#store.recordNode({
+				traceId: this.#traceId,
+				seq: args.seq,
+				model: args.model,
+				take: args.take,
+				paramsJson: canonical(args.params),
+				statement: args.statement,
+				line: args.line,
+				variable: args.variable,
+				title: args.title,
+				planKind: args.planKind,
+				quoteNanoUsd: args.quoteNanoUsd,
+				quoteBound: args.quoteBound,
+				unpricedReason: args.unpricedReason,
+				dependsOnUpstream: args.dependsOnUpstream,
+				jobId: args.jobId,
+				attemptId: args.attemptId,
+			})
+		} catch (error) {
+			this.#fail(error)
+		}
+	}
+
+	updateNodeAttempt(args: {
+		seq: number
+		jobId: string | null
+		attemptId: string | null
+		quoteNanoUsd?: number | null
+		quoteBound?: NodeRecord['quoteBound']
+	}): void {
+		if (this.#disabled || !this.#store || !this.#traceId) return
+		const entry = this.#nodes.get(args.seq)
+		if (entry) {
+			if (args.jobId !== null) entry.jobId = args.jobId
+			if (args.attemptId !== null) entry.attemptId = args.attemptId
+			if (args.quoteNanoUsd !== undefined && args.quoteNanoUsd !== null)
+				entry.quoteNanoUsd = args.quoteNanoUsd
+			if (args.quoteBound !== undefined && args.quoteBound !== null)
+				entry.quoteBound = args.quoteBound
+		}
+		try {
+			this.#store.updateNodeAttempt({
+				traceId: this.#traceId,
+				seq: args.seq,
+				jobId: args.jobId,
+				attemptId: args.attemptId,
+				...(args.quoteNanoUsd !== undefined
+					? { quoteNanoUsd: args.quoteNanoUsd }
+					: {}),
+				...(args.quoteBound !== undefined
+					? { quoteBound: args.quoteBound }
+					: {}),
+			})
+		} catch (error) {
+			this.#fail(error)
+		}
+	}
+
+	finish(args: {
+		endReason: EndReason
+		endCode: string | null
+		stoppedAt: StoppedAt | null
+		ledger?: Pick<Ledger, 'attempt'> | null
+	}): void {
+		if (this.#disabled || !this.#store || !this.#traceId) {
+			this.close()
+			return
+		}
+		try {
+			const nodes: FingerprintNode[] = [...this.#nodes.values()].map(
+				(entry) => {
+					let outcome: RunNodeOutcome | null = null
+					if (this.#command === 'run') {
+						const attempt =
+							entry.attemptId && args.ledger
+								? args.ledger.attempt(entry.attemptId)
+								: null
+						if (attempt?.state === 'done') {
+							outcome = { state: 'done', result: attempt.result }
+						} else if (attempt?.state === 'failed') {
+							outcome = {
+								state: 'failed',
+								kind: attempt.failure.kind,
+								message: attempt.failure.message,
+							}
+						} else {
+							outcome = {
+								state: 'pending',
+								attemptState: attempt?.state ?? null,
+							}
+						}
+					}
+					return {
+						seq: entry.seq,
+						model: entry.model,
+						take: entry.take,
+						params: entry.params,
+						planKind: entry.planKind,
+						quoteNanoUsd: entry.quoteNanoUsd,
+						quoteBound: entry.quoteBound,
+						unpricedReason: entry.unpricedReason,
+						dependsOnUpstream: entry.dependsOnUpstream,
+						outcome,
+					}
+				},
+			)
+			const fingerprint = traceFingerprint({
+				command: this.#command,
+				codeSha256: this.#codeSha256,
+				endReason: args.endReason,
+				endCode: args.endCode,
+				stoppedAt: args.stoppedAt,
+				nodes,
+			})
+			this.#store.finishTrace({
+				traceId: this.#traceId,
+				endedAt: this.#now(),
+				endReason: args.endReason,
+				endCode: args.endCode,
+				stoppedAt: args.stoppedAt,
+				fingerprint,
+			})
+		} catch (error) {
+			this.#fail(error)
+		} finally {
+			this.close()
+		}
+	}
+
+	close(): void {
+		if (!this.#store) return
+		try {
+			this.#store.close()
+		} catch {
+			// Closing must never affect the command.
+		} finally {
+			this.#store = null
+		}
+	}
+
+	#fail(error: unknown): void {
+		this.#disabled = true
+		if (this.#notice === null) {
+			const detail = mask(
+				error instanceof Error ? error.message : String(error),
+			)
+			this.#notice = `Board recording skipped: ${detail}`
+		}
+		this.close()
+	}
+}

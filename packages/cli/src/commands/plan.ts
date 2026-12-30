@@ -12,6 +12,7 @@ import * as v from 'valibot'
 
 import {
 	createPlanHost,
+	finishPlanTrace,
 	formatPlanReport,
 	type PlanState,
 } from '../script/plan-host.ts'
@@ -22,6 +23,16 @@ const base = defineBase({ jsonSchema: toStandardJsonSchema })
 const codeField = ref(v.string(), [fileScheme], {
 	description: 'JavaScript to plan; `-` reads it from stdin (use a heredoc).',
 })
+
+const boardField = v.optional(
+	v.pipe(
+		v.string(),
+		v.nonEmpty(),
+		v.description(
+			'Board name to record this plan under; defaults to the project folder name.',
+		),
+	),
+)
 
 function cacheDir() {
 	const xdg = process.env.XDG_CACHE_HOME
@@ -44,12 +55,13 @@ function logLine(entry: LogEntry): string {
 export default base.command(
 	{
 		description:
-			'Dry-run a script without paying and report what it would reuse, create and cost. From a file: `pica plan --code - < clip.js`. Runs the script itself, with generate() answering from past work or with a placeholder. Lists each call in order as `hit` (done before, free), `running` (paid already), `known` (new) or `estimated` (new, and it follows a job that is not done, so a real run may ask for something else), with its quote and bound (or why it has no price) against perRunUsd and what is left of perDayUsd. Stops cleanly (exit 0) if the script reads a value that does not exist yet.',
+			'Dry-run a script without paying and report what it would reuse, create, where each step gets its files from, and what it would cost. From a file: `pica plan --code - < clip.js`. Runs the script itself, with generate() answering from past work or with a placeholder. Lists each call in order as `hit` (done before, free), `running` (paid already), `known` (new) or `estimated` (new, and it follows a job that is not done, so a real run may ask for something else), with its quote and bound (or why it has no price) and incoming file sources against perRunUsd and what is left of perDayUsd. Records the graph to `boards.db` (never touching `ledger.db`) under the project board or `--board <name>`. Stops cleanly (exit 0) if the script reads a value that does not exist yet.',
 		examples: [
 			'pica plan --code - < clip.js',
+			'pica plan --board intro --code - < clip.js',
 			"pica plan --code - <<'EOF'\nconst still = await generate('fal:fal-ai/flux/schnell', { prompt: 'a paper boat' })\nawait generate('fal:fal-ai/ltx-video/image-to-video', { prompt: 'drifts away', image_url: still.result.images[0] })\nEOF",
 		],
-		input: v.object({ code: codeField }),
+		input: v.object({ code: codeField, board: boardField }),
 		stdin: 'code',
 	},
 	async (ctx) => {
@@ -59,8 +71,13 @@ export default base.command(
 			steps: [],
 			stopped: null,
 			stopController: new AbortController(),
+			recorder: null,
+			finished: false,
 		}
-		const host = createPlanHost(process.cwd(), state)
+		const host = createPlanHost(process.cwd(), state, {
+			code: input.code,
+			board: input.board,
+		})
 		const reply: ReplyContext = {
 			cli: 'pica',
 			command: 'plan',
@@ -68,6 +85,13 @@ export default base.command(
 			mask,
 			outDir: cacheDir,
 			code: input.code,
+		}
+		let noticed = false
+		const emitNotice = () => {
+			if (!noticed && state.recorder?.notice) {
+				noticed = true
+				io.notice(state.recorder.notice)
+			}
 		}
 
 		let facts
@@ -79,13 +103,29 @@ export default base.command(
 				signal: AbortSignal.any([io.signal, state.stopController.signal]),
 			})
 		} catch (cause) {
+			if (!state.finished && state.recorder) {
+				finishPlanTrace(
+					state,
+					cause instanceof ReplError
+						? cause
+						: new ReplError(
+								'FAILED',
+								cause instanceof Error ? cause.message : String(cause),
+							),
+				)
+			}
+			emitNotice()
+			state.recorder?.close()
 			if (cause instanceof ReplError)
 				throw replFailure(cause, reply, undefined, undefined, 'admission')
 			throw cause
 		}
 
+		finishPlanTrace(state, facts.error)
+
 		// Real error (not our early-stop signal): report as an error just like `run`.
 		if (facts.error && state.stopped === null) {
+			emitNotice()
 			return settle(facts, io, reply)
 		}
 
@@ -93,6 +133,7 @@ export default base.command(
 			io.disclose({ logs: facts.logs.map(logLine) })
 		}
 		for (const notice of facts.notices) io.notice(notice)
+		emitNotice()
 		if (state.stopped === null) {
 			for (const warning of facts.warnings) io.warn(warning)
 		}

@@ -93,6 +93,8 @@ type RunOptions = {
 		category?: string | null
 		listPrice?: ProviderRequest['listPrice']
 	} | null
+	/** Notified when a job attaches to or claims an attempt (for trace recording). */
+	onAttempt?: (jobId: string, attemptId: string) => void
 }
 
 /** A send that says nothing for this long will not: longer than any submit timeout. */
@@ -150,8 +152,12 @@ export class Run {
 	/** Set once a copy was slow: later results wait for none. */
 	#mirrorSlow = false
 
+	/** The `run_…` id written onto every attempt claimed by this run. */
+	readonly runId: string
+
 	constructor(options: RunOptions) {
 		this.#o = options
+		this.runId = options.runId
 	}
 
 	/** The run is over. What was sent still gets its receipt. */
@@ -238,6 +244,7 @@ export class Run {
 		attempt: Attempt,
 		start: (replaces: Attempt) => Promise<Outcome | null>,
 	): Promise<Outcome | null> {
+		this.#o.onAttempt?.(attempt.jobId, attempt.id)
 		const { ledger } = this.#o
 		switch (attempt.state) {
 			case 'claimed':
@@ -345,6 +352,7 @@ export class Run {
 				`${formatUsd(claim.spentNanoUsd)} of the ${formatUsd(claim.limitNanoUsd)} per ${claim.limit} is spent; this one is quoted at ${formatUsd(prepared.price?.quote.nanoUsd ?? 0)}.`,
 			)
 		}
+		this.#o.onAttempt?.(claim.attempt.jobId, claim.attempt.id)
 		return await this.#submit(
 			claim.attempt,
 			provider,

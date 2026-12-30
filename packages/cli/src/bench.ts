@@ -148,8 +148,10 @@ export type Bench = {
 	files: LocalFiles
 	storage: Storage | null
 	outDir: string
+	/** The project's `pica.config.ts` path, or null when none applies. */
+	projectConfig: string | null
 	/** One run of a command: it stops waiting after `waitMs`. */
-	run(): Run
+	run(options?: { onAttempt?: (jobId: string, attemptId: string) => void }): Run
 	/** Refuses what the model would, before anything is recorded or paid. */
 	validate(request: JobRequest, signal: AbortSignal): Promise<void>
 }
@@ -169,7 +171,7 @@ export const listPriceOf = (
 		: null
 
 export async function openBench(cwd: string): Promise<Bench> {
-	const { config, root } = await loadConfig(cwd)
+	const { config, root, projectConfig } = await loadConfig(cwd)
 	const ledger = openLedger()
 	const files = openFiles()
 	const storage = storageOf(config)
@@ -197,7 +199,8 @@ export async function openBench(cwd: string): Promise<Bench> {
 		files,
 		storage,
 		outDir: resolve(root, config.outDir),
-		run: () =>
+		projectConfig,
+		run: (options) =>
 			new Run({
 				ledger,
 				files,
@@ -213,6 +216,7 @@ export async function openBench(cwd: string): Promise<Bench> {
 				allowUnpriced: new Set(config.budget.allowUnpriced),
 				deadline: Date.now() + waitMs(),
 				catalogSchema,
+				...(options?.onAttempt ? { onAttempt: options.onAttempt } : {}),
 			}),
 		validate: async (request) => {
 			const record = await describeModel(providers, request.model)

@@ -94,6 +94,8 @@ export function guestPrelude(mode: 'run' | 'plan'): string {
 	const isPlan = mode === 'plan'
 	return String.raw`
 ${isPlan ? PLAN_EXTRA : ''}
+const __sources=new WeakMap()
+const __jobSources=new WeakMap()
 const __fileProto={
  pull(to){
   ${isPlan ? `if(__placeholders.has(this))return __async('file.pull',{$placeholder:__placeholders.get(this)},to).then(__give)` : ''}
@@ -103,12 +105,15 @@ const __fileProto={
 const __jobProto={
  pull(dir){
   ${isPlan ? `if(__planJobs.has(this))return __async('job.pull',__planJobs.get(this).token,dir).then(__give)` : ''}
-  return __async('job.pull',this.id,dir).then(__give)
+  return __async('job.pull',this.id,dir,__jobSources.get(this)).then(__give)
  },
 }
 const __made=(proto,x)=>Object.assign(Object.create(proto),x)
 const __is=(x,m)=>!!x&&typeof x==='object'&&typeof x[m]==='string'
-const __ref=x=>__is(x,'$file')?{$file:x.$file}:{$from:x.$from}
+const __ref=x=>{
+ const s=__sources.get(x)
+ return __is(x,'$file')?(s?{$file:x.$file,$source:s}:{$file:x.$file}):(s?{$from:x.$from,$source:s}:{$from:x.$from})
+}
 const __take=(x,d)=>{
  if(!x||typeof x!=='object'||d>32)return x
  ${
@@ -134,13 +139,29 @@ const __give=x=>{
 			: ''
  }
  if(Array.isArray(x))return x.map(__give)
+ if(__is(x,'$file')){
+  const o={}
+  for(const k of Object.keys(x))if(k!=='$source')o[k]=__give(x[k])
+  const f=__made(__fileProto,o)
+  if(x.$source)__sources.set(f,x.$source)
+  return f
+ }
+ if(__is(x,'$job')){
+  const o={}
+  for(const k of Object.keys(x))if(k!=='$jobSource')o[k]=__give(x[k])
+  const j=__made(__jobProto,o)
+  if(x.$jobSource)__jobSources.set(j,x.$jobSource)
+  return j
+ }
  const o={}
  for(const k of Object.keys(x))o[k]=__give(x[k])
- return __is(x,'$file')?__made(__fileProto,o):__is(x,'$job')?__made(__jobProto,o):o
+ return o
 }
 const file=from=>{
  if(typeof from!=='string'||!from)throw new TypeError("file(from): a path, an https:// address or 'sha256:…'")
- return __made(__fileProto,{$from:from})
+ const f=__made(__fileProto,{$from:from})
+ __sources.set(f,{kind:'file',from})
+ return f
 }
 const generate=async(model,params,options)=>__give(await __async('generate',model,__take(params,0),options))
 const job=async id=>__give(await __async('job',id))
