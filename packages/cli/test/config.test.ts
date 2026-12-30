@@ -178,6 +178,7 @@ describe('pica config.init and pica config.check', () => {
 	async function pica(
 		args: string[],
 		envOverrides: Record<string, string | undefined> = {},
+		cwd = dir,
 	) {
 		const env: Record<string, string | undefined> = {
 			...process.env,
@@ -198,7 +199,7 @@ describe('pica config.init and pica config.check', () => {
 		const proc = Bun.spawn(
 			[process.execPath, '--preload', PRELOAD, BIN, ...args],
 			{
-				cwd: dir,
+				cwd,
 				stdin: 'ignore',
 				stdout: 'pipe',
 				stderr: 'pipe',
@@ -341,14 +342,22 @@ FROM accounts a LEFT JOIN spend s ON s.provider = a.id GROUP BY a.id ORDER BY a.
 		share()
 		writeFileSync(
 			join(dir, 'pica.config.ts'),
-			`import { definePica } from '@celados/pica/config'
-export default definePica({ budget: { perRunUsd: 1 }, outDir: './out' })`,
+			`import { definePica, r2 } from '@celados/pica/config'
+export default definePica({
+	budget: { perRunUsd: 1 },
+	outDir: './out',
+	storage: r2({ accountId: 'acct', bucket: 'media', prefix: 'pica', accessKeyId: 'env:R2_ID', secretAccessKey: 'env:R2_SECRET' }),
+})`,
 		)
-		const asked = await pica(['query', 'SELECT * FROM config'], {
-			FAL_KEY: FAL_SECRET,
-		})
+		const below = join(dir, 'below')
+		mkdirSync(below)
+		const asked = await pica(
+			['query', 'SELECT * FROM config'],
+			{ FAL_KEY: FAL_SECRET },
+			below,
+		)
 		expect(asked.code).toBe(0)
-		expect(asked.text).not.toContain('FAL_KEY')
+		expect(asked.text).not.toContain('env:')
 		const { rows } = Bun.YAML.parse(asked.stdout) as {
 			rows: { key: string; value: string | null; file: string | null }[]
 		}
@@ -361,7 +370,7 @@ export default definePica({ budget: { perRunUsd: 1 }, outDir: './out' })`,
 			['budget.perDayUsd', '20', null],
 			['budget.allowUnpriced', '[]', null],
 			['outDir', join(here, 'out'), own],
-			['storage', null, null],
+			['storage', 'r2:acct/media/pica', own],
 		])
 	})
 

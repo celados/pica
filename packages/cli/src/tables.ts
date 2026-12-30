@@ -52,7 +52,9 @@ CREATE VIRTUAL TABLE models_fts USING fts5(id, name, description, tags, examples
 
 /** Past work, copied from this machine's ledger. */
 export const LEDGER_TABLES_SQL = `CREATE TABLE jobs ( -- one row per distinct request made on this machine
-	id TEXT, model TEXT, take INTEGER,
+	id TEXT, -- job_…: made from model, input, file contents and take, so the same request has the same id
+	model TEXT, -- joins models.id
+	take INTEGER, -- 0, or which further draw of the same input
 	prompt TEXT, -- input.prompt, when there is one
 	input TEXT, -- JSON; a file is {"$file": sha256}
 	state TEXT, -- claimed | sending | unknown | accepted | delivering | done | failed; null: given up, not asked for again
@@ -99,7 +101,7 @@ export const ACCOUNTS_TABLE_SQL = `CREATE TABLE accounts ( -- the accounts in pi
 export const CONFIG_TABLE_SQL = `CREATE TABLE config ( -- what applies in this folder: pica.config.ts here or above it, over the shared ~/.pica/pica.config.ts
 	key TEXT, -- providers | budget.perRunUsd | budget.perDayUsd | budget.allowUnpriced | outDir | storage
 	value TEXT, -- lists as JSON; null: not set
-	file TEXT -- the file that says so, to read or edit (types: pica @doc.peek config.d.ts); null: the default
+	file TEXT -- the file that says so, links followed; read or edit it (types: pica @doc.peek config.d.ts). null: the default
 );`
 
 const ALL_TABLES_SQL = [
@@ -113,6 +115,7 @@ const ALL_TABLES_SQL = [
 export function openStructure(): Database {
 	const db = new Database(':memory:', { strict: true })
 	db.run(ALL_TABLES_SQL)
+	db.function('is_internal', (name) => (isIndexInternal(name) ? 1 : 0))
 	return db
 }
 

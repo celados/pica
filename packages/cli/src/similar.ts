@@ -21,10 +21,13 @@ function withProvider(db: Database, id: string): string | null {
 export function modelNotFound(
 	catalog: { dbPath: string; generatedAt: string | null },
 	id: string,
-	now = Date.now(),
+	{
+		now = Date.now(),
+		checkFailed,
+	}: { now?: number; checkFailed?: string } = {},
 ) {
 	const near = similarModelsInCatalog(catalog.dbPath, id)
-	const age = `Catalog snapshot: ${catalog.generatedAt ?? 'unknown'} (${formatCatalogAge(catalog.generatedAt, now)}).`
+	const age = `Catalog snapshot: ${catalog.generatedAt ?? 'unknown'} (${formatCatalogAge(catalog.generatedAt, now)}).${checkFailed ? ` Looking for a newer one failed (${checkFailed}), so a model added since is not known here.` : ''}`
 	return domainError('MODEL_NOT_FOUND', `There is no model ${id}.`, {
 		hint: near.length
 			? `Did you mean ${near.join(', ')}? ${age}`

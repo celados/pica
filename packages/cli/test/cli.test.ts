@@ -111,6 +111,37 @@ describe('spec(id) (catalog-only, no key or vendor calls)', () => {
 		)
 	})
 
+	test('an id written into spec() that does not exist is an error, whatever stands beside it', async () => {
+		const asked = (sql: string, error?: string) =>
+			executeQuery(
+				sql,
+				catalogTestOptions({
+					cacheDir,
+					skipBackgroundRefresh: true,
+					missingCooldownMs: 60_000,
+					now: () =>
+						Date.parse(error ? '2026-12-30T03:00:00Z' : '2026-12-30T02:00:00Z'),
+					fetch: async () => {
+						throw new Error(error ?? 'must not hit network inside cooldown')
+					},
+				}),
+			).then(
+				(result) => result.notice ?? 'no notice',
+				(cause: { body: { message: string; hint: string } }) =>
+					`${cause.body.message} ${cause.body.hint}`,
+			)
+		const typo = 'There is no model fal:fal-ai/recraft/vectrize.'
+		for (const spec of [
+			"(SELECT name FROM models WHERE id = 'fal:no/such'), spec('fal:fal-ai/recraft/vectrize')",
+			'spec("fal:fal-ai/recraft/vectrize")',
+		])
+			expect(await asked(`SELECT ${spec}`)).toStartWith(typo)
+		// Why a newer catalog could not be looked at is part of the answer.
+		expect(
+			await asked("SELECT spec('fal:fal-ai/recraft/vectrize')", 'no route'),
+		).toContain('no route')
+	})
+
 	test('suggests similar local catalog ids and reports catalog age when missing', async () => {
 		try {
 			await executeQuery(

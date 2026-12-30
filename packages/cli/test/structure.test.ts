@@ -48,6 +48,28 @@ test('SQL answers which tables there are, with their comments, loading none', as
 		])
 })
 
+test('what SQLite keeps behind an index is not counted, sorted or limited in', async () => {
+	const count = tableColumns().size
+	for (const sql of [
+		'SELECT count(*) AS n FROM sqlite_schema',
+		'-- how many\nWITH t AS (SELECT name FROM sqlite_master) SELECT count(*) AS n FROM t',
+	])
+		expect(await ask(sql)).toEqual([{ n: count }])
+	expect(await ask('SELECT name FROM sqlite_schema LIMIT 8')).toHaveLength(8)
+})
+
+test('a word that only looks like a table loads nothing', async () => {
+	// The options here fail when the config or the accounts are read.
+	expect(
+		await ask(
+			"WITH config AS (SELECT 1 AS n), accounts AS (SELECT 2 AS n) SELECT config.n + accounts.n AS n FROM config, accounts WHERE 'config' <> 'accounts'",
+		),
+	).toEqual([{ n: 3 }])
+	await expect(ask('SELECT * FROM config')).rejects.toThrow(
+		'must not load the config',
+	)
+})
+
 test('the structure is not mixed with rows, which it would show as none', async () => {
 	const { message, hint } = await failure(
 		'SELECT s.name, (SELECT count(*) FROM jobs) FROM sqlite_schema s',

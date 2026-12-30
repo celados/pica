@@ -21,6 +21,7 @@ import {
 } from './cache.ts'
 import {
 	inspectSqlTables,
+	isCatalogTable,
 	isReadOnlyStatement,
 	queryErrorHint,
 } from './schema.ts'
@@ -309,6 +310,24 @@ type ExecuteQueryOptions = {
 	}
 }
 
+/** Has `sqlite_schema` leave out what SQLite keeps behind a full-text index. */
+function withoutInternals(sql: string): string {
+	const start = /^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/u.exec(sql)![0]
+		.length
+	const body = sql.slice(start)
+	const first = /^(?:select|with(?:\s+recursive)?)\b/iu.exec(body)?.[0]
+	if (first === undefined) return sql
+	const own = ['sqlite_schema', 'sqlite_master']
+		.map(
+			(name) =>
+				`${name} AS (SELECT * FROM main.sqlite_schema WHERE NOT is_internal(name))`,
+		)
+		.join(', ')
+	return /^with/iu.test(first)
+		? `WITH RECURSIVE ${own}, ${body.slice(first.length)}`
+		: `WITH ${own} ${body}`
+}
+
 /** Answers which tables and columns there are, without loading any of them. */
 function askStructure(
 	sql: string,
@@ -326,7 +345,7 @@ function askStructure(
 	try {
 		return {
 			rows: db
-				.query(sql)
+				.query(withoutInternals(sql))
 				.all()
 				.filter(
 					(row) => !isRecord(row) || !Object.values(row).some(isIndexInternal),
@@ -349,6 +368,32 @@ function askStructure(
 export async function executeQuery(
 	sql: string,
 	options: ExecuteQueryOptions,
+): Promise<QueryResult> {
+	try {
+		return await runQuery(sql, options, new Set())
+	} catch (error) {
+		if (!(error instanceof MissingTables)) throw error
+		return await runQuery(sql, options, error.tables)
+	}
+}
+
+/**
+ * Tables that cost something to load, a vendor's answer or a config that may be
+ * broken. SQLite says when one is really read; a word in the text is no proof.
+ */
+const COSTLY_TABLES = ['accounts', 'config'] as const
+type CostlyTable = (typeof COSTLY_TABLES)[number]
+
+class MissingTables extends Error {
+	constructor(readonly tables: ReadonlySet<CostlyTable>) {
+		super(`not loaded yet: ${[...tables].join(', ')}`)
+	}
+}
+
+async function runQuery(
+	sql: string,
+	options: ExecuteQueryOptions,
+	loaded: ReadonlySet<CostlyTable>,
 ): Promise<QueryResult> {
 	const usage = inspectSqlTables(sql)
 	if (!usage.firstKeyword) {
@@ -383,8 +428,8 @@ export async function executeQuery(
 			const { ledger, files } = options.openLedgerAndFiles()
 			opened = openViews(ledger, files)
 		} else opened = new Database(':memory:', { strict: true })
-		if (usage.usesAccounts) await options.addAccounts(opened)
-		if (usage.usesConfig) await options.addConfig(opened)
+		if (loaded.has('accounts')) await options.addAccounts(opened)
+		if (loaded.has('config')) await options.addConfig(opened)
 		return opened
 	}
 
@@ -421,15 +466,25 @@ export async function executeQuery(
 					? readSnapshotOf(ensured.dbPath)
 					: ensured.generatedAt,
 			}
-			const [unknown] = findMissingModelIds(ensured.dbPath, missing)
-			if (unknown !== undefined) {
-				const answer = modelNotFound(catalog, unknown, options.catalog?.now?.())
-				if (usage.specLiterals.includes(unknown)) throw answer
-				notice ??= `${answer.body.message} ${answer.body.hint}`
+			const unknown = findMissingModelIds(ensured.dbPath, missing)
+			const answerOf = (id: string) =>
+				modelNotFound(catalog, id, {
+					now: options.catalog?.now?.(),
+					checkFailed: check.error,
+				})
+			const asked = unknown.find((id) => usage.specLiterals.includes(id))
+			if (asked !== undefined) throw answerOf(asked)
+			// Beside past work or accounts, `hf:<name>` may be an account.
+			const onlyModels = usage.referencedTables.every((name) =>
+				isCatalogTable(name),
+			)
+			if (unknown[0] !== undefined && onlyModels) {
+				const { body } = answerOf(unknown[0])
+				notice ??= `${body.message} ${body.hint}`
 			}
 		}
 
-		if (usage.usesLedger || usage.usesAccounts || usage.usesConfig) {
+		if (usage.usesLedger || loaded.size > 0) {
 			db = await openMemory()
 			// A plain path: SQLite on Linux is built without file: URIs.
 			db.query('ATTACH DATABASE ? AS cat').run(ensured.dbPath)
@@ -474,6 +529,13 @@ export async function executeQuery(
 		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error)
+		const missing = /no such table: (?:main\.)?(\w+)$/iu.exec(message)?.[1]
+		if (COSTLY_TABLES.some((name) => name === missing && !loaded.has(name)))
+			throw new MissingTables(
+				new Set(
+					COSTLY_TABLES.filter((name) => usage.referencedTables.includes(name)),
+				),
+			)
 		throw domainError('SQL_ERROR', message, queryErrorHint(sql, message))
 	} finally {
 		specHandle?.close()

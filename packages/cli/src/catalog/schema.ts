@@ -21,6 +21,10 @@ const CATALOG_TABLES: ReadonlySet<string> = new Set([
 	'model_schemas',
 ])
 
+/** Whether the name is a table of the model catalog. */
+export const isCatalogTable = (name: string): boolean =>
+	CATALOG_TABLES.has(name)
+
 const LEDGER_TABLES: ReadonlySet<string> = new Set([
 	'jobs',
 	'attempts',
@@ -166,8 +170,6 @@ const MAX_EXTRACTED_MODEL_IDS = 5
 type SqlTableUsage = {
 	usesCatalog: boolean
 	usesLedger: boolean
-	usesAccounts: boolean
-	usesConfig: boolean
 	usesSpec: boolean
 	/** Asks which tables and columns there are (`sqlite_schema`, `PRAGMA`, `pragma_*`). */
 	asksStructure: boolean
@@ -192,7 +194,7 @@ function isNamedModelId(literal: string): boolean {
 /**
  * Tokenizes a SQL statement outside comments and single-quoted string literals
  * to determine:
- * - which table groups it references (catalog, ledger, accounts, config)
+ * - which table groups it references (catalog, ledger)
  * - whether it invokes `spec(...)`
  * - any explicit model-id string literals (`'fal:...'`, `'hf:...'`) outside LIKE/GLOB
  * - whether multiple statements separated by `;` are present
@@ -307,8 +309,10 @@ export function inspectSqlTables(sql: string): SqlTableUsage {
 				while (j < len && /\s/u.test(sql[j]!)) j += 1
 				if (sql[j] === '(') {
 					usesSpec = true
-					const literal = /^\(\s*'((?:[^']|'')*)'\s*\)/u.exec(sql.slice(j))
-					if (literal) specLiterals.push(literal[1]!.replaceAll("''", "'"))
+					const literal = /^\(\s*(?:'([^']*)'|"([^"]*)")\s*\)/u.exec(
+						sql.slice(j),
+					)
+					if (literal) specLiterals.push(literal[1] ?? literal[2]!)
 				}
 			}
 			continue
@@ -319,8 +323,6 @@ export function inspectSqlTables(sql: string): SqlTableUsage {
 
 	let usesCatalog = usesSpec
 	let usesLedger = false
-	let usesAccounts = false
-	let usesConfig = false
 	let asksStructure = tokens[0] === 'pragma'
 	const referenced: string[] = []
 	const seen = new Set<string>()
@@ -343,14 +345,12 @@ export function inspectSqlTables(sql: string): SqlTableUsage {
 			}
 		}
 		if (ACCOUNT_TABLES.has(token)) {
-			usesAccounts = true
 			if (!seen.has(token)) {
 				seen.add(token)
 				referenced.push(token)
 			}
 		}
 		if (CONFIG_TABLES.has(token)) {
-			usesConfig = true
 			if (!seen.has(token)) {
 				seen.add(token)
 				referenced.push(token)
@@ -361,8 +361,6 @@ export function inspectSqlTables(sql: string): SqlTableUsage {
 	return {
 		usesCatalog,
 		usesLedger,
-		usesAccounts,
-		usesConfig,
 		usesSpec,
 		asksStructure,
 		referencedTables: referenced,
@@ -461,7 +459,8 @@ export function queryErrorHint(
 		if (near && !suggestions.includes(near)) suggestions.push(near)
 
 		const tableSummary =
-			usage.referencedTables.length === 1
+			usage.referencedTables.length === 1 &&
+			columns.has(usage.referencedTables[0]!)
 				? ` Columns of ${usage.referencedTables[0]}: ${(columns.get(usage.referencedTables[0]!) ?? []).join(', ')}.`
 				: ' All tables and columns: pica query --help'
 		return {
