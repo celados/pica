@@ -1,0 +1,2526 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width,initial-scale=1" />
+		<title>Pica Live 原型</title>
+		<style>
+			:root {
+				--table: #fff;
+				--card: #f4f4f4;
+				--pop: #fff;
+				--well: #f4f4f4;
+				--ink: #1a1a1a;
+				--soft: #666;
+				--line: #dedede;
+				--edge: #bdbdbd;
+				--wax: #c3141f;
+				--solid: #1d1d1d;
+				--on-solid: #fff;
+				--print: 0 0 0 1px #00000017, 0 2px 8px #0000000f;
+				--h: 140px;
+				color-scheme: light;
+				font:
+					14px/1.5 -apple-system,
+					'PingFang SC',
+					'Helvetica Neue',
+					sans-serif;
+			}
+			:root[data-dark] {
+				--table: #1c1c1c;
+				--card: #292929;
+				--pop: #2d2d2d;
+				--well: #141414;
+				--ink: #f0f0f0;
+				--soft: #a6a6a6;
+				--line: #3d3d3d;
+				--edge: #5c5c5c;
+				--wax: #ff5d58;
+				--solid: #f0f0f0;
+				--on-solid: #1d1d1d;
+				--print: 0 0 0 1px #ffffff14;
+				color-scheme: dark;
+			}
+			* {
+				box-sizing: border-box;
+			}
+			body {
+				margin: 0;
+				background: var(--table);
+				color: var(--ink);
+				font-variant-numeric: tabular-nums;
+				min-height: 100dvh;
+				padding-bottom: 120px;
+			}
+			button,
+			input,
+			textarea {
+				font: inherit;
+				color: inherit;
+			}
+			button {
+				cursor: pointer;
+				border: 0;
+				background: none;
+				padding: 0;
+			}
+			:focus-visible {
+				outline: 2px solid var(--ink);
+				outline-offset: 3px;
+				border-radius: 4px;
+			}
+			h1,
+			h2,
+			p {
+				margin: 0;
+			}
+
+			/* 原型控制条：不属于产品 */
+			.demo {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 4px 6px;
+				align-items: center;
+				padding: 8px 32px;
+				border-bottom: 1px dashed var(--soft);
+				font-size: 13px;
+				color: var(--soft);
+			}
+			.demo button {
+				padding: 3px 10px;
+				border-radius: 99px;
+			}
+			.demo button[aria-pressed='true'] {
+				background: var(--ink);
+				color: var(--table);
+			}
+			.demo .end {
+				margin-left: auto;
+			}
+
+			header.page {
+				display: flex;
+				flex-wrap: wrap;
+				align-items: flex-end;
+				gap: 12px 32px;
+				padding: 28px 32px 16px;
+			}
+			.board {
+				position: relative;
+			}
+			.board > button {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+				font-size: 22px;
+				font-weight: 600;
+				line-height: 1.3;
+				text-align: left;
+			}
+			.board > button svg {
+				width: 14px;
+				opacity: 0.6;
+			}
+			.status {
+				color: var(--soft);
+				margin-top: 2px;
+			}
+			.status b {
+				color: var(--ink);
+				font-weight: 500;
+			}
+			.menu {
+				position: absolute;
+				z-index: 9;
+				top: calc(100% + 8px);
+				left: -12px;
+				width: 320px;
+				padding: 6px;
+				background: var(--pop);
+				border-radius: 12px;
+				box-shadow: 0 12px 40px #0004;
+			}
+			.menu button {
+				display: block;
+				width: 100%;
+				text-align: left;
+				padding: 8px 12px;
+				border-radius: 8px;
+			}
+			.menu button:hover {
+				background: var(--well);
+			}
+			.menu small {
+				display: block;
+				color: var(--soft);
+				font-size: 13px;
+			}
+			.money {
+				margin-left: auto;
+				text-align: right;
+			}
+			.money strong {
+				font-size: 22px;
+				font-weight: 600;
+				line-height: 1.3;
+				display: block;
+			}
+			.money span {
+				color: var(--soft);
+			}
+
+			main {
+				overflow-x: auto;
+				padding: 8px 32px 24px;
+			}
+			#flow {
+				position: relative;
+				transition: height 0.5s;
+			}
+			#flow > * {
+				position: absolute;
+				left: 0;
+				top: 0;
+				transition:
+					transform 0.55s cubic-bezier(0.3, 0.8, 0.3, 1),
+					opacity 0.25s;
+			}
+			#flow > .new {
+				animation: appear 0.4s 0.15s both;
+			}
+			@keyframes appear {
+				from {
+					opacity: 0;
+				}
+			}
+			#edges {
+				overflow: visible;
+				pointer-events: none;
+				width: 1px;
+				height: 1px;
+			}
+			#edges path {
+				fill: none;
+				stroke: var(--edge);
+				stroke-width: 1.5;
+				transition:
+					d 0.55s cubic-bezier(0.3, 0.8, 0.3, 1),
+					stroke 0.15s,
+					opacity 0.25s;
+			}
+			#edges path.live {
+				stroke-dasharray: 5 5;
+				animation: run 0.6s linear infinite;
+				stroke: var(--ink);
+			}
+			#edges path.on {
+				stroke: var(--ink);
+				stroke-width: 2;
+			}
+			@keyframes run {
+				to {
+					stroke-dashoffset: -10;
+				}
+			}
+			#flow .dim {
+				opacity: 0.22;
+			}
+			.head {
+				display: flex;
+				align-items: baseline;
+				gap: 10px;
+				white-space: nowrap;
+				line-height: 20px;
+			}
+			.head b {
+				font-size: 15px;
+				font-weight: 600;
+			}
+			.head span {
+				color: var(--soft);
+				font-size: 13px;
+			}
+			.head .sub {
+				max-width: 420px;
+				overflow: hidden;
+				text-overflow: ellipsis;
+			}
+			.head button {
+				font-size: 13px;
+				color: var(--soft);
+				text-decoration: underline;
+				text-decoration-color: var(--line);
+				text-underline-offset: 3px;
+			}
+			.head button:hover {
+				color: var(--ink);
+			}
+			.input {
+				width: 72px;
+				font-size: 13px;
+				line-height: 1.35;
+				color: var(--soft);
+				white-space: nowrap;
+			}
+			.input img {
+				display: block;
+				width: 72px;
+				height: 72px;
+				object-fit: cover;
+				border-radius: 3px;
+				box-shadow: var(--print);
+				margin-bottom: 7px;
+			}
+			.shot {
+				width: var(--w);
+			}
+
+			.script {
+				position: fixed;
+				z-index: 8;
+				inset: 0 0 0 auto;
+				width: min(520px, 100vw);
+				background: var(--pop);
+				box-shadow: -10px 0 40px #0002;
+				display: flex;
+				flex-direction: column;
+			}
+			.script[hidden] {
+				display: none;
+			}
+			.script header {
+				padding: 16px 20px;
+				display: flex;
+				align-items: center;
+				gap: 12px;
+			}
+			.script header b {
+				font-size: 15px;
+				font-weight: 600;
+			}
+			.script header button {
+				margin-left: auto;
+				padding: 5px 12px;
+				border-radius: 8px;
+				background: var(--card);
+			}
+			.script p {
+				padding: 0 20px 14px;
+				color: var(--soft);
+				font-size: 13px;
+			}
+			.script .code {
+				overflow: auto;
+				padding: 0 8px 120px;
+				flex: 1;
+			}
+			.script pre {
+				margin: 0;
+				padding: 7px 12px;
+				border-radius: 8px;
+				font:
+					12.5px/1.65 ui-monospace,
+					Menlo,
+					'PingFang SC',
+					monospace;
+				white-space: pre-wrap;
+				overflow-wrap: anywhere;
+				border-left: 3px solid transparent;
+			}
+			.script pre[data-n]:hover,
+			.script pre.on {
+				background: var(--card);
+			}
+			.script pre.fresh {
+				border-left-color: var(--wax);
+				border-radius: 0 8px 8px 0;
+			}
+			.script .gap {
+				height: 10px;
+			}
+			.script pre i {
+				font-style: normal;
+				color: var(--soft);
+			}
+			@media (min-width: 1180px) {
+				body.coding header.page,
+				body.coding main {
+					margin-right: 520px;
+				}
+			}
+			.frame {
+				position: relative;
+				width: var(--w);
+				height: var(--h);
+				border-radius: 3px;
+				background: var(--table);
+			}
+			.status button {
+				color: var(--ink);
+				text-decoration: underline;
+				text-decoration-color: var(--line);
+				text-underline-offset: 3px;
+				margin-left: 12px;
+			}
+			.frame .open {
+				position: absolute;
+				inset: 0;
+				width: 100%;
+				overflow: hidden;
+				border-radius: 3px;
+				text-align: left;
+			}
+			.frame img,
+			.frame video {
+				display: block;
+				width: 100%;
+				height: 100%;
+				object-fit: cover;
+				box-shadow: var(--print);
+				background: var(--card);
+			}
+			.shot[data-s='done'] .open {
+				box-shadow: var(--print);
+			}
+			.blank {
+				position: absolute;
+				inset: 0;
+				display: flex;
+				flex-direction: column;
+				justify-content: space-between;
+				gap: 8px;
+				padding: 10px 12px;
+				background: var(--card);
+				border-radius: 3px;
+				font-size: 13px;
+				line-height: 1.45;
+			}
+			.blank p {
+				color: var(--soft);
+				display: -webkit-box;
+				-webkit-line-clamp: 4;
+				-webkit-box-orient: vertical;
+				overflow: hidden;
+			}
+			.shot[data-s='planned'] .blank,
+			.shot[data-s='waiting'] .blank {
+				background: var(--table);
+				box-shadow: inset 0 0 0 1px var(--line);
+			}
+			.blank .now {
+				display: flex;
+				flex-wrap: wrap;
+				align-items: baseline;
+				gap: 2px 8px;
+				white-space: nowrap;
+			}
+			.blank .now b {
+				font-size: 20px;
+				font-weight: 500;
+				line-height: 1;
+			}
+			.blank .now span {
+				color: var(--soft);
+			}
+			.shot[data-s='running'] .blank::after {
+				content: '';
+				position: absolute;
+				right: 14px;
+				bottom: 15px;
+				width: 8px;
+				height: 8px;
+				border-radius: 9px;
+				background: var(--ink);
+				animation: beat 1.6s ease-in-out infinite;
+			}
+			@keyframes beat {
+				50% {
+					opacity: 0.15;
+				}
+			}
+			.shot[data-s='failed'] .blank p {
+				color: var(--ink);
+				-webkit-line-clamp: 5;
+			}
+			.shot.fresh img,
+			.shot.fresh video {
+				animation: develop 1.1s cubic-bezier(0.2, 0.7, 0.3, 1);
+			}
+			@keyframes develop {
+				from {
+					filter: grayscale(1) contrast(0.15) brightness(1.5);
+				}
+				40% {
+					filter: grayscale(1) contrast(0.6) brightness(1.2);
+				}
+				to {
+					filter: none;
+				}
+			}
+
+			.cap {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 0 8px;
+				margin-top: 7px;
+				font-size: 13px;
+				line-height: 1.4;
+				white-space: nowrap;
+			}
+			.cap .m {
+				overflow: hidden;
+				text-overflow: ellipsis;
+			}
+			.cap .c {
+				color: var(--soft);
+			}
+			.cap .m {
+				margin-right: auto;
+			}
+			.said {
+				margin-top: 3px;
+				font-size: 13px;
+				line-height: 1.4;
+				color: var(--wax);
+			}
+
+			.act {
+				position: absolute;
+				left: 6px;
+				bottom: 6px;
+				display: flex;
+				gap: 2px;
+				padding: 3px;
+				border-radius: 9px;
+				background: var(--pop);
+				box-shadow:
+					0 0 0 1px #0000000f,
+					0 2px 10px #0003;
+				opacity: 0;
+				transition: opacity 0.12s;
+			}
+			.act button {
+				padding: 3px 7px;
+				border-radius: 6px;
+				font-size: 13px;
+				white-space: nowrap;
+			}
+			.act button:hover {
+				background: var(--well);
+			}
+			.act button[aria-pressed='true'] {
+				color: var(--wax);
+				font-weight: 600;
+			}
+			.frame:hover .act,
+			.frame:focus-within .act {
+				opacity: 1;
+			}
+			.shot[data-s='waiting'] .act,
+			.shot[data-s='queued'] .act,
+			.shot[data-s='running'] .act,
+			.shot[data-s='failed'] .act,
+			.shot[data-s='planned'] .pick {
+				display: none;
+			}
+			@media (hover: none) {
+				.act {
+					opacity: 1;
+				}
+			}
+
+			/* 蜡笔 */
+			.wax {
+				position: absolute;
+				inset: -9px;
+				width: calc(100% + 18px);
+				height: calc(100% + 18px);
+				pointer-events: none;
+				overflow: visible;
+				filter: url(#rough);
+			}
+			.wax path {
+				fill: none;
+				stroke: var(--wax);
+				stroke-width: 4.5;
+				stroke-linecap: round;
+				stroke-linejoin: round;
+				stroke-dasharray: 1;
+				animation: draw 0.42s cubic-bezier(0.4, 0.1, 0.3, 1) both;
+			}
+			.wax path + path {
+				animation-delay: 0.16s;
+				animation-duration: 0.2s;
+			}
+			.wax.still path {
+				animation: none;
+			}
+			@keyframes draw {
+				from {
+					stroke-dashoffset: 1;
+				}
+				to {
+					stroke-dashoffset: 0;
+				}
+			}
+			.shot[data-mark='no'] .open {
+				opacity: 0.38;
+			}
+			.shot[data-mark='no'] .cap {
+				color: var(--soft);
+			}
+			.shot[data-mark='no'][data-s='planned'] .c {
+				text-decoration: line-through;
+			}
+
+			.say {
+				margin-top: 6px;
+				display: flex;
+			}
+			.say input {
+				width: 100%;
+				padding: 5px 9px;
+				border: 0;
+				border-radius: 7px;
+				background: var(--card);
+				box-shadow: inset 0 0 0 1px var(--line);
+				font-size: 13px;
+			}
+
+			/* 交接条 */
+			.hand {
+				position: fixed;
+				z-index: 10;
+				left: 50%;
+				bottom: 24px;
+				translate: -50% 0;
+				width: min(560px, calc(100vw - 32px));
+				background: var(--pop);
+				border-radius: 16px;
+				box-shadow:
+					0 0 0 1px #0000000f,
+					0 14px 50px #0003;
+				overflow: hidden;
+			}
+			.hand[hidden] {
+				display: none;
+			}
+			.hand .bar {
+				display: flex;
+				align-items: center;
+				gap: 12px;
+				padding: 10px 10px 10px 18px;
+			}
+			.hand .sum {
+				flex: 1;
+				text-align: left;
+			}
+			.hand .sum small {
+				display: block;
+				color: var(--soft);
+				font-size: 13px;
+			}
+			.go {
+				background: var(--solid);
+				color: var(--on-solid);
+				padding: 9px 18px;
+				border-radius: 10px;
+				font-weight: 500;
+				white-space: nowrap;
+			}
+			.hand ul {
+				list-style: none;
+				margin: 0;
+				padding: 12px 18px 4px;
+				max-height: 240px;
+				overflow: auto;
+				border-bottom: 1px solid var(--line);
+			}
+			.hand li {
+				display: flex;
+				gap: 10px;
+				align-items: center;
+				padding: 5px 0;
+			}
+			.hand li img,
+			.hand li i {
+				flex: none;
+				width: 46px;
+				height: 30px;
+				object-fit: cover;
+				border-radius: 3px;
+				background: var(--well);
+			}
+			.hand li span {
+				color: var(--soft);
+			}
+
+			/* 大图 */
+			dialog {
+				border: 0;
+				padding: 0;
+				margin: 0;
+				width: 100vw;
+				height: 100dvh;
+				max-width: none;
+				max-height: none;
+				background: var(--table);
+				color: var(--ink);
+			}
+			.look {
+				display: grid;
+				grid-template-columns: minmax(0, 1fr) 320px;
+				height: 100dvh;
+			}
+			.stage {
+				display: flex;
+				flex-direction: column;
+				min-width: 0;
+				padding: 20px 24px 16px;
+				background: var(--well);
+				min-height: 0;
+			}
+			.view {
+				flex: 1;
+				min-height: 0;
+				display: grid;
+				gap: 18px;
+				place-items: center;
+				align-content: center;
+			}
+			.view figure {
+				margin: 0;
+				position: relative;
+				display: flex;
+				flex-direction: column;
+				align-items: center;
+				min-width: 0;
+				min-height: 0;
+				max-width: 100%;
+				max-height: 100%;
+			}
+			.view .pic {
+				position: relative;
+				line-height: 0;
+			}
+			.view img,
+			.view video {
+				display: block;
+				box-shadow: var(--print);
+				border-radius: 3px;
+				background: var(--card);
+			}
+			.view figcaption {
+				display: flex;
+				gap: 4px 10px;
+				align-items: center;
+				margin-top: 10px;
+				font-size: 13px;
+			}
+			.view figcaption button {
+				padding: 2px 9px;
+				border-radius: 6px;
+				background: var(--card);
+			}
+			.view figcaption button[aria-pressed='true'] {
+				color: var(--wax);
+				font-weight: 600;
+			}
+			.view .off .pic > :first-child {
+				opacity: 0.38;
+			}
+			.play {
+				display: flex;
+				gap: 12px;
+				align-items: center;
+				margin-top: 14px;
+				max-width: 620px;
+				width: 100%;
+				align-self: center;
+			}
+			.play input {
+				flex: 1;
+				accent-color: var(--ink);
+			}
+			.play button {
+				min-width: 44px;
+				text-align: left;
+			}
+			.film {
+				display: flex;
+				gap: 8px;
+				justify-content: center;
+				margin-top: 14px;
+				min-height: 46px;
+			}
+			.film button {
+				height: 46px;
+				border-radius: 3px;
+				overflow: hidden;
+				opacity: 0.55;
+				position: relative;
+			}
+			.film button[aria-current='true'] {
+				opacity: 1;
+				box-shadow:
+					0 0 0 2px var(--table),
+					0 0 0 4px var(--ink);
+			}
+			.film img,
+			.film video {
+				height: 100%;
+				display: block;
+			}
+			.side {
+				padding: 20px 24px;
+				display: flex;
+				flex-direction: column;
+				gap: 18px;
+				overflow: auto;
+			}
+			.side .top {
+				display: flex;
+				gap: 8px;
+				align-items: center;
+			}
+			.side .top button {
+				padding: 5px 12px;
+				border-radius: 8px;
+				background: var(--card);
+			}
+			.side .top button[aria-pressed='true'] {
+				background: var(--ink);
+				color: var(--table);
+			}
+			.side .top .x {
+				margin-left: auto;
+			}
+			.side h2 {
+				font-size: 17px;
+				font-weight: 600;
+			}
+			.side .words {
+				font-size: 14px;
+				line-height: 1.6;
+			}
+			.side dl {
+				display: grid;
+				grid-template-columns: auto 1fr;
+				gap: 5px 18px;
+				margin: 0;
+				font-size: 13px;
+			}
+			.side dt {
+				color: var(--soft);
+			}
+			.side dd {
+				margin: 0;
+				overflow-wrap: anywhere;
+			}
+			.side .from {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 6px;
+			}
+			.side dd img,
+			.side dd video {
+				height: 40px;
+				width: auto;
+				border-radius: 3px;
+				display: block;
+				box-shadow: var(--print);
+			}
+			.judge {
+				display: grid;
+				grid-template-columns: 1fr 1fr;
+				gap: 8px;
+				margin-top: auto;
+			}
+			.judge button {
+				padding: 9px;
+				border-radius: 10px;
+				background: var(--card);
+			}
+			.judge button[aria-pressed='true'] {
+				color: var(--wax);
+				font-weight: 600;
+				box-shadow: inset 0 0 0 2px var(--wax);
+			}
+			.judge textarea {
+				grid-column: 1/-1;
+				min-height: 72px;
+				resize: vertical;
+				padding: 9px 12px;
+				border: 0;
+				border-radius: 10px;
+				background: var(--card);
+				box-shadow: inset 0 0 0 1px var(--line);
+			}
+			kbd {
+				font: inherit;
+				color: var(--soft);
+				margin-left: 6px;
+			}
+
+			@media (max-width: 760px) {
+				header.page {
+					padding: 20px 16px 16px;
+				}
+				main {
+					padding-inline: 16px;
+				}
+				.demo {
+					padding: 8px 16px;
+				}
+				.demo .end {
+					margin-left: 0;
+				}
+				.money {
+					margin-left: 0;
+					text-align: left;
+				}
+				.look {
+					grid-template-columns: 1fr;
+					grid-template-rows: minmax(0, 1fr) auto;
+					overflow: auto;
+				}
+				.stage {
+					min-height: 58dvh;
+				}
+				.view.many {
+					align-content: start;
+					overflow: auto;
+				}
+				kbd {
+					display: none;
+				}
+			}
+			@media (prefers-reduced-motion: reduce) {
+				*,
+				*::before,
+				*::after {
+					animation: none !important;
+					transition: none !important;
+				}
+			}
+		</style>
+	</head>
+	<body>
+		<svg width="0" height="0" style="position: absolute" aria-hidden="true">
+			<filter id="rough" x="-5%" y="-5%" width="110%" height="110%">
+				<feTurbulence
+					type="fractalNoise"
+					baseFrequency=".9"
+					numOctaves="2"
+					seed="4"
+					result="n"
+				/>
+				<feDisplacementMap in="SourceGraphic" in2="n" scale="3.2" />
+			</filter>
+		</svg>
+		<nav class="demo" aria-label="原型演示">
+			<span>原型演示</span> <button data-go="plan">计划</button
+			><button data-go="run">生成中</button><button data-go="pick">挑选</button
+			><button data-go="next">交回之后</button>
+			<button class="end" data-dark-toggle>切换深色</button>
+		</nav>
+		<header class="page">
+			<div class="board">
+				<button
+					aria-haspopup="true"
+					aria-expanded="false"
+					id="boardBtn"
+				></button>
+				<p class="status" id="status" aria-live="polite"></p>
+				<div class="menu" id="menu" hidden></div>
+			</div>
+			<div class="money" id="money"></div>
+		</header>
+		<main>
+			<div id="flow"><svg id="edges" aria-hidden="true"></svg></div>
+		</main>
+		<aside class="script" id="script" hidden aria-label="脚本">
+			<header><b>脚本</b><button id="codeOff">关闭</button></header>
+			<p>
+				流程图由这段代码算出来：一句话是一组，上一句的注释是标题，文件传给谁就连到谁。
+			</p>
+			<div class="code"></div>
+		</aside>
+		<section class="hand" id="hand" hidden aria-label="交给 Agent"></section>
+		<dialog id="look" aria-label="查看"></dialog>
+		<script>
+			const MEDIA = {/*MEDIA*/}
+			const src = (f) => MEDIA[f] ?? 'media/' + f
+			// 每个模型的价格来自 `pica plan` 的真实报价
+			const MODELS = {
+				'fal:kling/v4/text-to-video': {
+					name: 'Kling 4',
+					usd: 0.471,
+					typical: 65,
+					out: 'video',
+				},
+				'fal:google/gemini-omni-flash/v1.2/text-to-video': {
+					name: 'Gemini Omni Flash 1.2',
+					usd: 0.091,
+					typical: 40,
+					out: 'video',
+				},
+				'fal:bytedance/seedance-2.5/flash/text-to-video': {
+					name: 'Seedance 2.5 Flash',
+					usd: 0.75,
+					typical: 80,
+					out: 'video',
+				},
+				'fal:fal-ai/nano-banana-2/edit': {
+					name: 'Nano Banana 2',
+					usd: 0.08,
+					typical: 24,
+					out: 'image',
+				},
+				'fal:kling/v4/flash/image-to-video': {
+					name: 'Kling 4 Flash',
+					usd: 0.47,
+					typical: 70,
+					out: 'video',
+				},
+				'fal:fal-ai/ffmpeg-api/merge-videos': {
+					name: 'FFmpeg 合并',
+					usd: 0,
+					metered: true,
+					typical: 12,
+					out: 'video',
+				},
+				'hf:soul_2': { name: 'Soul 2', usd: 0.0058, typical: 30, out: 'image' },
+				'fal:fal-ai/flux/schnell': {
+					name: 'FLUX.1 schnell',
+					usd: 0.003,
+					typical: 6,
+					out: 'image',
+				},
+			}
+			const FILM = `const hero = file('./character.png')
+const draw = (prompt, aspect_ratio = '16:9') =>
+  generate('fal:fal-ai/nano-banana-2/edit', { prompt, aspect_ratio, image_urls: [hero] })
+const plane = '蓝色信封躺在米色纸面上，封口和四角向内折起，变成蓝橙相间的纸飞机，从右侧滑出画面。俯拍，扁平插画，机位锁定。'
+
+// 片头
+const opening = await Promise.all([
+  generate('fal:kling/v4/text-to-video', { prompt: plane, duration: 3, resolution: '720p' }),
+  generate('fal:google/gemini-omni-flash/v1.2/text-to-video', { prompt: plane, duration: 3, resolution: '360p' }),
+  generate('fal:bytedance/seedance-2.5/flash/text-to-video', { prompt: plane, duration: '4', resolution: '480p' }),
+])
+
+// 早晨
+const morning = await Promise.all([
+  draw('清晨的办公室，窗外太阳刚升起，他靠在椅背上看着笔记本，神情放松。'),
+  draw('近景，他端着马克杯坐在桌前微笑，屏幕角上贴着一张橙色便签。'),
+  draw('他一手端咖啡一手打字，窗外阳光很好。'),
+])
+
+// 深夜
+const night = await Promise.all([
+  draw('他趴在桌上，身边堆满咖啡杯和纸团，窗外是月亮。'),
+  draw('空荡的办公室只剩一盏台灯，他一个人托着头对着笔记本。'),
+])
+
+// 解脱
+const relief = await Promise.all([
+  draw('他高举橙色便签跃起，双脚离地。', '1:1'),
+  draw('他单手指天跳起来，周围有小星星。', '1:1'),
+])
+
+// 封面
+const cover = await Promise.all([
+  draw('他双手抓头尖叫，眼镜歪了。', '1:1'),
+  draw('他一手捂脸，从指缝里看出来。', '1:1'),
+  draw('极近特写，镜片后瞪大的双眼。'),
+  draw('他把显示器举过头顶要往窗外扔。', '1:1'),
+])
+`
+			const BOAT = `const prompt = 'a paper boat on calm water, soft light'
+
+const boats = await Promise.all([
+  generate('hf:soul_2', { prompt }),
+  generate('fal:fal-ai/flux/schnell', { prompt }),
+])
+`
+			const BOARDS = {
+				film: {
+					name: 'Git 分支讲解片',
+					path: 'reel/git-branch-pointer',
+					budget: 5,
+					script: FILM,
+				},
+				boat: { name: '纸船试跑', path: 'workspace', budget: 5, script: BOAT },
+			}
+			// 厂商给回的结果（演示用）。用提示词开头或模型名认领
+			const RESULTS = [
+				['Kling 4', { file: 'kling.mp4', dur: 62, rest: 1.6 }],
+				['Gemini Omni Flash 1.2', { file: 'gemini.mp4', dur: 38, rest: 1.9 }],
+				['Seedance 2.5 Flash', { file: 'seedance.mp4', dur: 96, rest: 2.2 }],
+				['清晨的', { file: 'desk-calm.webp', dur: 21 }],
+				['近景', { file: 'monday.webp', dur: 27 }],
+				['他一手端', { file: 'morning.webp', dur: 0, reused: true }],
+				['他趴在', { file: 'late-night.webp', dur: 26 }],
+				['空荡的', { file: 'rewrite-night.webp', dur: 33 }],
+				['他高举', { file: 'leap.webp', dur: 24 }],
+				['他单手', { file: 'aha.webp', dur: 29 }],
+				['他双手', { file: 'panic-hands.webp', dur: 30 }],
+				['他一手捂', { file: 'facepalm.webp', dur: 22 }],
+				['极近', { file: 'eyes.webp', dur: 35 }],
+				['他把显示器', { dur: 6, fail: '厂商没通过这条提示词的内容审核。' }],
+				['Soul 2', { file: 'boat-hf.webp', dur: 28, ar: 3 / 4 }],
+				['FLUX.1 schnell', { file: 'boat-fal.webp', dur: 6, ar: 1 }],
+			]
+			const CLIPS = {
+				'desk-calm.webp': 'desk-calm.mp4',
+				'monday.webp': 'monday.mp4',
+				'morning.webp': 'morning.mp4',
+				'morning-paper.webp': 'morning.mp4',
+				'late-night.webp': 'late-night.mp4',
+				'rewrite-night.webp': 'rewrite-night.mp4',
+				'tired-xcu.webp': 'tired-xcu.mp4',
+				'leap.webp': 'leap.mp4',
+				'aha.webp': 'aha.mp4',
+				'relief.webp': 'relief.mp4',
+			}
+			const REDO = {
+				morning: 'morning-paper.webp',
+				night: 'tired-xcu.webp',
+				relief: 'relief.webp',
+				cover: 'frantic.webp',
+			}
+			const $ = (s, r = document) => r.querySelector(s)
+			const el = (tag, props = {}, ...kids) => {
+				const n = Object.assign(document.createElement(tag), props)
+				n.append(...kids.filter((k) => k != null && k !== false))
+				return n
+			}
+			const usd = (n) => '$' + (n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2))
+			const mmss = (s) =>
+				Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0')
+			const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
+
+			// ---- 从脚本到图：真的把脚本跑一遍，generate 只记账、返回占位文件 ----
+			// 顶层语句切开（正式版用 pica 已有的语法树）
+			function statements(code) {
+				const out = []
+				let buf = [],
+					title = '',
+					depth = 0
+				for (const line of code.split('\n')) {
+					const bare = line.replace(/'(?:[^'\\\\]|\\\\.)*'/g, "''")
+					if (!buf.length && !line.trim()) {
+						out.push({ gap: true, code: '' })
+						continue
+					}
+					if (!buf.length && /^\/\//.test(line)) {
+						title = line.slice(2).trim()
+						continue
+					}
+					buf.push(line)
+					for (const c of bare)
+						depth += '([{'.includes(c) ? 1 : ')]}'.includes(c) ? -1 : 0
+					if (depth === 0 && !/(=>|=)\s*$/.test(bare)) {
+						out.push({
+							code: buf.join('\n'),
+							title,
+							name: /^(?:const|let)\s+(\w+)/.exec(buf[0])?.[1] ?? '',
+						})
+						buf = []
+						title = ''
+					}
+				}
+				return out
+			}
+			async function trace(code) {
+				const parts = statements(code),
+					nodes = [],
+					inputs = new Map()
+				let at = 0
+				const refs = (v, found = []) => {
+					if (v?.$node) found.push(v.$node)
+					else if (v && typeof v === 'object')
+						Object.values(v).forEach((x) => refs(x, found))
+					return found
+				}
+				const generate = async (model, params, { take = 0 } = {}) => {
+					const parents = [...new Set(refs(params))]
+					const id = JSON.stringify([model, params, take], (k, v) =>
+						v?.$node ? v.$node.id : v,
+					)
+					let node = nodes.find((n) => n.id === id)
+					if (!node)
+						nodes.push(
+							(node = {
+								id,
+								model,
+								params,
+								parents,
+								part: parts[at],
+								depth: 1 + Math.max(0, ...parents.map((p) => p.depth)),
+							}),
+						)
+					const f = { $node: node }
+					return { id, result: { images: [f], video: f } }
+				}
+				const file = (path) => {
+					if (!inputs.has(path))
+						inputs.set(path, { id: path, path, depth: 0, input: true })
+					return { $node: inputs.get(path) }
+				}
+				const body = parts
+					.map((p, i) => (p.gap ? '' : `__at(${i});${p.code}`))
+					.join('\n')
+				await new (async () => {}).constructor(
+					'generate',
+					'file',
+					'__at',
+					body,
+				)(generate, file, (i) => (at = i))
+				return {
+					parts,
+					nodes,
+					inputs: [...inputs.values()].filter((i) =>
+						nodes.some((n) => n.parents.includes(i)),
+					),
+				}
+			}
+
+			let board,
+				script,
+				parts = [],
+				inputs = [],
+				groups = [],
+				jobs = [],
+				clock,
+				playing,
+				started,
+				round
+			const views = new Map(),
+				heads = new Map(),
+				pins = new Map(),
+				lines = new Map()
+
+			async function open(boardId, stage) {
+				board = { id: boardId, ...BOARDS[boardId] }
+				script = board.script
+				for (const m of [views, heads, pins, lines]) m.clear()
+				$('#flow').replaceChildren($('#edges'))
+				$('#edges').replaceChildren()
+				jobs = []
+				round = 1
+				waiting = false
+				passed = false
+				clock = 0
+				started = stage !== 'plan'
+				playing = stage === 'run'
+				if (stage === 'pick' || stage === 'next') clock = 999
+				if (stage === 'run') clock = 21
+				$('#boardBtn').replaceChildren(board.name, svg('M3 5l4 4 4-4'))
+				document
+					.querySelectorAll('[data-go]')
+					.forEach((b) =>
+						b.setAttribute('aria-pressed', b.dataset.go === stage),
+					)
+				await sync(0)
+				if (stage === 'next') {
+					for (const f of [
+						'gemini.mp4',
+						'monday.webp',
+						'rewrite-night.webp',
+						'leap.webp',
+					])
+						by(f).mark = 'yes'
+					by('late-night.webp').mark = 'no'
+					by('facepalm.webp').note = '眼神再慌一点，桌上要有东西'
+					refresh()
+					await handOver(true)
+				}
+			}
+			const by = (file) => jobs.find((j) => j.file === file)
+			// 脚本变了就重新跑一遍：同样的请求还是同一个任务，新的才加进来
+			async function sync(t0) {
+				const got = await trace(script),
+					old = new Map(jobs.map((j) => [j.id, j]))
+				const fresh = new Set()
+				jobs = got.nodes.map((n) => {
+					const kept = old.get(n.id)
+					if (kept)
+						return Object.assign(kept, {
+							part: n.part,
+							depth: n.depth,
+							parents: n.parents,
+						})
+					fresh.add(n.part)
+					const model = { id: n.model, ...MODELS[n.model] },
+						prompt = n.params.prompt ?? '把选中的片段按顺序接起来。'
+					return {
+						...n,
+						model,
+						prompt,
+						kind: model.out,
+						t0,
+						mark: null,
+						note: '',
+						sent: '',
+						key: n.id,
+					}
+				})
+				const seen = new Map(jobs.map((j) => [j.id, j]))
+				for (const j of jobs) {
+					j.parents = j.parents.map((p) => (p.input ? p : seen.get(p.id)))
+					if (!j.dur && !j.file) Object.assign(j, answer(j))
+					const [w, h] = (j.params.aspect_ratio ?? '16:9').split(':')
+					j.ar ??= w / h
+				}
+				for (const j of jobs)
+					if (j.model.id.endsWith('image-to-video')) j.ar = j.parents[0].ar
+				inputs = got.inputs
+				parts = got.parts
+				if (round > 1) for (const p of parts) p.fresh = fresh.has(p)
+				const map = new Map()
+				for (const j of jobs) {
+					const k = `${j.part.name}|${j.depth}`
+					if (!map.has(k))
+						map.set(k, {
+							key: k,
+							part: j.part,
+							label: j.part.title || j.part.name,
+							depth: j.depth,
+							jobs: [],
+						})
+					const g = map.get(k)
+					g.jobs.push(j)
+					j.row = g
+				}
+				groups = [...map.values()]
+				for (const g of groups) {
+					const same = (f) =>
+						g.jobs.length > 1 && g.jobs.every((j) => f(j) === f(g.jobs[0]))
+					g.model = same((j) => j.model.id) ? g.jobs[0].model.name : ''
+					g.about = same((j) => j.prompt) ? g.jobs[0].prompt : ''
+				}
+				if (fresh.size) passed = false
+				build()
+				paintCode()
+			}
+			function answer(j) {
+				if (j.model.metered)
+					return {
+						list: j.parents.map((p) => p.file),
+						file: j.parents[0].file,
+						dur: 9,
+					}
+				const p = j.parents[0]
+				if (p && !p.input)
+					return j.kind === 'video'
+						? { file: CLIPS[p.file], dur: 58 + (jobs.indexOf(j) % 4) * 13 }
+						: { file: REDO[p.part.name], dur: 27 }
+				return (
+					RESULTS.find(
+						([k]) => k === j.model.name || j.prompt.startsWith(k),
+					)?.[1] ?? { dur: 20, fail: '演示里没有这张的结果。' }
+				)
+			}
+			const startOf = (j) =>
+				Math.max(
+					j.t0 + (j.row.depth === 1 ? groups.indexOf(j.row) * 2 : 1),
+					...j.parents
+						.filter((p) => !p.input)
+						.map((p) => startOf(p) + p.dur + 1),
+				)
+			function stateOf(j) {
+				if (j.reused) return 'done'
+				if (!started) return 'planned'
+				if (j.parents.some((p) => !p.input && stateOf(p) !== 'done'))
+					return 'waiting'
+				const s = startOf(j)
+				return clock < s
+					? 'queued'
+					: clock < s + j.dur
+						? 'running'
+						: j.fail
+							? 'failed'
+							: 'done'
+			}
+			const media = (j, attrs = {}) => {
+				if (j.kind === 'image')
+					return el('img', { src: src(j.file), alt: j.prompt, ...attrs })
+				const v = el('video', {
+					src: src(j.file),
+					muted: true,
+					playsInline: true,
+					preload: 'auto',
+					...attrs,
+				})
+				v.muted = true
+				if (j.list) {
+					// 合成片：按顺序接着放
+					v.list = j.list
+					v.i = 0
+					v.style.objectFit = 'contain'
+					v.style.background = '#f4eadb'
+					v.addEventListener('ended', () => {
+						v.i = (v.i + 1) % v.list.length
+						v.src = src(v.list[v.i])
+						if (v.i || !v.once) v.play().catch(() => {})
+					})
+				}
+				v.addEventListener(
+					'loadedmetadata',
+					() => {
+						if (v.paused) v.currentTime = restOf(j, v)
+					},
+					{ once: true },
+				)
+				return v
+			}
+			const restOf = (j, v) =>
+				j.list ? 1.9 : (j.rest ?? Math.max(0, v.duration - 0.05))
+
+			// ---- 布局：列是第几步，行跟着来源走 ----
+			const HEAD = 26,
+				CAP = 27,
+				GAP = 30,
+				COL = 60,
+				IN = 72
+			function layout() {
+				const kids = (n) => jobs.filter((j) => j.parents.includes(n))
+				const last = Math.max(...jobs.map((j) => j.depth))
+				const cols = Array.from({ length: last }, (_, i) =>
+					groups.filter((g) => g.depth === i + 1),
+				)
+				// 有下一步的排到行尾，离它的下游最近；各占一行
+				for (const g of groups) {
+					const ends = g.jobs.filter((j) => kids(j).length),
+						rest = g.jobs.filter((j) => !kids(j).length)
+					const spread =
+						g.depth > 1 &&
+						new Set(g.jobs.map((j) => j.parents[0])).size === g.jobs.length
+					g.lanes = spread
+						? g.jobs.map((j) => [j])
+						: ends.length
+							? [[...rest, ends[0]], ...ends.slice(1).map((j) => [j])]
+							: [rest]
+				}
+				const units = (lane) => lane.reduce((a, j) => a + widthOf(j), 0)
+				const wide = cols.map((c) =>
+					c
+						.flatMap((g) => g.lanes)
+						.reduce((a, l) => (units(l) > units(a) ? l : a), []),
+				)
+				const fixed =
+					(inputs.length ? IN + COL : 0) +
+					COL * (last - 1) +
+					wide.reduce((a, l) => a + 16 * (l.length - 1), 0)
+				const room = $('main').clientWidth - (innerWidth <= 760 ? 32 : 64)
+				const h = Math.round(
+					Math.min(
+						148,
+						Math.max(
+							104,
+							(room - fixed) / wide.reduce((a, l) => a + units(l), 0),
+						),
+					),
+				)
+				const pos = new Map()
+				let x = inputs.length ? IN + COL : 0,
+					bottom = 0
+				cols.forEach((c, i) => {
+					const items = c.flatMap((g) =>
+						g.lanes.map((lane, k) => {
+							const from = lane.flatMap((j) =>
+								j.parents
+									.filter((p) => !p.input)
+									.map((p) => pos.get(p)?.y ?? 0),
+							)
+							return {
+								g,
+								lane,
+								k,
+								want: from.length
+									? from.reduce((a, b) => a + b, 0) / from.length
+									: 0,
+							}
+						}),
+					)
+					if (i) items.sort((a, b) => a.want - b.want)
+					let y = HEAD
+					for (const it of items) {
+						y = Math.max(y, it.want || 0)
+						let cx = x
+						for (const j of it.lane) {
+							pos.set(j, { x: cx, y, w: h * widthOf(j) })
+							cx += h * widthOf(j) + 16
+						}
+						if (!it.g.at || it.g.stamp !== clockId || y < it.g.at.y) {
+							it.g.at = { x, y }
+							it.g.stamp = clockId
+						}
+						y +=
+							h + CAP + GAP + HEAD - 4 + (it.lane.some((j) => j.note) ? 18 : 0)
+						bottom = Math.max(bottom, y - HEAD)
+					}
+					x += h * units(wide[i]) + 16 * (wide[i].length - 1) + COL
+				})
+				inputs.forEach((n, i) => {
+					const ys = groups
+						.filter((g) => g.jobs.some((j) => j.parents.includes(n)))
+						.map((g) => g.at.y)
+					pos.set(n, {
+						x: 0,
+						y:
+							(Math.min(...ys) + Math.max(...ys)) / 2 +
+							h / 2 -
+							IN / 2 +
+							i * 110,
+						w: IN,
+					})
+				})
+				return { pos, h, width: x - COL, bottom, kids }
+			}
+			const widthOf = (j) => (stateOf(j) === 'failed' ? 1.25 : j.ar)
+			let clockId = 0,
+				placed = ''
+			function place() {
+				clockId++
+				const { pos, h, width, bottom } = layout(),
+					flow = $('#flow')
+				flow.style.setProperty('--h', h + 'px')
+				flow.style.width = width + 'px'
+				flow.style.height = bottom + 'px'
+				for (const j of jobs) {
+					const p = pos.get(j),
+						n = views.get(j).node
+					n.style.setProperty('--w', p.w + 'px')
+					n.style.transform = `translate(${p.x}px,${p.y}px)`
+				}
+				for (const n of inputs) {
+					const p = pos.get(n)
+					pins.get(n.id).style.transform = `translate(${p.x}px,${p.y}px)`
+				}
+				for (const g of groups)
+					heads.get(g.key).node.style.transform =
+						`translate(${g.at.x}px,${g.at.y - HEAD}px)`
+				// 连线：同一来源喂整组时只画一条
+				const want = new Map()
+				for (const g of groups) {
+					const shared = g.jobs[0].parents.filter(
+						(p) => p.input && g.jobs.every((j) => j.parents.includes(p)),
+					)
+					for (const p of shared)
+						want.set(`${p.id}>${g.key}`, {
+							from: p,
+							to: g.lanes[0][0],
+							group: g,
+						})
+					for (const j of g.jobs)
+						for (const p of j.parents)
+							if (!shared.includes(p))
+								want.set(`${p.id}>${j.id}`, { from: p, to: j })
+				}
+				for (const [k, l] of lines)
+					if (!want.has(k)) {
+						l.path.remove()
+						lines.delete(k)
+					}
+				for (const [k, e] of want) {
+					let l = lines.get(k)
+					if (!l) {
+						l = {
+							path: document.createElementNS(
+								'http://www.w3.org/2000/svg',
+								'path',
+							),
+						}
+						l.path.classList.add('new')
+						$('#edges').append(l.path)
+						lines.set(k, l)
+					}
+					Object.assign(l, e)
+					const a = pos.get(e.from),
+						b = pos.get(e.to),
+						ay = a.y + (e.from.input ? IN : h) / 2,
+						by = b.y + h / 2,
+						ax = a.x + a.w + 8,
+						bx = b.x - 8,
+						m = Math.min(COL * 0.55, (bx - ax) / 2)
+					// 先走平，再在到达前拐弯，不压别的画
+					const d = `path("M${ax} ${ay} C${bx - 2 * m + m} ${ay} ${bx - m} ${by} ${bx} ${by}")`
+					const straight = `path("M${ax} ${ay} L${bx - 2 * m} ${ay} C${bx - m} ${ay} ${bx - m} ${by} ${bx} ${by}")`
+					l.path.style.d = straight
+					l.path.setAttribute('d', straight.slice(6, -2))
+					void d
+				}
+			}
+			function build() {
+				const flow = $('#flow')
+				for (const [j, v] of views)
+					if (!jobs.includes(j)) {
+						v.node.remove()
+						views.delete(j)
+					}
+				for (const [k, v] of heads)
+					if (!groups.some((g) => g.key === k)) {
+						v.node.remove()
+						heads.delete(k)
+					}
+				for (const n of inputs)
+					if (!pins.has(n.id)) {
+						const p = el(
+							'div',
+							{ className: 'input' },
+							el('img', { src: src('character.webp'), alt: '' }),
+							n.path.replace('./', ''),
+						)
+						pins.set(n.id, p)
+						flow.append(p)
+					}
+				for (const [k, p] of pins)
+					if (!inputs.some((n) => n.id === k)) {
+						p.remove()
+						pins.delete(k)
+					}
+				for (const j of jobs) if (!views.has(j)) flow.append(shot(j))
+				for (const g of groups) {
+					let v = heads.get(g.key)
+					if (!v) {
+						const cmp = el('button', { textContent: '并排比较', hidden: true })
+						v = { cmp, node: el('div', { className: 'head new' }) }
+						heads.set(g.key, v)
+						flow.append(v.node)
+					}
+					v.cmp.onclick = () => look(settled(g)[0], true)
+					v.node.replaceChildren(
+						el('b', { textContent: g.label }),
+						...(g.model || g.about
+							? [
+									el('span', {
+										className: 'sub',
+										textContent: g.model || g.about,
+										title: g.about,
+									}),
+								]
+							: []),
+						v.cmp,
+					)
+				}
+				placed = ''
+				refresh()
+			}
+			// 指到谁就亮出它的来龙去脉
+			function trail(j) {
+				const up = new Set(),
+					down = new Set()
+				const go = (n, set, next) => {
+					if (set.has(n)) return
+					set.add(n)
+					next(n).forEach((x) => go(x, set, next))
+				}
+				if (j) {
+					go(j, up, (n) => n.parents ?? [])
+					go(j, down, (n) => jobs.filter((x) => x.parents.includes(n)))
+				}
+				for (const l of lines.values())
+					l.path.classList.toggle(
+						'on',
+						!!j &&
+							((up.has(l.from) &&
+								(up.has(l.to) ||
+									l.group === j.row ||
+									(l.group && l.group.jobs.some((x) => up.has(x))))) ||
+								(down.has(l.from) && down.has(l.to))),
+					)
+				document
+					.querySelectorAll('.script pre')
+					.forEach((p) => p.classList.toggle('on', !!j && p.part === j.part))
+			}
+			function focusPart(part) {
+				const hit = (n) => !part || n.part === part
+				for (const [j, v] of views) v.node.classList.toggle('dim', !hit(j))
+				for (const g of groups)
+					heads.get(g.key).node.classList.toggle('dim', !hit(g))
+				for (const l of lines.values())
+					l.path.style.opacity = !part || l.to.part === part ? '' : 0.15
+			}
+			function paintCode() {
+				$('#script .code').replaceChildren(
+					...parts.map((p) => {
+						if (p.gap) return el('div', { className: 'gap' })
+						const pre = el(
+							'pre',
+							{},
+							...(p.title
+								? [el('i', { textContent: '// ' + p.title + '\n' })]
+								: []),
+							p.code,
+						)
+						pre.part = p
+						if (groups.some((g) => g.part === p)) {
+							pre.dataset.n = 1
+							pre.onpointerenter = () => focusPart(p)
+							pre.onpointerleave = () => focusPart(null)
+						}
+						pre.classList.toggle('fresh', !!p.fresh)
+						return pre
+					}),
+				)
+				const f = $('#script pre.fresh')
+				if (f && !$('#script').hidden)
+					f.scrollIntoView({
+						block: 'center',
+						behavior: calm ? 'auto' : 'smooth',
+					})
+			}
+			function coding(on) {
+				$('#script').hidden = !on
+				document.body.classList.toggle('coding', on)
+				placed = ''
+				refresh()
+				if (on) paintCode()
+			}
+			const settled = (g) => g.jobs.filter((j) => stateOf(j) === 'done')
+			const svg = (d) => {
+				const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+				s.setAttribute('viewBox', '0 0 14 14')
+				s.innerHTML = `<path d="${d}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`
+				return s
+			}
+			function shot(j) {
+				const node = el('article', { className: 'shot new' })
+				const openBtn = el('button', {
+					className: 'open',
+					onclick: () => stateOf(j) === 'done' && look(j),
+				})
+				const pick = el('button', {
+					className: 'pick',
+					textContent: '选中',
+					onclick: () => mark(j, 'yes'),
+				})
+				const no = el('button', {
+					textContent: '划掉',
+					onclick: () => mark(j, 'no'),
+				})
+				const say = el('button', { textContent: '意见', onclick: () => ask(j) })
+				const frame = el(
+					'div',
+					{ className: 'frame' },
+					openBtn,
+					el('div', { className: 'act' }, pick, no, say),
+				)
+				const cap = el('div', { className: 'cap' }),
+					said = el('div', { className: 'said', hidden: true })
+				node.append(frame, cap, said)
+				views.set(j, {
+					node,
+					openBtn,
+					frame,
+					cap,
+					said,
+					pick,
+					no,
+					state: null,
+					mark: null,
+				})
+				node.addEventListener('pointerenter', () => {
+					trail(j)
+					const v = $('video', openBtn)
+					if (v) {
+						v.once = false
+						v.currentTime = 0
+						v.loop = !v.list
+						v.play().catch(() => {})
+					}
+				})
+				node.addEventListener('pointerleave', () => {
+					trail(null)
+					const v = $('video', openBtn)
+					if (v) {
+						v.pause()
+						v.loop = false
+						v.currentTime = restOf(j, v)
+					}
+				})
+				node.addEventListener('keydown', (e) => {
+					if (e.target.tagName !== 'INPUT') keys(e, j)
+				})
+				return node
+			}
+			function draw(j) {
+				const v = views.get(j),
+					s = stateOf(j)
+				const named = j.model.name !== j.row.model
+				if (v.state !== s || v.named !== named) {
+					const arrived = v.state === 'running' && s === 'done'
+					v.node.dataset.s = s
+					if (v.state !== s) {
+						v.node.classList.toggle('fresh', arrived)
+						if (s === 'done') {
+							const m = media(j)
+							v.openBtn.replaceChildren(m)
+							if (arrived && j.kind === 'video' && !calm) {
+								m.once = true
+								m.play().catch(() => {})
+								m.addEventListener(
+									'ended',
+									() => {
+										if (!j.list) m.currentTime = restOf(j, m)
+									},
+									{ once: true },
+								)
+							}
+						} else {
+							const p = el('p', {
+								textContent:
+									s === 'failed'
+										? j.fail
+										: j.prompt === j.row.about && j.params.duration
+											? `${j.params.duration} 秒，${j.params.resolution}`
+											: j.prompt,
+								title: j.prompt,
+							})
+							v.now = el('div', { className: 'now' })
+							v.openBtn.replaceChildren(
+								el('div', { className: 'blank' }, p, v.now),
+							)
+							if (s === 'queued')
+								v.now.append(el('span', { textContent: '排队中' }))
+							if (s === 'waiting')
+								v.now.append(el('span', { textContent: '等上一步' }))
+						}
+					}
+					v.openBtn.setAttribute(
+						'aria-label',
+						`${j.row.label}，${j.model.name}，${{ planned: '还没生成', waiting: '等上一步', queued: '排队中', running: '生成中', done: '查看大图', failed: '失败' }[s]}`,
+					)
+					const cost =
+						s === 'failed'
+							? '没有扣费'
+							: j.reused
+								? '已有，不再付费'
+								: j.model.metered
+									? '按用时计费'
+									: s === 'done'
+										? usd(j.model.usd)
+										: `约 ${usd(j.model.usd)}`
+					v.cap.replaceChildren(
+						...[
+							named &&
+								el('span', { className: 'm', textContent: j.model.name }),
+							el('span', { className: 'c', textContent: cost }),
+							s === 'done' &&
+								!j.reused &&
+								el('span', { className: 'c t', textContent: mmss(j.dur) }),
+						].filter(Boolean),
+					)
+					v.state = s
+					v.named = named
+				}
+				if (s === 'running')
+					v.now.innerHTML = `<b>${mmss(clock - startOf(j))}</b><span>通常 ${mmss(j.model.typical)}</span>`
+				if (v.mark !== j.mark) {
+					$('.wax', v.frame)?.remove()
+					if (j.mark)
+						v.frame.append(wax(j, v.frame.offsetWidth, v.frame.offsetHeight))
+					v.node.dataset.mark = j.mark ?? ''
+					v.pick.setAttribute('aria-pressed', j.mark === 'yes')
+					v.no.setAttribute('aria-pressed', j.mark === 'no')
+					v.mark = j.mark
+				}
+				v.said.hidden = !j.note
+				v.said.textContent = j.note
+			}
+			// 蜡笔：每张按自己的种子抖动，圈会越过起点，像真手画的
+			function wax(j, w, h, still) {
+				let seed = [...j.key].reduce(
+					(a, c) => (a * 31 + c.charCodeAt(0)) >>> 0,
+					7,
+				)
+				const r = (n) =>
+					((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff -
+						0.5) *
+					n
+				const W = w + 18,
+					H = h + 18,
+					s = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+				s.setAttribute('preserveAspectRatio', 'none')
+				s.setAttribute('class', 'wax' + (still ? ' still' : ''))
+				s.setAttribute('viewBox', `0 0 ${W} ${H}`)
+				s.setAttribute('aria-hidden', 'true')
+				const c = 20
+				const d =
+					j.mark === 'yes'
+						? [
+								`M${W * 0.34 + r(16)} ${7 + r(5)} C${W * 0.12} ${5 + r(5)} ${5 + r(4)} ${6} ${5 + r(4)} ${c + 10} L${6 + r(5)} ${H - c - 6} Q${6 + r(4)} ${H - 5} ${c + 12} ${H - 6 + r(4)} L${W - c - 8} ${H - 5 + r(5)} Q${W - 4} ${H - 5} ${W - 6 + r(4)} ${H - c - 8} L${W - 5 + r(5)} ${c + 6} Q${W - 6} ${5} ${W - c - 14} ${6 + r(4)} L${W * 0.24 + r(20)} ${11 + r(4)}`,
+							]
+						: [
+								`M${W * 0.13 + r(14)} ${H * 0.16 + r(10)} Q${W * 0.46} ${H * 0.44 + r(14)} ${W * 0.87 + r(14)} ${H * 0.85 + r(10)}`,
+								`M${W * 0.86 + r(14)} ${H * 0.14 + r(10)} Q${W * 0.54} ${H * 0.5 + r(14)} ${W * 0.14 + r(14)} ${H * 0.87 + r(10)}`,
+							]
+				s.innerHTML = d.map((x) => `<path pathLength="1" d="${x}"/>`).join('')
+				return s
+			}
+			function mark(j, m) {
+				const s = stateOf(j)
+				if (s !== 'done' && !(s === 'planned' && m === 'no')) return
+				j.mark = j.mark === m ? null : m
+				refresh()
+			}
+			function ask(j) {
+				const v = views.get(j)
+				if ($('.say', v.node)) return
+				const input = el('input', {
+					value: j.note,
+					placeholder: '想怎么改？',
+					ariaLabel: '意见',
+				})
+				const box = el('div', { className: 'say' }, input)
+				let closed = false
+				const save = () => {
+					if (closed) return
+					closed = true
+					j.note = input.value.trim()
+					box.remove()
+					refresh()
+				}
+				input.onkeydown = (e) => {
+					if (e.key === 'Enter' && !e.isComposing) save()
+					if (e.key === 'Escape') {
+						input.value = j.note
+						save()
+					}
+				}
+				input.onblur = save
+				v.said.hidden = true
+				v.node.append(box)
+				input.focus()
+			}
+
+			// ---- 顶栏与交接 ----
+			const said = (j) => (j.mark ?? '') + '|' + j.note
+			const news = () => jobs.filter((j) => said(j) !== (j.sent || '|'))
+			function refresh() {
+				if (!jobs.length) return
+				const st = jobs.map(stateOf),
+					n = (s) => st.filter((x) => x === s).length
+				const shape = JSON.stringify([
+					st.map((s) => s === 'failed'),
+					jobs.map((j) => !!j.note),
+				])
+				if (shape !== placed) {
+					place()
+					placed = shape
+				}
+				jobs.forEach(draw)
+				for (const g of groups)
+					heads.get(g.key).cmp.hidden = settled(g).length < 2
+				for (const l of lines.values())
+					l.path.classList.toggle(
+						'live',
+						(l.group?.jobs ?? [l.to]).some((j) => stateOf(j) === 'running'),
+					)
+				const live = n('running') + n('queued') + n('waiting'),
+					fail = n('failed')
+				const spent = jobs.reduce(
+					(a, j, i) => a + (!j.reused && st[i] === 'done' ? j.model.usd : 0),
+					0,
+				)
+				const all = jobs.reduce(
+					(a, j, i) =>
+						a +
+						(j.reused ||
+						st[i] === 'failed' ||
+						(st[i] === 'planned' && j.mark === 'no')
+							? 0
+							: j.model.usd),
+					0,
+				)
+				const s = $('#status')
+				const text = !started
+					? `<b>${jobs.filter((j) => !j.reused && j.mark !== 'no').length} 项待生成</b>，还没花钱。不想要的现在就可以划掉`
+					: live
+						? `<b>还有 ${live} 项</b>，已出 ${n('done')} 项${fail ? `，${fail} 项失败` : ''}`
+						: passed
+							? '<b>已交给 Agent</b>，等它安排下一步'
+							: `<b>全部结束，等你挑</b>${fail ? `，${fail} 项失败` : ''}`
+				if (s.dataset.t !== text) {
+					s.dataset.t = text
+					s.innerHTML = text
+					s.append(
+						el('button', {
+							textContent: '看脚本',
+							onclick: () => coding($('#script').hidden),
+						}),
+					)
+				}
+				$('#money').innerHTML = started
+					? `<strong>已花 ${usd(spent)}</strong><span>${live ? `预计共 ${usd(all)}，` : ''}上限 ${usd(board.budget)}</span>`
+					: `<strong>约 ${usd(all)}</strong><span>上限 ${usd(board.budget)}</span>`
+				hand()
+				if (looking) paintLook()
+			}
+			let openList = false,
+				waiting = false,
+				passed = false
+			const idle = () =>
+				!waiting &&
+				!passed &&
+				jobs.length > 0 &&
+				(!started || jobs.every((j) => ['done', 'failed'].includes(stateOf(j))))
+			function hand() {
+				const list = news(),
+					box = $('#hand')
+				box.hidden = list.length === 0 && !idle()
+				if (box.hidden) {
+					openList = false
+					return
+				}
+				const c = (f) => list.filter(f).length
+				const yes = c((j) => j.mark === 'yes'),
+					no = c((j) => j.mark === 'no'),
+					notes = c((j) => j.note)
+				const saved = started
+					? 0
+					: list.reduce(
+							(a, j) => a + (j.mark === 'no' && !j.reused ? j.model.usd : 0),
+							0,
+						)
+				const parts =
+					[yes && `选中 ${yes}`, no && `划掉 ${no}`, notes && `意见 ${notes}`]
+						.filter(Boolean)
+						.join('，') || (list.length ? '有改动' : '没有修改')
+				const key = JSON.stringify([
+					list.map((j) => [j.key, j.mark, j.note]),
+					openList,
+					started,
+					idle(),
+				])
+				if (box.dataset.key === key) return
+				box.dataset.key = key
+				box.replaceChildren(
+					...(openList
+						? [
+								el(
+									'ul',
+									{},
+									...list.map((j) =>
+										el(
+											'li',
+											{},
+											stateOf(j) === 'done' && j.kind === 'image'
+												? el('img', { src: src(j.file), alt: '' })
+												: el('i'),
+											el(
+												'div',
+												{},
+												`${{ yes: '选中', no: started ? '不要' : '不生成' }[j.mark] ?? (j.note ? '修改' : '取消标记')}  ${j.row.label}`,
+												' ',
+												el('span', { textContent: j.model.name }),
+												j.note &&
+													el('div', { className: 'said', textContent: j.note }),
+											),
+										),
+									),
+								),
+							]
+						: []),
+					el(
+						'div',
+						{ className: 'bar' },
+						el(
+							'button',
+							{
+								className: 'sum',
+								ariaExpanded: openList,
+								onclick: () => {
+									openList = !openList && list.length > 0
+									hand()
+								},
+							},
+							parts,
+							el('small', {
+								textContent: !list.length
+									? started
+										? '不挑也可以，交给 Agent 决定'
+										: '看过没问题就开始'
+									: saved
+										? `省下约 ${usd(saved)}`
+										: openList
+											? '收起'
+											: '看看 Agent 会收到什么',
+							}),
+						),
+						el('button', {
+							className: 'go',
+							textContent: list.length
+								? '交给 Agent'
+								: started
+									? '可以，继续'
+									: '可以，开始生成',
+							onclick: () => handOver(),
+						}),
+					),
+				)
+			}
+			// 交给 Agent：它改的是脚本，图跟着脚本变
+			async function handOver(now) {
+				const list = news(),
+					mine = jobs
+				list.forEach((j) => (j.sent = said(j)))
+				openList = false
+				waiting = true
+				passed = true
+				refresh()
+				await new Promise((r) => setTimeout(r, now ? 300 : 1300))
+				if (mine !== jobs) return
+				waiting = false
+				if (!started) {
+					// 计划阶段：划掉的那几行从脚本里去掉，然后开跑
+					const cut = list
+						.filter((j) => j.mark === 'no')
+						.map((j) => (j.row.about ? j.model.id : j.prompt))
+					script = script
+						.split('\n')
+						.filter((l) => !cut.some((c) => l.includes(`'${c}'`)))
+						.join('\n')
+					started = true
+					playing = true
+					clock = 0
+					passed = false
+					document
+						.querySelectorAll('[data-go]')
+						.forEach((b) =>
+							b.setAttribute('aria-pressed', b.dataset.go === 'run'),
+						)
+					return sync(0)
+				}
+				round++
+				const ref = (j) =>
+					j.part.code.includes('Promise.all')
+						? `${j.part.name}[${jobs.filter((x) => x.part === j.part).indexOf(j)}]`
+						: j.part.name
+				const suffix = round > 2 ? round - 1 : ''
+				const yes = list.filter((j) => j.mark === 'yes'),
+					stills = yes.filter((j) => j.kind === 'image' && CLIPS[j.file]),
+					shots = yes.filter((j) => j.kind === 'video' && !j.list)
+				let add = ''
+				for (const j of list)
+					if (j.note && j.kind === 'image' && REDO[j.part.name])
+						add += `
+// ${j.row.label}，按意见重画
+const ${j.part.name}${round} = await generate('fal:fal-ai/nano-banana-2/edit', {
+  prompt: '${j.note.replace(/['\\]/g, ' ')}。人物和画风不变。', image_urls: [${ref(j)}.result.images[0]],
+})
+`
+				if (stills.length)
+					add += `
+// 动起来
+const clips${suffix} = await Promise.all([${stills.map(ref).join(', ')}].map((still) =>
+  generate('fal:kling/v4/flash/image-to-video', {
+    prompt: '机位不动，让人物动起来。', start_image_url: still.result.images[0],
+  })))
+`
+				if (stills.length + shots.length > 1)
+					add += `
+// 成片
+const film${suffix} = await generate('fal:fal-ai/ffmpeg-api/merge-videos', {
+  video_urls: [${[...shots.map(ref), ...(stills.length ? [`...clips${suffix}`] : [])].join(', ')}].map((clip) => clip.result.video),
+})
+`
+				if (!add) {
+					waiting = false
+					return refresh()
+				}
+				script += add
+				playing = true
+				await sync(clock + 1)
+			}
+			function go(stage, keep) {
+				if (!keep) {
+					looking && $('#look').close()
+					return open(
+						stage === 'next' || board.id === 'film' ? 'film' : board.id,
+						stage,
+					)
+				}
+			}
+
+			// ---- 大图与并排 ----
+			let looking = null,
+				many = false,
+				shownKey = ''
+			function look(j, side = false) {
+				looking = j
+				many = side
+				shownKey = ''
+				paintLook()
+				if (!$('#look').open) $('#look').showModal()
+			}
+			function paintLook() {
+				const d = $('#look'),
+					j = looking,
+					group = settled(j.row)
+				const key = JSON.stringify([j.key, many, group.map((g) => g.key)])
+				if (key !== shownKey) {
+					shownKey = key
+					const shown = many ? group : [j]
+					const view = el('div', { className: 'view' + (many ? ' many' : '') })
+					view.replaceChildren(
+						...shown.map((g) => {
+							const pic = el('div', { className: 'pic' }, media(g))
+							const f = el('figure', {}, pic)
+							f.job = g
+							if (many)
+								f.append(
+									el(
+										'figcaption',
+										{},
+										g.model.name,
+										el('button', {
+											textContent: '选中',
+											onclick: () => mark(g, 'yes'),
+										}),
+										el('button', {
+											textContent: '划掉',
+											onclick: () => mark(g, 'no'),
+										}),
+									),
+								)
+							if (many) pic.onclick = () => look(g)
+							return f
+						}),
+					)
+					const vids = [...view.querySelectorAll('video')]
+					const film = el(
+						'div',
+						{ className: 'film' },
+						...(many
+							? []
+							: group.map((g) => {
+									const b = el(
+										'button',
+										{ onclick: () => look(g), ariaLabel: g.model.name },
+										media(g),
+									)
+									b.setAttribute('aria-current', g === j)
+									return b
+								})),
+					)
+					const stage = el(
+						'div',
+						{ className: 'stage' },
+						view,
+						vids.length ? player(vids) : null,
+						film,
+					)
+					const side = el('aside', { className: 'side' })
+					d.replaceChildren(el('div', { className: 'look' }, stage, side))
+					d.side = side
+					d.view = view
+					d.shown = shown
+					requestAnimationFrame(fit)
+					const cmp = el('button', {
+						textContent: '并排',
+						onclick: () => look(j, !many),
+					})
+					cmp.setAttribute('aria-pressed', many)
+					cmp.hidden = group.length < 2
+					const x = el('button', {
+						className: 'x',
+						textContent: '关闭',
+						onclick: () => d.close(),
+					})
+					side.append(el('div', { className: 'top' }, cmp, x))
+					if (many) {
+						side.append(
+							el('h2', { textContent: j.row.label }),
+							(j.row.about &&
+								el('p', { className: 'words', textContent: j.row.about })) ||
+								'',
+							table(
+								group.map((g) => [
+									g.model.name,
+									g.reused
+										? '已有，不再付费'
+										: `${usd(g.model.usd)}，${mmss(g.dur)}`,
+								]),
+							),
+						)
+					} else {
+						const text = el('textarea', {
+							value: j.note,
+							placeholder: '想怎么改？写给 Agent',
+							ariaLabel: '意见',
+							oninput: (e) => {
+								j.note = e.target.value.trim()
+								refresh()
+							},
+						})
+						const yes = el(
+								'button',
+								{ onclick: () => mark(j, 'yes') },
+								'选中',
+								el('kbd', { textContent: 'P' }),
+							),
+							no = el(
+								'button',
+								{ onclick: () => mark(j, 'no') },
+								'划掉',
+								el('kbd', { textContent: 'X' }),
+							)
+						d.yes = yes
+						d.no = no
+						side.append(
+							el('h2', { textContent: j.row.label }),
+							el('p', { className: 'words', textContent: j.prompt }),
+							table([
+								['模型', j.model.name],
+								['ID', j.model.id],
+								[
+									'花费',
+									j.reused
+										? '已有，不再付费'
+										: j.model.metered
+											? '按用时计费'
+											: usd(j.model.usd),
+								],
+								['用时', j.reused ? '' : mmss(j.dur)],
+								[
+									'来自',
+									j.parents.length
+										? el(
+												'div',
+												{ className: 'from' },
+												...j.parents.map((p) =>
+													p.input
+														? el('img', {
+																src: src('character.webp'),
+																alt: p.path,
+															})
+														: media(p),
+												),
+											)
+										: '',
+								],
+							]),
+							el('div', { className: 'judge' }, yes, no, text),
+						)
+					}
+				}
+				for (const f of d.view.children) {
+					const g = f.job
+					if (f.mark === g.mark) continue
+					$('.wax', f)?.remove()
+					const pic = $('.pic', f),
+						was = f.mark
+					f.mark = g.mark
+					requestAnimationFrame(() => {
+						$('.wax', f)?.remove()
+						if (g.mark)
+							pic.append(
+								wax(g, pic.offsetWidth, pic.offsetHeight, was === undefined),
+							)
+					})
+					f.classList.toggle('off', g.mark === 'no')
+					const b = f.querySelectorAll('figcaption button')
+					if (b[0]) {
+						b[0].setAttribute('aria-pressed', g.mark === 'yes')
+						b[1].setAttribute('aria-pressed', g.mark === 'no')
+					}
+				}
+				if (!many) {
+					d.yes.setAttribute('aria-pressed', j.mark === 'yes')
+					d.no.setAttribute('aria-pressed', j.mark === 'no')
+				}
+			}
+			const table = (rows) =>
+				el(
+					'dl',
+					{},
+					...rows
+						.filter(([, v]) => v)
+						.flatMap(([k, v]) => [
+							el('dt', { textContent: k }),
+							el('dd', {}, v),
+						]),
+				)
+			// 按可用空间算每张的尺寸：选能让画面最大的列数
+			function fit() {
+				const d = $('#look')
+				if (!d.open) return
+				const { view, shown } = d,
+					n = shown.length,
+					gap = 18,
+					cap = many ? 36 : 0
+				const W = view.clientWidth - 20,
+					H = view.clientHeight - 20
+				const narrow = innerWidth <= 760
+				let best = [0, 1]
+				for (let c = 1; c <= (narrow ? 1 : n); c++) {
+					const r = Math.ceil(n / c),
+						cw = (W - gap * (c - 1)) / c,
+						ch = narrow && n > 1 ? 1e4 : (H - gap * (r - 1)) / r - cap
+					const area = Math.min(...shown.map((g) => Math.min(cw / g.ar, ch)))
+					if (area > best[0]) best = [area, c, cw, ch]
+				}
+				const [, c, cw, ch] = best
+				view.style.gridTemplateColumns = `repeat(${c}, auto)`
+				view.style.justifyContent = 'center'
+				for (const f of view.children) {
+					const h = Math.min(cw / f.job.ar, ch),
+						m = $('.pic', f).firstElementChild
+					m.style.height = h + 'px'
+					m.style.width = h * f.job.ar + 'px'
+					f.mark = undefined
+				}
+				paintLook()
+			}
+			function player(vids) {
+				let on = !calm
+				const bar = el('input', {
+					type: 'range',
+					min: 0,
+					max: 1000,
+					value: 0,
+					ariaLabel: '进度',
+				})
+				const btn = el('button', {
+					textContent: '暂停',
+					onclick: () => set(!on),
+				})
+				const long = () =>
+					vids.reduce(
+						(a, v) => (v.duration > (a.duration || 0) ? v : a),
+						vids[0],
+					)
+				const set = (to) => {
+					on = to
+					btn.textContent = on ? '暂停' : '播放'
+					vids.forEach((v) =>
+						on && (v.list || v.currentTime < v.duration - 0.05)
+							? v.play().catch(() => {})
+							: v.pause(),
+					)
+				}
+				const seek = (t) =>
+					vids.forEach(
+						(v) => (v.currentTime = Math.min(t, (v.duration || 1) - 0.02)),
+					)
+				bar.oninput = () => {
+					set(false)
+					seek((bar.value / 1000) * long().duration)
+				}
+				Promise.all(
+					vids.map(
+						(v) =>
+							new Promise((r) =>
+								v.readyState
+									? r()
+									: v.addEventListener('loadedmetadata', r, { once: true }),
+							),
+					),
+				).then(() =>
+					setTimeout(() => {
+						seek(0)
+						set(on)
+					}, 60),
+				)
+				const tick = () => {
+					if (!bar.isConnected && $('#look').open === false) return
+					const l = long()
+					if (on && l.duration) {
+						bar.value = (l.currentTime / l.duration) * 1000
+						if (!l.list && (l.ended || l.currentTime >= l.duration - 0.03)) {
+							seek(0)
+							set(true)
+						}
+					}
+					if (bar.isConnected) requestAnimationFrame(tick)
+				}
+				requestAnimationFrame(() => requestAnimationFrame(tick))
+				return el('div', { className: 'play' }, btn, bar)
+			}
+			$('#look').addEventListener('close', () => {
+				looking = null
+				$('#look').replaceChildren()
+				hand()
+			})
+			$('#look').addEventListener('keydown', (e) => {
+				if (/TEXTAREA|INPUT/.test(e.target.tagName)) return
+				keys(e, many ? null : looking)
+			})
+			function keys(e, j) {
+				if (e.metaKey || e.ctrlKey || e.altKey) return
+				const k = e.key.toLowerCase()
+				if (j && k === 'p') mark(j, 'yes')
+				else if (j && k === 'x') mark(j, 'no')
+				else if (looking && k === 'c') look(looking, !many)
+				else if (
+					looking &&
+					!many &&
+					(k === 'arrowright' || k === 'arrowleft')
+				) {
+					const g = settled(looking.row),
+						i = g.indexOf(looking) + (k === 'arrowright' ? 1 : -1)
+					if (g[i]) look(g[i])
+				} else return
+				e.preventDefault()
+			}
+			addEventListener('resize', () => {
+				placed = ''
+				refresh()
+				if (looking) fit()
+			})
+			$('#codeOff').onclick = () => coding(false)
+
+			// ---- 顶部菜单、演示控制 ----
+			$('#boardBtn').onclick = () => {
+				const m = $('#menu')
+				m.hidden = !m.hidden
+				$('#boardBtn').setAttribute('aria-expanded', !m.hidden)
+				m.replaceChildren(
+					...Object.entries(BOARDS).map(([id, b]) =>
+						el(
+							'button',
+							{
+								onclick: () => {
+									m.hidden = true
+									open(id, id === 'boat' ? 'pick' : 'plan')
+								},
+							},
+							b.name,
+							el('small', { textContent: b.path }),
+						),
+					),
+				)
+			}
+			addEventListener('click', (e) => {
+				if (!e.target.closest('.board')) $('#menu').hidden = true
+			})
+			document
+				.querySelectorAll('[data-go]')
+				.forEach((b) => (b.onclick = () => go(b.dataset.go)))
+			const dark = (on) =>
+				document.documentElement.toggleAttribute('data-dark', on)
+			dark(matchMedia('(prefers-color-scheme: dark)').matches)
+			$('[data-dark-toggle]').onclick = () => {
+				dark(!document.documentElement.hasAttribute('data-dark'))
+			}
+
+			// 演示时间比真实快 6 倍
+			let last = performance.now()
+			setInterval(() => {
+				const t = performance.now(),
+					dt = (t - last) / 1000
+				last = t
+				if (!playing) return
+				clock += dt * 6
+				if (jobs.every((j) => ['done', 'failed'].includes(stateOf(j))))
+					playing = false
+				refresh()
+			}, 120)
+			open('film', location.hash.slice(1) || 'plan')
+		</script>
+	</body>
+</html>
