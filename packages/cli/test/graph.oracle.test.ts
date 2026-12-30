@@ -241,6 +241,7 @@ function makeWorld(seed: number, rootDir: string, seededJobId: string) {
 							`bytes:${req ? `${req.model}:${req.body}` : name}:${index}`,
 						)
 			return {
+				kind: 'ok',
 				body: new Blob([bytes]).stream(),
 				contentType: 'image/png',
 			}
@@ -1149,6 +1150,7 @@ await generate('sim:one', { prompt: 'never-' + x })
 				pid: process.pid,
 				isAlive: () => true,
 				download: async (url) => ({
+					kind: 'ok',
 					body: new Blob([new TextEncoder().encode(url)]).stream(),
 					contentType: 'image/png',
 				}),

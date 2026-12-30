@@ -164,7 +164,12 @@ export class ScriptFiles {
 		const { files, ledger } = this.#store
 		try {
 			const answer = await machine.download(url, signal)
-			if (!answer) throw new Error('it is gone from the server')
+			if (answer.kind !== 'ok')
+				throw new Error(
+					answer.kind === 'gone'
+						? 'it is gone from the server'
+						: answer.message,
+				)
 			const { body, contentType } = answer
 			if (this.#readOnly || !files.ingest) {
 				const hash = createHash('sha256')

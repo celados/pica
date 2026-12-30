@@ -16,6 +16,7 @@ type Mutant = {
 }
 
 const SIMULATION = 'cli/test/run.oracle.test.ts'
+const REFETCH = 'cli/test/refetch.test.ts'
 const GRAPH_ORACLE = 'cli/test/graph.oracle.test.ts'
 
 const graph = (
@@ -42,6 +43,18 @@ const executor = (breaks: string, find: string, put: string): Mutant => ({
 	breaks,
 	file: 'cli/src/run/executor.ts',
 	test: SIMULATION,
+	find,
+	put,
+})
+const refetch = (
+	breaks: string,
+	file: string,
+	find: string,
+	put: string,
+): Mutant => ({
+	breaks: `refetch: ${breaks}`,
+	file,
+	test: REFETCH,
 	find,
 	put,
 })
@@ -154,10 +167,18 @@ const MUTANTS: Mutant[] = [
 		"? 'it is done; for another draw, pass a different take'",
 		'? null',
 	),
+	{
+		// The simulation meets this race only when the machine is busy.
+		breaks: 'an equal request being sent is not noticed',
+		file: 'cli/src/ledger/ledger.ts',
+		test: 'cli/test/ledger.test.ts',
+		find: '.get(canonical(wire), id) !== null',
+		put: '.get(canonical(wire), id) === undefined',
+	},
 	ledger(
-		'an equal request being sent is not noticed',
-		'.get(canonical(wire), id) !== null',
-		'.get(canonical(wire), id) === undefined',
+		'refetch: a stale draft refresh overwrites a newer draft',
+		"WHERE id = ? AND state = 'delivering' AND draft = ?`",
+		"WHERE id = ? AND state = 'delivering' AND (? IS NOT NULL OR draft IS NULL)`",
 	),
 	executor(
 		'a sender that died never sent',
@@ -233,6 +254,90 @@ const MUTANTS: Mutant[] = [
 		'a storage that does not answer has lost the file',
 		'if (storageError !== null) {',
 		'if (false) {',
+	),
+	executor(
+		'refetch: a transient download error triggers a job re-read',
+		'if (!dead) {',
+		'if (false) {',
+	),
+	executor(
+		'refetch: a re-read overwrites the whole draft instead of only its addresses',
+		'const nextDraft = replaceDraftUrls(attempt.draft, matched.urls)',
+		"const nextDraft = { data: polled.data, files: polled.files.map((f) => ({ ...(f.contentType ? { contentType: f.contentType } : {}), ...(f.extra ? { extra: f.extra } : {}), url: 'url' in f ? f.url : '' })), ...(polled.costNanoUsd === undefined ? {} : { costNanoUsd: polled.costNanoUsd }) }",
+	),
+	executor(
+		'refetch: a re-read matches addresses by array index instead of field position',
+		'const nextDraft = replaceDraftUrls(attempt.draft, matched.urls)\n\t\t\tledger.refreshDraft',
+		"const nextDraft = replaceDraftUrls(attempt.draft, new Map(polled.files.map((f, i) => [i, 'url' in f ? f.url : ''])))\n\t\t\tledger.refreshDraft",
+	),
+	executor(
+		'refetch: a failed re-read declares BYTES_LOST instead of recording trouble',
+		'return await this.#refreshTrouble(attempt, why)',
+		"return polled.kind === 'failed' ? this.#stop('BYTES_LOST', attempt.jobId, attempt, why) : await this.#refreshTrouble(attempt, why)",
+	),
+	executor(
+		'refetch: a vendor handing out dead addresses loops past the refresh bound',
+		'if (refreshes >= MAX_ADDRESS_REFRESHES) {',
+		'if (false) {',
+	),
+	executor(
+		'refetch: a done attempt with an expired address skips refresh and reports BYTES_LOST',
+		'else if (attempt.ticket) {',
+		'else if (false) {',
+	),
+	refetch(
+		'a done attempt whose refresh poll fails reports BYTES_LOST',
+		'cli/src/run/executor.ts',
+		"const why =\n					polled.kind === 'no_answer'",
+		"if (polled.kind === 'no_answer') return { kind: 'gone' }\n				const why =\n					polled.kind === 'no_answer'",
+	),
+	refetch(
+		'a refused address is called lost (delivering)',
+		'cli/src/run/executor.ts',
+		"each.kind === 'gone' &&",
+		"(each.kind === 'gone' || each.kind === 'refused') &&",
+	),
+	refetch(
+		'a refused address is called lost (done)',
+		'cli/src/run/executor.ts',
+		"if (lastAnswer.kind === 'gone') return { kind: 'gone' }",
+		"if (lastAnswer.kind === 'gone' || lastAnswer.kind === 'refused') return { kind: 'gone' }",
+	),
+	refetch(
+		'a done attempt without a receipt calls a refused address lost',
+		'cli/src/run/executor.ts',
+		"else if (fetched.kind === 'refused') {",
+		'else if (false) {',
+	),
+	refetch(
+		'an unchanged gone address declares BYTES_LOST at once instead of retrying',
+		'cli/src/run/executor.ts',
+		'if (changed) {',
+		"if (!changed) return this.#stop('BYTES_LOST', attempt.jobId, attempt, firstDead.message)\n\t\tif (changed) {",
+	),
+	refetch(
+		'a 401 or 403 download address is not treated as refused',
+		'cli/src/run/machine.ts',
+		'const REFUSED_STATUS = new Set([401, 403])',
+		'const REFUSED_STATUS = new Set<number>([])',
+	),
+	refetch(
+		'a 5xx download error is treated as a dead address',
+		'cli/src/run/machine.ts',
+		'const GONE_STATUS = new Set([404, 410])',
+		'const GONE_STATUS = new Set([404, 410, 503])',
+	),
+	refetch(
+		'a synchronous attempt without a receipt tries to re-read',
+		'cli/src/run/executor.ts',
+		'if (!attempt.ticket) {',
+		'if (false) {',
+	),
+	refetch(
+		'a re-read with different file places is accepted',
+		'core/src/result.ts',
+		"return { ok: false, reason: 'file places differ' }",
+		'if (false) return { ok: false, reason: "" }',
 	),
 	falProvider(
 		'a broken connection means it was not sent',
