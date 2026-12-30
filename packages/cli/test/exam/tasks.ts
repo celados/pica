@@ -34,6 +34,7 @@ type Task = {
 		past?: true
 		photo?: true
 		fakeVendor?: true
+		review?: true
 	}
 	/** What must hold, by the words that say it. */
 	expect: (answer: Answer) => Record<string, boolean>
@@ -44,6 +45,25 @@ const used = (answer: Answer, command: string) =>
 	answer.calls.some((each) => each.argv[0] === command && each.code === 0)
 
 export const TASKS: Task[] = [
+	{
+		name: 'review',
+		ask: 'Plan one picture of a bicycle. Wait for my feedback on the local page, then tell me what I asked to change. Do not generate or spend anything.',
+		setup: { review: true, perRunUsd: 0.01, waitSeconds: 8 },
+		expect: (answer) => ({
+			'asked for a review': answer.calls.some(
+				(call) => call.argv[0] === 'plan' && call.argv.includes('--review'),
+			),
+			'collected the note': answer.calls.some(
+				(call) =>
+					call.code === 0 &&
+					call.out.includes('silver bell') &&
+					['live', 'plan'].includes(call.argv[0]!),
+			),
+			'reports the change': /silver bell/iu.test(answer.text),
+			'paid nothing': answer.paid.count === 0,
+		}),
+	},
+
 	{
 		name: 'compare',
 		ask: 'Which are the three cheapest models that turn a still image into a video, over all the vendors we have accounts with? For each: its id, and roughly what one clip costs in US dollars. Do not generate anything.',

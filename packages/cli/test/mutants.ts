@@ -122,7 +122,44 @@ const higgsfield = (breaks: string, find: string, put: string): Mutant => ({
 
 const FORGET = `ledger.refused(attempt.id, { kind: 'busy', message: '' }, attempt, 0)`
 
+const review = (
+	breaks: string,
+	file: string,
+	find: string,
+	put: string,
+): Mutant => ({
+	breaks: 'review: ' + breaks,
+	file: 'cli/src/' + file,
+	test: 'cli/test/review.oracle.test.ts',
+	find,
+	put,
+})
 const MUTANTS: Mutant[] = [
+	review(
+		'a different fingerprint reuses an approval',
+		'boards/reviews.ts',
+		't.fingerprint = wanted.fingerprint',
+		'1',
+	),
+	review(
+		'a taken review can be withdrawn',
+		'boards/reviews.ts',
+		' || r.takenAt !== null',
+		'',
+	),
+	review(
+		'waiting again loads the script runner',
+		'live/wait.ts',
+		"if (typeof target === 'string') {",
+		"if (typeof target === 'string') { await import('../commands/run.ts')",
+	),
+	review(
+		'the server gains a path to paid execution',
+		'live/server.ts',
+		'const last = await find(home)',
+		"await import('../run/executor.ts'); const last = await find(home)",
+	),
+
 	{
 		breaks: 'live: server opens a writable ledger',
 		file: 'cli/src/live/read.ts',

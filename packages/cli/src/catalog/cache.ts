@@ -242,6 +242,9 @@ function backoffMsFor(failures: number): number {
 	return Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** exp)
 }
 
+/** SQLite sorts NULL first, which made `ORDER BY popularity_rank` begin with the models nobody ranked. */
+const UNRANKED = 1_000_000
+
 const defaultUsdOf = (
 	model: CatalogModel,
 	vendors: readonly Vendor[],
@@ -314,7 +317,7 @@ export function insertCatalogModels(
 			defaultUsd,
 			model.defaultCredits ?? null,
 			quotable ? 1 : 0,
-			model.popularityRank,
+			model.popularityRank ?? UNRANKED,
 			model.releasedAt,
 			model.updatedAt,
 			model.retiresAt ?? null,

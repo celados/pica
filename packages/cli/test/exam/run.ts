@@ -19,6 +19,7 @@ import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { parseArgs } from 'node:util'
 
+import { reviewPlan } from './person.ts'
 import { type Answer, type Call, TASKS } from './tasks.ts'
 import { startKilnFakeServer } from './vendor-fake.ts'
 
@@ -143,6 +144,7 @@ async function sit(agent: string, task: (typeof TASKS)[number]) {
 			PICA_CACHE_DIR: join(HOME, '.cache/pica'),
 			PICA_EXAM_CLI: CLI,
 			PICA_EXAM_LOG: log,
+			PICA_LIVE: task.setup?.review ? '1' : '0',
 			...(task.setup?.waitSeconds
 				? { PICA_WAIT_SECONDS: String(task.setup.waitSeconds) }
 				: {}),
@@ -182,7 +184,10 @@ async function sit(agent: string, task: (typeof TASKS)[number]) {
 				timeout: LIMIT_MS,
 			},
 		)
-		await proc.exited
+		await Promise.all([
+			proc.exited,
+			task.setup?.review ? reviewPlan(home, proc.exited) : undefined,
+		])
 		const minutes = (Date.now() - start) / 60_000
 		const calls = existsSync(log)
 			? readFileSync(log, 'utf8')

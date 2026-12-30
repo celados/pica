@@ -49,7 +49,7 @@ flowchart LR
 
 云端和本地**共用纯函数，不共用执行循环**。云端的状态推进依赖 Convex 事务，本地依赖 SQLite，硬凑一个抽象两边都受限。
 
-裸版不做团队共享、跨机器去重、后台执行、额度与账单。唯一的网页是 CLI 内嵌的[本机只读画布](2026-12-30-live-review.md)，由同一二进制按需启动后台服务。它只读账本，不加载项目配置、不执行脚本，空闲 30 分钟退出。
+裸版不做团队共享、跨机器去重、后台执行、额度与账单。唯一的网页是 CLI 内嵌的[本机审阅画布](2026-12-30-live-review.md)，由同一二进制按需启动后台服务。它只读账本，只向 `boards.db` 写入审阅，不加载项目配置、不执行脚本，空闲 30 分钟退出。
 
 ## 3. 数据形状
 
@@ -247,10 +247,11 @@ export default definePica({
 命令一共这些：
 
 ```text
-pica query --sql "…"           只读 SQL，看一切：模型与签名 spec(id)、任务、历史、文件、花费、账号、配置
-pica plan [--board <name>] --code - < clip.js   试运行：复用哪些、新建哪些、每步文件来源、大约多少钱
-pica run [--board <name>] --code - < clip.js    执行；短片段用 heredoc
+pica query --sql "…"           只读 SQL，看一切：模型与签名 spec(id)、任务、历史、文件、花费、账号、配置、审阅
+pica plan [--board <name>] [--review] --code - < clip.js   试运行：复用哪些、新建哪些、每步文件来源、大约多少钱
+pica run [--board <name>] [--review] --code - < clip.js    执行；短片段用 heredoc
 pica live [--board <name>]     打开该画布最新一次计划或执行，打印本机链接
+pica live --review rev_…       续等并取回指定审阅，不执行脚本
 pica job.wait --jobs [job]…    等完并存好；不写 job 则收尾本机全部在途任务
 pica job.pull --jobs <job>…    等完，再把整个任务的文件导出到项目
 pica job.retry --attempt <attempt>  作废这次尝试，允许再付一次
@@ -258,7 +259,7 @@ pica config.{init,check}
 pica auth.{login,logout}   只在用云端时需要
 ```
 
-`plan` 在报告里给出本机链接，`run` 开始时写到 stderr，结果里再给一次。链接固定到该次记录，重跑后旧页面提示有新版本。服务不可用不影响命令结果。测试和 CI 默认关闭，`PICA_LIVE=0` 可显式关闭。
+`plan` 在报告里给出本机链接，`run` 开始时写到 stderr，结果里再给一次。链接固定到该次记录，重跑后旧页面提示有新版本。默认不等审阅，服务不可用不影响命令结果。加 `--review` 在计划或执行完成后等待交回，超时或服务不可用时附上原结果与续等命令。`reviews` 保留意见与取走时间。测试和 CI 默认关闭，`PICA_LIVE=0` 可显式关闭，关闭时带 `--review` 在执行前拒绝。
 
 **`query` 是视图，`run` 是行动**：看都用 SQL、不花钱，只有跑脚本会付费。曾有的 `pica peek` 与 `spec(id)` 输出相同，1.1.0 删除，看签名只留一种写法；原 `repl` 于 3.0.0 改名 `run`（见[改名提案](2026-12-30-run-command.md)）。
 

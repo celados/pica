@@ -33,7 +33,7 @@ export type Step = {
 		| 'trouble'
 	message: string | null
 	mayCharge: boolean
-	outputs: Media[]
+	outputs: (Media & { pointer: string })[]
 	text: string | null
 }
 
@@ -47,4 +47,25 @@ export type Snapshot = {
 	budget: number
 	inputs: Input[]
 	steps: Step[]
+	review: Review | null
+	earlier: Mark[]
+	reviewOn: string | null
 }
+
+export type Mark = {
+	seq: number
+	pointer: string | null
+	verdict: 'pick' | 'drop' | null
+	note: string | null
+}
+export type Review = {
+	id: string
+	revision: number
+	handedAt: number | null
+	takenAt: number | null
+	marks: Mark[]
+}
+export type Edit =
+	| ({ kind: 'mark' } & Mark)
+	| { kind: 'hand' }
+	| { kind: 'withdraw' }
