@@ -373,6 +373,24 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 		lastError: null,
 	})
 
+	test('models nobody ranked come last when ordered by popularity', async () => {
+		const res = await executeQuery(
+			'SELECT provider FROM models ORDER BY popularity_rank',
+			{
+				vendors: BUILTIN_VENDORS,
+				openLedgerAndFiles: makeTestLedger,
+				addAccounts: async () => {},
+				addConfig: async () => {},
+				catalog: { cacheDir, skipBackgroundRefresh: true },
+			},
+		)
+		const providers = res.rows.map(
+			(row) => (row as { provider: string }).provider,
+		)
+		expect(providers[0]).toBe('fal')
+		expect(providers.at(-1)).toBe('hf')
+	})
+
 	test('ledger-only query never opens catalog or hits network even when cache is empty and offline', async () => {
 		const emptyCache = mkdtempSync(join(tempDir, 'empty-ledger-cache-'))
 		const { ledger, files } = makeTestLedger()

@@ -5,7 +5,8 @@ import { basename, dirname, join } from 'node:path'
 
 import type { EndReason, StoppedAt } from './fingerprint.ts'
 
-import { BOARD_SCHEMA, BOARD_SCHEMA_VERSION } from './schema.ts'
+import { Reviews } from './reviews.ts'
+import { BOARD_SCHEMA, BOARD_SCHEMA_VERSION, REVIEWS_V2 } from './schema.ts'
 
 type BoardRecord = {
 	id: string
@@ -210,9 +211,10 @@ const nodeOf = (row: NodeRow): NodeRecord => ({
 	attemptId: row.attempt_id,
 })
 
-/** SQLite store for `boards.db` (`board`, `trace`, `node`). */
+/** SQLite store for `boards.db` (boards, traces, nodes and reviews). */
 export class BoardStore {
 	readonly #db: Database
+	readonly reviews: Reviews
 
 	constructor(path: string, options: BoardStoreOptions = {}) {
 		const busyMs = options.busyTimeoutMs ?? DEFAULT_BUSY_MS
@@ -232,6 +234,7 @@ export class BoardStore {
 					`boards.db at ${path} was written by another version of pica (${version}).`,
 				)
 			}
+			this.reviews = new Reviews(this.#db)
 			return
 		}
 		if (path !== ':memory:') {
@@ -248,11 +251,12 @@ export class BoardStore {
 						.query<{ user_version: number }, []>('PRAGMA user_version')
 						.get()?.user_version
 					if (version === BOARD_SCHEMA_VERSION) return
-					if (version !== 0)
+					if (version !== 0 && version !== 1)
 						throw new Error(
 							`boards.db at ${path} was written by a newer version of pica (${version}).`,
 						)
-					this.#db.run(BOARD_SCHEMA)
+					if (version === 0) this.#db.run(BOARD_SCHEMA)
+					this.#db.run(REVIEWS_V2)
 					this.#db.run(`PRAGMA user_version = ${BOARD_SCHEMA_VERSION}`)
 				})
 				.immediate()
@@ -260,6 +264,7 @@ export class BoardStore {
 			this.#db.close()
 			throw error
 		}
+		this.reviews = new Reviews(this.#db)
 	}
 
 	close(): void {

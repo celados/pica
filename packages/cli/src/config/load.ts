@@ -1,12 +1,12 @@
 import { isRecord } from '@celados/pica-core/pointer'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { readFileSync, realpathSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import type { Vendor } from '../vendors/vendor.ts'
 
 import { defineProvider, output } from '../extension/define.ts'
-import { sharedConfigPath } from '../paths.ts'
+import { findProjectConfig, findSharedConfig } from '../paths.ts'
 import { BUILTIN_VENDORS } from '../vendors/builtins.ts'
 import {
 	ConfigError,
@@ -21,7 +21,6 @@ import {
 	type PicaConfig,
 } from './define.ts'
 
-const FILE = 'pica.config.ts'
 const CONFIG_MODULE = '@celados/pica/config'
 const EXTENSION_MODULE = '@celados/pica/extension'
 
@@ -42,14 +41,6 @@ export type LoadedConfig = {
 	root: string
 	/** The project's own `pica.config.ts`, or null when only shared/defaults apply. */
 	projectConfig: string | null
-}
-
-function find(from: string): string | null {
-	for (let dir = from; ; dir = dirname(dir)) {
-		const path = join(dir, FILE)
-		if (existsSync(path)) return path
-		if (dirname(dir) === dir) return null
-	}
 }
 
 let served = false
@@ -221,17 +212,6 @@ async function readLayer(path: string): Promise<ConfigLayer> {
 	} catch (error) {
 		throw formatLoadError(path, error)
 	}
-}
-
-/** The shared config of this machine, or null when there is none. */
-export function findSharedConfig(): string | null {
-	const path = sharedConfigPath()
-	return existsSync(path) ? realpathSync(path) : null
-}
-
-export function findProjectConfig(cwd: string, shared = findSharedConfig()) {
-	const nearest = find(realpathSync(cwd))
-	return nearest !== null && realpathSync(nearest) !== shared ? nearest : null
 }
 
 /**

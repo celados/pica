@@ -11,7 +11,7 @@ import { vendorOf } from '../vendors/vendor.ts'
  */
 
 /** Bumping this rebuilds local SQLite tables from cached `package.json.zst` without a download. */
-export const CATALOG_TABLE_VERSION = 4
+export const CATALOG_TABLE_VERSION = 5
 
 const CATALOG_TABLES: ReadonlySet<string> = new Set([
 	'models',
@@ -353,7 +353,7 @@ export function inspectSqlTables(
 				referenced.push(token)
 			}
 		}
-		if (CONFIG_TABLES.has(token)) {
+		if (CONFIG_TABLES.has(token) || token === 'reviews') {
 			if (!seen.has(token)) {
 				seen.add(token)
 				referenced.push(token)

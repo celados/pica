@@ -11,6 +11,7 @@ import type { LocalFiles } from '../files/local.ts'
 import type { Ledger } from '../ledger/ledger.ts'
 import type { Vendor } from '../vendors/vendor.ts'
 
+import { insertReviews } from '../boards/table.ts'
 import { openViews } from '../ledger/views.ts'
 import { modelNotFound } from '../similar.ts'
 import { isIndexInternal, openStructure } from '../tables.ts'
@@ -432,7 +433,7 @@ export async function executeQuery(
  * Tables that cost something to load, a vendor's answer or a config that may be
  * broken. SQLite says when one is really read; a word in the text is no proof.
  */
-const COSTLY_TABLES = ['accounts', 'config'] as const
+const COSTLY_TABLES = ['accounts', 'config', 'reviews'] as const
 type CostlyTable = (typeof COSTLY_TABLES)[number]
 
 class MissingTables extends Error {
@@ -480,6 +481,7 @@ async function runQuery(
 			const { ledger, files } = options.openLedgerAndFiles()
 			opened = openViews(ledger, files)
 		} else opened = new Database(':memory:', { strict: true })
+		if (loaded.has('reviews')) insertReviews(opened)
 		if (loaded.has('accounts')) await options.addAccounts(opened)
 		if (loaded.has('config')) await options.addConfig(opened)
 		return opened

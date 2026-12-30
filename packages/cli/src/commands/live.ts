@@ -10,15 +10,22 @@ import {
 	defaultBoardName,
 	resolveBoardRoot,
 } from '../boards/store.ts'
-import { findProjectConfig } from '../config/load.ts'
-import { enabled, link } from '../live/link.ts'
-import { dataDir } from '../paths.ts'
+import { link } from '../live/link.ts'
+import { waitForReview, requireLive } from '../live/wait.ts'
+import { dataDir, findProjectConfig } from '../paths.ts'
 
 export default defineBase({ jsonSchema: toStandardJsonSchema }).command(
 	{
 		description:
-			'Open the latest plan or run for this board in your browser and print its local link. Read only. Never runs a script.',
+			'Open the latest plan or run for this board in your browser and print its local link. With --review rev_… only wait for and collect that review. Never runs a script.',
 		input: v.object({
+			review: v.optional(
+				v.pipe(
+					v.string(),
+					v.nonEmpty(),
+					v.description('Resume a review by id, without running any script.'),
+				),
+			),
 			board: v.optional(
 				v.pipe(
 					v.string(),
@@ -29,10 +36,8 @@ export default defineBase({ jsonSchema: toStandardJsonSchema }).command(
 		}),
 	},
 	async (ctx) => {
-		if (!enabled())
-			throw domainError('LIVE_DISABLED', 'Live pages are disabled.', {
-				hint: 'Set PICA_LIVE=1 to enable them.',
-			})
+		requireLive()
+		if (ctx.input.review) return waitForReview(ctx.input.review, ctx.io)
 		const root = resolveBoardRoot(
 			process.cwd(),
 			findProjectConfig(process.cwd()),

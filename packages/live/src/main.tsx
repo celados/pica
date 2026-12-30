@@ -14,11 +14,14 @@ import {
 import type { Snapshot, Step } from './protocol.ts'
 
 import { description, layout } from './layout.ts'
+import { Actions, createDesk, Handover, dropped, type Desk } from './review.tsx'
 import { items, Viewer } from './viewer.tsx'
+import { Rough, Wax } from './wax.tsx'
 import { elapsed, file, model, price, t, usd, zh } from './words.ts'
 
 import '@stylexjs/stylex/sheet.css'
 import './board.css'
+import './review.css'
 
 const styles = stylex.create({
 	notice: {
@@ -149,12 +152,16 @@ function Preview(props: { step: Step; open: () => void }) {
 }
 
 function Card(props: {
+	desk: Desk
+	w: number
+	h: number
 	step: Step
 	group: Step[]
 	now: number
 	open: () => void
 }) {
 	const s = () => props.step
+	const target = () => ({ seq: Number(s().id), pointer: null })
 	const message = () =>
 		s().state === 'unknown'
 			? t(
@@ -193,6 +200,12 @@ function Card(props: {
 				>
 					<Preview step={s()} open={props.open} />
 				</Show>
+				<Wax
+					id={s().id}
+					mark={props.desk.find(target())?.verdict}
+					w={props.w}
+					h={props.h}
+				/>
 			</div>
 			<div class="cap">
 				<Show when={props.group.some((other) => other.model !== s().model)}>
@@ -209,11 +222,12 @@ function Card(props: {
 					<span class="c t">{elapsed(s().ended! - s().started!)}</span>
 				</Show>
 			</div>
+			<Actions desk={props.desk} step={s()} target={target()} />
 		</>
 	)
 }
-
 function Board(props: { page: Snapshot }) {
+	const desk = createDesk(() => props.page)
 	const [script, setScript] = createSignal(false)
 	const [now, setNow] = createSignal(Date.now())
 	const [room, setRoom] = createSignal(innerWidth - 64)
@@ -244,6 +258,7 @@ function Board(props: { page: Snapshot }) {
 	})
 	return (
 		<div class={{ coding: script() }}>
+			<Rough />
 			<header class="page">
 				<div>
 					<h1>{props.page.name}</h1>
@@ -268,6 +283,9 @@ function Board(props: { page: Snapshot }) {
 				<div class="money">
 					<strong>{facts().money}</strong>
 					<span>{facts().limit}</span>
+					<Show when={dropped(props.page)}>
+						<span>{dropped(props.page)}</span>
+					</Show>
 				</div>
 			</header>
 			<Show when={props.page.stopped}>
@@ -330,10 +348,17 @@ function Board(props: { page: Snapshot }) {
 									{(s) => (
 										<article
 											data-s={s().state}
+											data-mark={
+												desk.find({ seq: Number(s().id), pointer: null })
+													?.verdict
+											}
 											class="shot new fresh"
 											style={box(graph().boxes.get(s().id)!)}
 										>
 											<Card
+												desk={desk}
+												w={graph().boxes.get(s().id)!.w}
+												h={graph().boxes.get(s().id)!.h}
 												step={s()}
 												group={group().steps}
 												now={now()}
@@ -371,9 +396,11 @@ function Board(props: { page: Snapshot }) {
 					</div>
 				</aside>
 			</Show>
+			<Handover desk={desk} />
 			<Show when={selected()}>
 				{(item) => (
 					<Viewer
+						desk={desk}
 						list={list()}
 						selected={item()}
 						choose={choose}

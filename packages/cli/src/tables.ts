@@ -22,7 +22,7 @@ export const CATALOG_TABLES_SQL = `CREATE TABLE models ( -- every model fal and 
 	default_usd REAL,     -- USD for one call with the model's default parameters, to compare models by ; hf credits count at usdPerCredit of pica.config.ts. Null with quotable = 1: the parameters decide it, pica plan tells. Null with quotable = 0: no price, so pica does not send it
 	default_credits REAL, -- credits for one default non-unlim request (hf; null when USD-priced or unquotable)
 	quotable INTEGER,     -- 1: pica can quote before sending without budget.allowUnpriced; 0: needs allowUnpriced
-	popularity_rank INTEGER, -- 1 = most popular in provider listing; null when vendor says nothing
+	popularity_rank INTEGER, -- 1 = most popular in provider listing; 1000000 when the vendor says nothing
 	released_at TEXT,     -- ISO 8601 release date (null when unpublished)
 	updated_at TEXT,      -- ISO 8601 last update date (null when unpublished)
 	retires_at TEXT,      -- ISO 8601 date the vendor turns it off (null: none announced)
@@ -105,11 +105,21 @@ export const CONFIG_TABLE_SQL = `CREATE TABLE config ( -- what applies in this f
 	file TEXT -- the file that says so, links followed; read or edit it (types: pica @doc.peek config.d.ts). null: the default
 );`
 
+export const REVIEWS_TABLE_SQL = `CREATE TABLE reviews ( -- one row per mark, or one row with node NULL for a review without marks
+  review TEXT, -- resume with pica live --review rev_…
+  board TEXT, trace TEXT, command TEXT,
+  opened_at TEXT, handed_at TEXT, taken_at TEXT, -- UTC. Handed but not taken can still be withdrawn.
+  node INTEGER, line INTEGER, pointer TEXT, -- JSON Pointer within a result, NULL for the whole step
+  verdict TEXT, -- pick, drop, or NULL
+  note TEXT, job TEXT -- job_… when known
+);`
+
 const ALL_TABLES_SQL = [
 	CATALOG_TABLES_SQL,
 	LEDGER_TABLES_SQL,
 	ACCOUNTS_TABLE_SQL,
 	CONFIG_TABLE_SQL,
+	REVIEWS_TABLE_SQL,
 ].join('\n')
 
 /** All tables and no rows: what a question about the structure is asked of. */

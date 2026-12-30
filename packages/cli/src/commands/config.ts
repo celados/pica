@@ -14,9 +14,8 @@ import type {
 } from '../vendors/vendor.ts'
 
 import { openFiles, readConfig } from '../bench.ts'
-import { findSharedConfig } from '../config/load.ts'
 import { R2Storage } from '../files/r2.ts'
-import { dataDir } from '../paths.ts'
+import { dataDir, findSharedConfig } from '../paths.ts'
 import { mask, placeOf, readSecret } from '../secrets.ts'
 import { requireVendor } from '../vendors/vendor.ts'
 
