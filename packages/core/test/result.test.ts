@@ -176,7 +176,40 @@ describe('matchDeliveredUrls and matchResultUrls', () => {
 		})
 	})
 
-	it('rejects missing files, extra files, missing URLs, and different shapes', () => {
+	it('ignores harmless non-file field additions, removals, or type changes on re-read', () => {
+		const draft = {
+			data: {
+				out: [{ $output: 0 }, { $output: 1 }],
+				seed: 1,
+				timings: { s: 1 },
+			},
+			files: [
+				{ url: 'https://cdn.example/0?1' },
+				{ url: 'https://cdn.example/1?1' },
+			],
+		}
+		expect(
+			matchDeliveredUrls(draft, {
+				data: {
+					out: [{ $output: 0 }, { $output: 1 }],
+					seed: 'one',
+					signed_at: 12345,
+				},
+				files: [
+					{ url: 'https://cdn.example/0?2' },
+					{ url: 'https://cdn.example/1?2' },
+				],
+			}),
+		).toEqual({
+			ok: true,
+			urls: new Map([
+				[0, 'https://cdn.example/0?2'],
+				[1, 'https://cdn.example/1?2'],
+			]),
+		})
+	})
+
+	it('rejects missing files, extra files, moved file places, and missing URLs', () => {
 		const draft = {
 			data: { out: [{ $output: 0 }, { $output: 1 }], seed: 1 },
 			files: [
@@ -216,20 +249,10 @@ describe('matchDeliveredUrls and matchResultUrls', () => {
 				],
 			}).ok,
 		).toBe(false)
-		// Different key name
+		// Moved file field name
 		expect(
 			matchDeliveredUrls(draft, {
 				data: { images: [{ $output: 0 }, { $output: 1 }], seed: 1 },
-				files: [
-					{ url: 'https://cdn.example/0?2' },
-					{ url: 'https://cdn.example/1?2' },
-				],
-			}).ok,
-		).toBe(false)
-		// Different scalar type
-		expect(
-			matchDeliveredUrls(draft, {
-				data: { out: [{ $output: 0 }, { $output: 1 }], seed: 'one' },
 				files: [
 					{ url: 'https://cdn.example/0?2' },
 					{ url: 'https://cdn.example/1?2' },

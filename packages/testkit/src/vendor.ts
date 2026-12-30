@@ -377,7 +377,7 @@ export class FakeVendor {
 		return {
 			data: {
 				out: indices.map((index) => ({ $output: index })),
-				seed: isReread ? 99 : 1,
+				...(isReread ? { signedAt: deliveryCount } : { seed: 1 }),
 			},
 			files: orderedFiles.map((name, at) => ({
 				extra: { at: isReread ? 99 : at },

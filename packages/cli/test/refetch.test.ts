@@ -1,7 +1,8 @@
 // Verifies step 2 of the provider-extensions proposal: when a vendor's download
-// address explicitly expires (401/403/404/410), the executor re-reads the job
-// with its original receipt and replaces only the addresses (frozen shape, file
-// list and cost; CAS draft update; bounded reads; BYTES_LOST when gone).
+// address explicitly expires (401/403 refused, 404/410 gone), the executor
+// re-reads the job with its original receipt and replaces only the addresses
+// matched by file place (frozen shape, file list and cost; CAS draft update;
+// bounded reads; BYTES_LOST only after 3 re-reads ending in gone).
 
 import type { JobRequest } from '@celados/pica-core/identity'
 import type {
@@ -18,8 +19,9 @@ import { createHash } from 'node:crypto'
 
 import type { FileStore } from '../src/files/local.ts'
 import type { Budget } from '../src/ledger/ledger.ts'
-import type { Machine } from '../src/run/executor.ts'
+import type { DownloadAnswer, Machine } from '../src/run/executor.ts'
 
+import { adviceOf } from '../src/bench.ts'
 import { Ledger } from '../src/ledger/ledger.ts'
 import { Run } from '../src/run/executor.ts'
 import { machine as realMachine } from '../src/run/machine.ts'
@@ -86,13 +88,26 @@ function memoryFiles(): {
 	return { files, bytes }
 }
 
-const streamOf = (text: string) =>
-	new ReadableStream<Uint8Array>({
+const okBody = (text: string, contentType = 'image/png'): DownloadAnswer => ({
+	kind: 'ok',
+	body: new ReadableStream<Uint8Array>({
 		start(controller) {
 			controller.enqueue(new TextEncoder().encode(text))
 			controller.close()
 		},
-	})
+	}),
+	contentType,
+})
+
+const refused = (status = 403): DownloadAnswer => ({
+	kind: 'refused',
+	message: `HTTP ${status} from files.example`,
+})
+
+const gone = (status = 404): DownloadAnswer => ({
+	kind: 'gone',
+	message: `HTTP ${status} from files.example`,
+})
 
 const sha256Of = (text: string) =>
 	createHash('sha256').update(text).digest('hex')
@@ -170,7 +185,7 @@ function newRun(args: {
 }
 
 describe('refetch expired download addresses', () => {
-	test('machine.download treats 401/403/404/410 as dead (null) and throws on 5xx/429/network errors/timeouts', async () => {
+	test('machine.download returns refused (401/403), gone (404/410), and throws on 5xx/429/network errors/timeouts', async () => {
 		const server = Bun.serve({
 			hostname: '127.0.0.1',
 			port: 0,
@@ -191,13 +206,26 @@ describe('refetch expired download addresses', () => {
 		const deadPort = server.port
 		try {
 			const { signal } = new AbortController()
-			for (const status of [401, 403, 404, 410]) {
+			for (const status of [401, 403]) {
 				const res = await realMachine.download(
 					`http://127.0.0.1:${server.port}/${status}`,
 					signal,
 				)
-				expect(res, `HTTP ${status}`).toBeNull()
+				expect(res.kind, `HTTP ${status}`).toBe('refused')
 			}
+			for (const status of [404, 410]) {
+				const res = await realMachine.download(
+					`http://127.0.0.1:${server.port}/${status}`,
+					signal,
+				)
+				expect(res.kind, `HTTP ${status}`).toBe('gone')
+			}
+			const ok = await realMachine.download(
+				`http://127.0.0.1:${server.port}/200`,
+				signal,
+			)
+			expect(ok.kind).toBe('ok')
+			if (ok.kind === 'ok') await ok.body.cancel()
 			for (const status of [400, 408, 429, 500, 502, 503, 504]) {
 				await expect(
 					realMachine.download(
@@ -207,7 +235,6 @@ describe('refetch expired download addresses', () => {
 					`HTTP ${status}`,
 				).rejects.toThrow(`HTTP ${status}`)
 			}
-			// Aborted/timed-out download throws (never null).
 			await expect(
 				realMachine.download(
 					`http://127.0.0.1:${server.port}/slow`,
@@ -217,7 +244,6 @@ describe('refetch expired download addresses', () => {
 		} finally {
 			await server.stop(true)
 		}
-		// Connection refused (network error) throws (never null).
 		await expect(
 			realMachine.download(
 				`http://127.0.0.1:${deadPort}/200`,
@@ -260,10 +286,8 @@ describe('refetch expired download addresses', () => {
 				sleep: clock.sleep,
 				pid: 1,
 				isAlive: () => true,
-				download: async (url) => {
-					if (url.endsWith('sig=1')) return null
-					return { body: streamOf('image-bytes-a'), contentType: 'image/png' }
-				},
+				download: async (url) =>
+					url.endsWith('sig=1') ? refused(403) : okBody('image-bytes-a'),
 			},
 			deadline: clock.now() + 60_000,
 		})
@@ -281,6 +305,218 @@ describe('refetch expired download addresses', () => {
 		}
 		expect(fake.submits).toBe(1)
 		expect(fake.polls).toBe(2)
+	})
+
+	test('404 twice on an unchanged address then 200 delivers in the same run', async () => {
+		const ledger = new Ledger(':memory:')
+		const { files } = memoryFiles()
+		const clock = makeClock()
+
+		const fake = fakeProvider({
+			submit: async () => ({ kind: 'accepted', ticket: { id: 'req_1' } }),
+			poll: async () => ({
+				kind: 'done',
+				data: { out: [{ $output: 0 }] },
+				files: [{ url: 'https://files.example/cdn-a' }],
+				costNanoUsd: 2_000_000,
+			}),
+		})
+
+		let downloads = 0
+		const run = newRun({
+			ledger,
+			files,
+			provider: fake.provider,
+			machine: {
+				now: clock.now,
+				sleep: clock.sleep,
+				pid: 1,
+				isAlive: () => true,
+				download: async () => {
+					downloads += 1
+					return downloads <= 2 ? gone(404) : okBody('cdn-ready-bytes')
+				},
+			},
+			deadline: clock.now() + 60_000,
+		})
+
+		const outcome = await run.generate(REQUEST)
+		expect(outcome.kind).toBe('done')
+		expect(fake.submits).toBe(1)
+		expect(fake.polls).toBe(3) // 1 initial + 2 re-reads while 404.
+		expect(clock.sleeps).toEqual([1_000, 2_000])
+	})
+
+	test('403 forever on an unchanged address (delivering and done) is never BYTES_LOST and never hints job.retry', async () => {
+		// 1) delivering
+		{
+			const ledger = new Ledger(':memory:')
+			const { files } = memoryFiles()
+			const clock = makeClock()
+
+			const fake = fakeProvider({
+				submit: async () => ({ kind: 'accepted', ticket: { id: 'req_1' } }),
+				poll: async () => ({
+					kind: 'done',
+					data: { out: [{ $output: 0 }] },
+					files: [{ url: 'https://files.example/static-a' }],
+					costNanoUsd: 1_000_000,
+				}),
+			})
+
+			const run = newRun({
+				ledger,
+				files,
+				provider: fake.provider,
+				machine: {
+					now: clock.now,
+					sleep: clock.sleep,
+					pid: 1,
+					isAlive: () => true,
+					download: async () => refused(403),
+				},
+				deadline: clock.now() + 25_000,
+			})
+
+			const outcome = await run.generate(REQUEST)
+			expect(outcome.kind).toBe('stopped')
+			if (outcome.kind !== 'stopped') throw new Error('expected stopped')
+			expect(outcome.stop.code).toBe('PENDING')
+			expect(outcome.stop.code).not.toBe('BYTES_LOST')
+			expect(adviceOf(outcome.stop, 'pica job.wait')).not.toContain('job.retry')
+			expect(fake.submits).toBe(1)
+			// 1 initial poll + 3 bounded refresh reads; after that it only retries download.
+			expect(fake.polls).toBe(4)
+		}
+
+		// 2) done (with receipt)
+		{
+			const ledger = new Ledger(':memory:')
+			const { files, bytes } = memoryFiles()
+			const clock = makeClock()
+			let refuseNow = false
+
+			const fake = fakeProvider({
+				submit: async () => ({ kind: 'accepted', ticket: { id: 'req_1' } }),
+				poll: async () => ({
+					kind: 'done',
+					data: { out: [{ $output: 0 }] },
+					files: [{ url: 'https://files.example/static-a' }],
+					costNanoUsd: 1_000_000,
+				}),
+			})
+
+			const makeMachine = (): Machine => ({
+				now: clock.now,
+				sleep: clock.sleep,
+				pid: 1,
+				isAlive: () => true,
+				download: async () =>
+					refuseNow ? refused(403) : okBody('saved-bytes'),
+			})
+
+			expect(
+				(
+					await newRun({
+						ledger,
+						files,
+						provider: fake.provider,
+						machine: makeMachine(),
+						deadline: clock.now() + 60_000,
+					}).generate(REQUEST)
+				).kind,
+			).toBe('done')
+
+			bytes.clear()
+			refuseNow = true
+			const outcome = await newRun({
+				ledger,
+				files,
+				provider: fake.provider,
+				machine: makeMachine(),
+				runId: 'run_2',
+				deadline: clock.now() + 60_000,
+			}).generate(REQUEST)
+			expect(outcome.kind).toBe('stopped')
+			if (outcome.kind !== 'stopped') throw new Error('expected stopped')
+			expect(outcome.stop.code).toBe('PROVIDER_UNREACHABLE')
+			expect(outcome.stop.code).not.toBe('BYTES_LOST')
+			expect(adviceOf(outcome.stop, 'pica job.wait')).not.toContain('job.retry')
+			expect(fake.submits).toBe(1)
+			expect(fake.polls).toBe(4) // 1 initial + 3 bounded refresh reads.
+		}
+	})
+
+	test('done attempt without a receipt returns PROVIDER_UNREACHABLE on refused (403) and BYTES_LOST on gone (404)', async () => {
+		const ledger = new Ledger(':memory:')
+		const { files, bytes } = memoryFiles()
+		const clock = makeClock()
+		let mode: 'ok' | 'refused' | 'gone' = 'ok'
+
+		const fake = fakeProvider({
+			submit: async () => ({
+				kind: 'done',
+				data: { out: [{ $output: 0 }] },
+				files: [{ url: 'https://files.example/sync-a' }],
+				costNanoUsd: 1_000_000,
+			}),
+			poll: async () => {
+				throw new Error('poll must not be called without a receipt')
+			},
+		})
+
+		const makeMachine = (): Machine => ({
+			now: clock.now,
+			sleep: clock.sleep,
+			pid: 1,
+			isAlive: () => true,
+			download: async () =>
+				mode === 'ok'
+					? okBody('sync-bytes')
+					: mode === 'refused'
+						? refused(403)
+						: gone(404),
+		})
+
+		expect(
+			(
+				await newRun({
+					ledger,
+					files,
+					provider: fake.provider,
+					machine: makeMachine(),
+					deadline: clock.now() + 60_000,
+				}).generate(REQUEST)
+			).kind,
+		).toBe('done')
+
+		bytes.clear()
+		mode = 'refused'
+		const on403 = await newRun({
+			ledger,
+			files,
+			provider: fake.provider,
+			machine: makeMachine(),
+			runId: 'run_2',
+			deadline: clock.now() + 60_000,
+		}).generate(REQUEST)
+		expect(on403.kind).toBe('stopped')
+		if (on403.kind === 'stopped')
+			expect(on403.stop.code).toBe('PROVIDER_UNREACHABLE')
+
+		mode = 'gone'
+		const on404 = await newRun({
+			ledger,
+			files,
+			provider: fake.provider,
+			machine: makeMachine(),
+			runId: 'run_3',
+			deadline: clock.now() + 60_000,
+		}).generate(REQUEST)
+		expect(on404.kind).toBe('stopped')
+		if (on404.kind === 'stopped') expect(on404.stop.code).toBe('BYTES_LOST')
+		expect(fake.submits).toBe(1)
+		expect(fake.polls).toBe(0)
 	})
 
 	test('network errors, timeouts and 5xx retry the same address without calling poll', async () => {
@@ -314,7 +550,7 @@ describe('refetch expired download addresses', () => {
 					tries += 1
 					if (tries === 1) throw new Error('HTTP 503')
 					if (tries === 2) throw new Error('ETIMEDOUT')
-					return { body: streamOf('ok-bytes'), contentType: 'image/png' }
+					return okBody('ok-bytes')
 				},
 			},
 			deadline: clock.now() + 60_000,
@@ -323,7 +559,7 @@ describe('refetch expired download addresses', () => {
 		const outcome = await run.generate(REQUEST)
 		expect(outcome.kind).toBe('done')
 		expect(fake.submits).toBe(1)
-		expect(fake.polls).toBe(1) // Only the initial poll; never re-read on 5xx/timeout.
+		expect(fake.polls).toBe(1)
 		expect(downloaded).toEqual([
 			'https://files.example/a?sig=1',
 			'https://files.example/a?sig=1',
@@ -357,7 +593,7 @@ describe('refetch expired download addresses', () => {
 				sleep: clock.sleep,
 				pid: 1,
 				isAlive: () => true,
-				download: async () => null,
+				download: async () => gone(404),
 			},
 			deadline: clock.now() + 5_000,
 		})
@@ -369,7 +605,7 @@ describe('refetch expired download addresses', () => {
 		expect(fake.polls).toBe(0)
 	})
 
-	test('replaces only addresses matched by field position, keeping shape, file list, extra and cost frozen', async () => {
+	test('replaces only addresses matched by file place, ignoring non-file changes and keeping first result frozen', async () => {
 		const ledger = new Ledger(':memory:')
 		const { files } = memoryFiles()
 		const clock = makeClock()
@@ -394,13 +630,13 @@ describe('refetch expired download addresses', () => {
 						costNanoUsd: 9_000_000,
 					}
 				}
-				// Re-read swaps $output indices and alters non-address metadata & cost.
+				// Re-read swaps $output indices, drops `seed`, adds `signedAt`, and alters extra & cost.
 				return {
 					kind: 'done',
 					data: {
 						hero: { $output: 1 },
 						layers: [{ mask: { $output: 0 } }],
-						seed: 999,
+						signedAt: 12345,
 					},
 					files: [
 						{
@@ -427,10 +663,10 @@ describe('refetch expired download addresses', () => {
 				pid: 1,
 				isAlive: () => true,
 				download: async (url) => {
-					if (url.endsWith('v=1')) return null
-					if (url.includes('/hero?v=2')) return { body: streamOf('HERO-BYTES') }
-					if (url.includes('/mask?v=2')) return { body: streamOf('MASK-BYTES') }
-					return null
+					if (url.endsWith('v=1')) return refused(403)
+					if (url.includes('/hero?v=2')) return okBody('HERO-BYTES')
+					if (url.includes('/mask?v=2')) return okBody('MASK-BYTES')
+					return gone(404)
 				},
 			},
 			deadline: clock.now() + 60_000,
@@ -454,7 +690,7 @@ describe('refetch expired download addresses', () => {
 		expect(fake.polls).toBe(2)
 	})
 
-	test('bad re-reads (failed, waiting, missing file, different shape) change nothing and only record trouble', async () => {
+	test('bad re-reads (failed, waiting, missing file, moved file place, extra file) change nothing and only record trouble', async () => {
 		const ledger = new Ledger(':memory:')
 		const { files } = memoryFiles()
 		const clock = makeClock()
@@ -479,7 +715,7 @@ describe('refetch expired download addresses', () => {
 				data: { out: [{ $output: 0 }], seed: 1 },
 				files: [{ url: 'https://files.example/a?v=2' }],
 			},
-			// 5th: different shape (different key)
+			// 5th: moved file place
 			{
 				kind: 'done',
 				data: { images: [{ $output: 0 }, { $output: 1 }], seed: 1 },
@@ -488,19 +724,23 @@ describe('refetch expired download addresses', () => {
 					{ url: 'https://files.example/b?v=3' },
 				],
 			},
-			// 6th: different shape (same file fields, changed scalar type)
+			// 6th: extra file
 			{
 				kind: 'done',
-				data: { out: [{ $output: 0 }, { $output: 1 }], seed: 'bad' },
+				data: {
+					out: [{ $output: 0 }, { $output: 1 }, { $output: 2 }],
+					seed: 1,
+				},
 				files: [
 					{ url: 'https://files.example/a?v=4' },
 					{ url: 'https://files.example/b?v=4' },
+					{ url: 'https://files.example/c?v=4' },
 				],
 			},
 			// 7th: valid fresh addresses
 			{
 				kind: 'done',
-				data: { out: [{ $output: 0 }, { $output: 1 }], seed: 1 },
+				data: { out: [{ $output: 0 }, { $output: 1 }] },
 				files: [
 					{ url: 'https://files.example/a?v=5' },
 					{ url: 'https://files.example/b?v=5' },
@@ -524,10 +764,10 @@ describe('refetch expired download addresses', () => {
 				pid: 1,
 				isAlive: () => true,
 				download: async (url) => {
-					if (url.endsWith('v=1')) return null
-					if (url.includes('/a?v=5')) return { body: streamOf('bytes-a') }
-					if (url.includes('/b?v=5')) return { body: streamOf('bytes-b') }
-					return null
+					if (url.endsWith('v=1')) return refused(403)
+					if (url.includes('/a?v=5')) return okBody('bytes-a')
+					if (url.includes('/b?v=5')) return okBody('bytes-b')
+					return gone(404)
 				},
 			},
 			deadline: clock.now() + 120_000,
@@ -546,7 +786,6 @@ describe('refetch expired download addresses', () => {
 		}
 		expect(fake.submits).toBe(1)
 		expect(fake.polls).toBe(7)
-		// Exponential backoff ran across the 5 bad re-reads.
 		expect(clock.sleeps).toEqual([1_000, 2_000, 4_000, 8_000, 16_000])
 	})
 
@@ -577,7 +816,6 @@ describe('refetch expired download addresses', () => {
 					}
 				}
 				if (pollSeq === 2) {
-					// Process A's refresh arrives second and carries an older token (v=2).
 					releaseSecondPoll()
 					await holdSecondPoll
 					return {
@@ -586,7 +824,6 @@ describe('refetch expired download addresses', () => {
 						files: [{ url: 'https://files.example/a?v=2' }],
 					}
 				}
-				// Process B's refresh lands first with v=3.
 				return {
 					kind: 'done',
 					data: { out: [{ $output: 0 }] },
@@ -603,7 +840,6 @@ describe('refetch expired download addresses', () => {
 			return ok
 		}
 
-		// Pause download of v=3 so Process A's CAS fires while state is still `delivering`.
 		let releaseDownloadV3!: () => void
 		const holdDownloadV3 = new Promise<void>((resolve) => {
 			releaseDownloadV3 = resolve
@@ -619,13 +855,12 @@ describe('refetch expired download addresses', () => {
 			pid,
 			isAlive: () => true,
 			download: async (url) => {
-				if (url.endsWith('v=1')) return null
+				if (url.endsWith('v=1')) return refused(403)
 				if (url.endsWith('v=3')) {
 					downloadV3Entered()
 					await holdDownloadV3
-					return { body: streamOf('fresh-v3') }
+					return okBody('fresh-v3')
 				}
-				// v=2 must never overwrite v=3.
 				throw new Error(`stale URL ${url} must not be written over v=3`)
 			},
 		})
@@ -651,7 +886,6 @@ describe('refetch expired download addresses', () => {
 		await secondPollStarted
 		const promiseB = runB.generate(REQUEST)
 		await v3Entered
-		// Now draft in ledger is v=3; let Process A finish its stale poll (v=2) and attempt CAS.
 		resumeSecondPoll()
 		await new Promise<void>((r) => setTimeout(r, 10))
 		releaseDownloadV3()
@@ -663,106 +897,79 @@ describe('refetch expired download addresses', () => {
 		expect(refreshResults).toEqual([true, false])
 	})
 
-	test('bounded reads and BYTES_LOST when vendor keeps handing out dead addresses, unlocked only by job.retry', async () => {
-		const ledger = new Ledger(':memory:')
-		const { files } = memoryFiles()
-		const clock = makeClock()
-		let seq = 0
+	test('bounded reads and BYTES_LOST when vendor keeps returning gone (rotating or unchanged), unlocked only by job.retry', async () => {
+		for (const rotating of [true, false]) {
+			const ledger = new Ledger(':memory:')
+			const { files } = memoryFiles()
+			const clock = makeClock()
+			let seq = 0
 
-		const fake = fakeProvider({
-			submit: async () => ({ kind: 'accepted', ticket: { id: 'req_1' } }),
-			poll: async () => {
-				seq += 1
-				return {
-					kind: 'done',
-					data: { out: [{ $output: 0 }] },
-					files: [{ url: `https://files.example/a?v=${seq}` }],
-					costNanoUsd: 1_000_000,
-				}
-			},
-		})
+			const fake = fakeProvider({
+				submit: async () => ({ kind: 'accepted', ticket: { id: 'req_1' } }),
+				poll: async () => {
+					seq += 1
+					return {
+						kind: 'done',
+						data: { out: [{ $output: 0 }] },
+						files: [
+							{
+								url: rotating
+									? `https://files.example/a?v=${seq}`
+									: 'https://files.example/static-a',
+							},
+						],
+						costNanoUsd: 1_000_000,
+					}
+				},
+			})
 
-		const run = newRun({
-			ledger,
-			files,
-			provider: fake.provider,
-			machine: {
-				now: clock.now,
-				sleep: clock.sleep,
-				pid: 1,
-				isAlive: () => true,
-				download: async () => null, // Every rotating address is dead.
-			},
-			deadline: clock.now() + 1_000_000,
-		})
+			const run = newRun({
+				ledger,
+				files,
+				provider: fake.provider,
+				machine: {
+					now: clock.now,
+					sleep: clock.sleep,
+					pid: 1,
+					isAlive: () => true,
+					download: async () => gone(404),
+				},
+				deadline: clock.now() + 1_000_000,
+			})
 
-		const outcome = await run.generate(REQUEST)
-		expect(outcome.kind).toBe('stopped')
-		if (outcome.kind !== 'stopped') throw new Error('expected stopped')
-		expect(outcome.stop.code).toBe('BYTES_LOST')
-		// 1 initial poll + 3 bounded refresh reads = 4 total polls.
-		expect(fake.polls).toBe(4)
-		expect(fake.submits).toBe(1)
-		expect(clock.sleeps).toEqual([2_000, 4_000])
+			const outcome = await run.generate(REQUEST)
+			expect(outcome.kind).toBe('stopped')
+			if (outcome.kind !== 'stopped') throw new Error('expected stopped')
+			expect(outcome.stop.code).toBe('BYTES_LOST')
+			// 1 initial poll + 3 bounded refresh reads = 4 total polls.
+			expect(fake.polls).toBe(4)
+			expect(fake.submits).toBe(1)
+			expect(clock.sleeps).toEqual(
+				rotating ? [2_000, 4_000] : [1_000, 2_000, 4_000],
+			)
 
-		// Without job.retry, running again never pays a second time.
-		const again = newRun({
-			ledger,
-			files,
-			provider: fake.provider,
-			machine: {
-				now: clock.now,
-				sleep: clock.sleep,
-				pid: 2,
-				isAlive: () => true,
-				download: async () => null,
-			},
-			runId: 'run_2',
-			deadline: clock.now() + 1_000_000,
-		})
-		const second = await again.generate(REQUEST)
-		expect(second.kind).toBe('stopped')
-		expect(fake.submits).toBe(1)
+			// Without job.retry, running again never pays a second time.
+			const second = await newRun({
+				ledger,
+				files,
+				provider: fake.provider,
+				machine: {
+					now: clock.now,
+					sleep: clock.sleep,
+					pid: 2,
+					isAlive: () => true,
+					download: async () => gone(404),
+				},
+				runId: 'run_2',
+				deadline: clock.now() + 1_000_000,
+			}).generate(REQUEST)
+			expect(second.kind).toBe('stopped')
+			expect(fake.submits).toBe(1)
 
-		// A person's job.retry dismisses the delivering+trouble attempt so a new run may pay.
-		const retried = ledger.retry(outcome.stop.attemptId!, true, clock.now())
-		expect(retried.kind).toBe('dismissed')
-	})
-
-	test('stops in 1 re-read with BYTES_LOST when vendor returns the same dead address', async () => {
-		const ledger = new Ledger(':memory:')
-		const { files } = memoryFiles()
-		const clock = makeClock()
-
-		const fake = fakeProvider({
-			submit: async () => ({ kind: 'accepted', ticket: { id: 'req_1' } }),
-			poll: async () => ({
-				kind: 'done',
-				data: { out: [{ $output: 0 }] },
-				files: [{ url: 'https://files.example/static-a' }],
-				costNanoUsd: 1_000_000,
-			}),
-		})
-
-		const run = newRun({
-			ledger,
-			files,
-			provider: fake.provider,
-			machine: {
-				now: clock.now,
-				sleep: clock.sleep,
-				pid: 1,
-				isAlive: () => true,
-				download: async () => null,
-			},
-			deadline: clock.now() + 1_000_000,
-		})
-
-		const outcome = await run.generate(REQUEST)
-		expect(outcome.kind).toBe('stopped')
-		if (outcome.kind === 'stopped') expect(outcome.stop.code).toBe('BYTES_LOST')
-		expect(fake.polls).toBe(2) // 1 initial + 1 confirming same dead URL.
-		expect(fake.submits).toBe(1)
+			// A person's job.retry dismisses the delivering+trouble attempt.
+			const retried = ledger.retry(outcome.stop.attemptId!, true, clock.now())
+			expect(retried.kind).toBe('dismissed')
+		}
 	})
 
 	test('restores locally missing bytes of a done job by refreshing an expired source_url before BYTES_LOST', async () => {
@@ -770,7 +977,7 @@ describe('refetch expired download addresses', () => {
 		const { files, bytes } = memoryFiles()
 		const clock = makeClock()
 		let seq = 0
-		let gone = false
+		let allGone = false
 
 		const fake = fakeProvider({
 			submit: async () => ({ kind: 'accepted', ticket: { id: 'req_1' } }),
@@ -792,10 +999,10 @@ describe('refetch expired download addresses', () => {
 			pid: 1,
 			isAlive: () => true,
 			download: async (url) => {
-				if (gone) return null
+				if (allGone) return gone(404)
 				const v = Number(new URL(url).searchParams.get('v'))
-				if (v <= expiredThrough) return null
-				return { body: streamOf('done-bytes') }
+				if (v <= expiredThrough) return refused(403)
+				return okBody('done-bytes')
 			},
 		})
 
@@ -810,7 +1017,7 @@ describe('refetch expired download addresses', () => {
 		expect(fake.submits).toBe(1)
 		expect(fake.polls).toBe(1)
 
-		// Delete local bytes; v=1 is now expired, but v=2 from poll restores the bytes.
+		// Delete local bytes; v=1 is now expired (403), v=2 from poll restores bytes.
 		bytes.clear()
 		expiredThrough = 1
 		const restored = await newRun({
@@ -843,9 +1050,9 @@ describe('refetch expired download addresses', () => {
 		if (unreachable.kind === 'stopped')
 			expect(unreachable.stop.code).toBe('PROVIDER_UNREACHABLE')
 
-		// Now vendor permanently deletes the file too -> BYTES_LOST.
+		// Permanently gone (404 across 3 re-reads) -> BYTES_LOST.
 		bytes.clear()
-		gone = true
+		allGone = true
 		const lost = await newRun({
 			ledger,
 			files,

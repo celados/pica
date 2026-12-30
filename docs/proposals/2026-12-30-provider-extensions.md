@@ -170,7 +170,7 @@ export const tripo = defineProvider({
 1. **去掉写死的厂商判断。** `bench.ts`、`accounts.ts`、`commands/config.ts`、`commands/query.ts`、`plan-host.ts`、`catalog/{schema,cache}.ts`、`similar.ts` 里按 `fal` / `hf` 分支的地方，改为问厂商自己。CLI 内部新增一个 `Vendor`：前缀、账号怎么变成 `Provider`、不联网能否确认密钥可用、报不出价的理由、一个积分多少美元、自带的模型。fal、hf、扩展各是一个 `Vendor`。它留在 `packages/cli`，不进 `core`：云端用不到配置和密钥。
 2. **下载地址过期后重新取。** 现在结果一到手就把地址存进 `draft`，下载失败只会重试同一个地址。Tripo 的地址很快过期，但任务可以再查一次拿到新地址，文件保留约 7 天。改为：
    - 对方明确说地址失效（401 / 403 / 404 / 410）时，用原回执再读一次。这是免费读取，对 fal 也成立；没有回执的同步结果保持原样。
-   - **只换地址，不重新裁决。** 首次成功时的结果结构、文件清单和花费就此冻结；新地址按字段在结果里的位置对应。再读到失败、等待、少了文件或结构不同，只记 `trouble`。
+   - **只换地址，不重新裁决。** 首次成功时的结果结构、文件清单和花费就此冻结；新地址按字段在结果里的位置对应。再读到失败、等待、少了文件或文件的位置不同，只记 `trouble`。
    - 更新时核对旧草稿没变过，两个进程同时刷新不会互相覆盖。
    - 厂商确认文件已删除时，按现有的 `BYTES_LOST` 处理，只能人工 `job.retry`。
 3. **配置加载。** `providers` 接受 `defineProvider` 产物的返回值；虚拟模块新增 `@celados/pica/extension`。

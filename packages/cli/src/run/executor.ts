@@ -29,6 +29,11 @@ import type {
 import { GateClosed } from '../ledger/ledger.ts'
 import { formatUsd } from '../money.ts'
 
+/** What a download answered: bytes, an explicit refusal (401/403), or gone (404/410). */
+export type DownloadAnswer =
+	| { kind: 'ok'; body: ReadableStream<Uint8Array>; contentType?: string }
+	| { kind: 'refused' | 'gone'; message: string }
+
 /** The world outside, so that a test can stop, reorder and crash it. */
 export type Machine = {
 	now(): number
@@ -36,14 +41,8 @@ export type Machine = {
 	/** This process, and whether another one still runs. */
 	pid: number
 	isAlive(pid: number): boolean
-	/** Null when the server explicitly says the address is dead (401/403/404/410); throws otherwise. */
-	download(
-		url: string,
-		signal: AbortSignal,
-	): Promise<{
-		body: ReadableStream<Uint8Array>
-		contentType?: string
-	} | null>
+	/** Returns `refused` (401/403) or `gone` (404/410) for dead addresses; throws otherwise. */
+	download(url: string, signal: AbortSignal): Promise<DownloadAnswer>
 }
 
 /** Why a run cannot go on now. A script must not be able to catch one. */
@@ -168,7 +167,11 @@ export class Run {
 	#mirrorSlow = false
 	/** Dead-address refresh reads already spent on a delivering attempt in this run. */
 	readonly #refreshes = new Map<string, number>()
-	/** Consecutive failed refresh reads on a delivering attempt, for backoff. */
+	/** Per-file count of refresh reads spent while that file was dead (`refused` or `gone`). */
+	readonly #deadFiles = new Map<string, Map<number, number>>()
+	/** Whether the last refresh already slept its backoff (unchanged URL). */
+	readonly #refreshWaited = new Map<string, boolean>()
+	/** Consecutive failed refresh or post-refresh download attempts, for backoff. */
 	readonly #refreshTroubles = new Map<string, number>()
 
 	/** The `run_…` id written onto every attempt claimed by this run. */
@@ -694,16 +697,16 @@ export class Run {
 		if (this.#over()) return this.#pending(attempt.jobId, attempt)
 		type FileOutcome =
 			| { kind: 'ok'; facts: FileFacts }
-			| { kind: 'dead'; url: string }
+			| { kind: 'refused' | 'gone'; url: string; message: string }
 			| { kind: 'error'; error: unknown }
 		const outcomes: FileOutcome[] = await Promise.all(
 			draft.files.map(async (file): Promise<FileOutcome> => {
 				try {
 					if ('url' in file) {
-						const facts = await this.#fetch(file.url, file.contentType)
-						return facts
-							? { kind: 'ok', facts }
-							: { kind: 'dead', url: file.url }
+						const fetched = await this.#fetch(file.url, file.contentType)
+						return fetched.kind === 'ok'
+							? fetched
+							: { kind: fetched.kind, url: file.url, message: fetched.message }
 					}
 					const facts = ledger.file(file.sha256)
 					return facts
@@ -719,6 +722,8 @@ export class Run {
 		)
 		if (outcomes.every((each) => each.kind === 'ok')) {
 			this.#refreshes.delete(attempt.id)
+			this.#deadFiles.delete(attempt.id)
+			this.#refreshWaited.delete(attempt.id)
 			this.#refreshTroubles.delete(attempt.id)
 			const stored = outcomes.map((each) => each.facts)
 			const result = replaceValues(draft.data, (value) => {
@@ -738,24 +743,24 @@ export class Run {
 			return null
 		}
 		if (this.#over()) return this.#pending(attempt.jobId, attempt)
-		const hasDead = outcomes.some((each) => each.kind === 'dead')
-		if (!hasDead) {
+		const dead = outcomes.find(
+			(each): each is Extract<FileOutcome, { kind: 'refused' | 'gone' }> =>
+				each.kind === 'refused' || each.kind === 'gone',
+		)
+		if (!dead) {
 			const failed = outcomes.find((each) => each.kind === 'error')!
 			ledger.trouble(attempt.id, messageOf(failed.error), machine.now())
 			return await this.#wait(attempt, POLL_MS)
 		}
 		if (!this.#stillSameDraft(attempt)) return null
 		if (!attempt.ticket) {
-			ledger.trouble(
-				attempt.id,
-				'The provider no longer has the file.',
-				machine.now(),
-			)
+			ledger.trouble(attempt.id, dead.message, machine.now())
 			return await this.#wait(attempt, POLL_MS)
 		}
 		return await this.#refreshDelivering(
 			{ ...attempt, ticket: attempt.ticket },
 			outcomes,
+			dead,
 		)
 	}
 
@@ -772,26 +777,38 @@ export class Run {
 		attempt: Attempt & { state: 'delivering'; ticket: Ticket },
 		outcomes: readonly (
 			| { kind: 'ok'; facts: FileFacts }
-			| { kind: 'dead'; url: string }
+			| { kind: 'refused' | 'gone'; url: string; message: string }
 			| { kind: 'error'; error: unknown }
 		)[],
+		firstDead: { kind: 'refused' | 'gone'; url: string; message: string },
 	): Promise<Outcome | null> {
 		const { ledger, machine } = this.#o
 		const refreshes = this.#refreshes.get(attempt.id) ?? 0
 		if (refreshes >= MAX_ADDRESS_REFRESHES) {
-			ledger.trouble(
-				attempt.id,
-				'The provider no longer has the file.',
-				machine.now(),
+			const counts = this.#deadFiles.get(attempt.id)
+			const confirmedGone = outcomes.some(
+				(each, index) =>
+					each.kind === 'gone' &&
+					(counts?.get(index) ?? 0) >= MAX_ADDRESS_REFRESHES,
 			)
-			return this.#stop(
-				'BYTES_LOST',
-				attempt.jobId,
-				attempt,
-				'The provider no longer has the file.',
-			)
+			if (confirmedGone) {
+				ledger.trouble(
+					attempt.id,
+					'The provider no longer has the file.',
+					machine.now(),
+				)
+				return this.#stop(
+					'BYTES_LOST',
+					attempt.jobId,
+					attempt,
+					'The provider no longer has the file.',
+				)
+			}
+			// Refused (401/403) is not proof the file was deleted: keep retrying
+			// with backoff until the deadline instead of suggesting job.retry.
+			return await this.#refreshTrouble(attempt, firstDead.message)
 		}
-		if (refreshes > 0) {
+		if (refreshes > 0 && !this.#refreshWaited.get(attempt.id)) {
 			const paused = await this.#wait(attempt, backoffOf(refreshes))
 			if (paused) return paused
 			if (!this.#stillSameDraft(attempt)) return null
@@ -826,29 +843,31 @@ export class Run {
 				`The provider returned a different result when refreshing its download address: ${matched.reason}`,
 			)
 		}
-		const changed = outcomes.some(
-			(outcome, index) =>
-				outcome.kind === 'dead' && matched.urls.get(index) !== outcome.url,
-		)
-		if (!changed) {
-			if (!this.#stillSameDraft(attempt)) return null
-			ledger.trouble(
-				attempt.id,
-				'The provider no longer has the file.',
-				machine.now(),
-			)
-			return this.#stop(
-				'BYTES_LOST',
-				attempt.jobId,
-				attempt,
-				'The provider no longer has the file.',
-			)
+		const counts = this.#deadFiles.get(attempt.id) ?? new Map<number, number>()
+		for (let index = 0; index < outcomes.length; index += 1) {
+			const each = outcomes[index]!
+			if (each.kind === 'refused' || each.kind === 'gone')
+				counts.set(index, (counts.get(index) ?? 0) + 1)
 		}
+		this.#deadFiles.set(attempt.id, counts)
 		this.#refreshes.set(attempt.id, refreshes + 1)
 		this.#refreshTroubles.delete(attempt.id)
-		const nextDraft = replaceDraftUrls(attempt.draft, matched.urls)
-		ledger.refreshDraft(attempt.id, attempt.draftRaw, nextDraft)
-		return null
+		const changed = outcomes.some(
+			(outcome, index) =>
+				(outcome.kind === 'refused' || outcome.kind === 'gone') &&
+				matched.urls.get(index) !== outcome.url,
+		)
+		if (changed) {
+			this.#refreshWaited.set(attempt.id, false)
+			const nextDraft = replaceDraftUrls(attempt.draft, matched.urls)
+			ledger.refreshDraft(attempt.id, attempt.draftRaw, nextDraft)
+			return null
+		}
+		// Unchanged address still counts as one of the re-reads, with backoff.
+		if (!this.#stillSameDraft(attempt)) return null
+		ledger.trouble(attempt.id, firstDead.message, machine.now())
+		this.#refreshWaited.set(attempt.id, true)
+		return await this.#wait(attempt, backoffOf(refreshes))
 	}
 
 	async #refreshTrouble(
@@ -895,10 +914,16 @@ export class Run {
 		}
 	}
 
-	async #fetch(url: string, contentType?: string): Promise<FileFacts | null> {
+	async #fetch(
+		url: string,
+		contentType?: string,
+	): Promise<
+		| { kind: 'ok'; facts: FileFacts }
+		| { kind: 'refused' | 'gone'; message: string }
+	> {
 		const { signal } = this.#abort
 		const answer = await this.#o.machine.download(url, signal)
-		if (!answer) return null
+		if (answer.kind !== 'ok') return answer
 		const type = contentType ?? answer.contentType
 		const facts = await this.#o.files.ingest(
 			answer.body,
@@ -906,7 +931,7 @@ export class Run {
 			signal,
 		)
 		this.#o.ledger.addFile(facts, url, this.#o.machine.now())
-		return facts
+		return { kind: 'ok', facts }
 	}
 
 	/**
@@ -952,18 +977,22 @@ export class Run {
 			let restored = false
 			if (source !== null) {
 				try {
-					const facts = await this.#fetch(source, contentType)
-					if (facts?.sha256 === sha256) restored = true
-					else if (facts === null && attempt.ticket) {
+					const fetched = await this.#fetch(source, contentType)
+					if (fetched.kind === 'ok') {
+						if (fetched.facts.sha256 === sha256) restored = true
+					} else if (attempt.ticket) {
 						const refreshed = await this.#refetchDoneFile(
 							attempt,
 							attempt.ticket,
 							sha256,
 							source,
 							contentType,
+							fetched,
 						)
 						if (refreshed.kind === 'restored') restored = true
 						else if (refreshed.kind === 'stop') return refreshed.outcome
+					} else if (fetched.kind === 'refused') {
+						fetchFailed = fetched.message
 					}
 				} catch (error) {
 					if (this.#over()) return this.#pending(attempt.jobId, attempt)
@@ -1003,14 +1032,17 @@ export class Run {
 		sha256: string,
 		deadUrl: string,
 		contentType: string | undefined,
+		initial: { kind: 'refused' | 'gone'; message: string },
 	): Promise<
 		{ kind: 'restored' } | { kind: 'gone' } | { kind: 'stop'; outcome: Outcome }
 	> {
 		const provider = this.#providerOf(attempt)
 		if (!provider) return { kind: 'stop', outcome: this.#missing(attempt) }
 		let lastUrl = deadUrl
+		let lastAnswer = initial
+		let waited = false
 		for (let refreshes = 0; refreshes < MAX_ADDRESS_REFRESHES; refreshes += 1) {
-			if (refreshes > 0) {
+			if (refreshes > 0 && !waited) {
 				const paused = await this.#wait(attempt, backoffOf(refreshes))
 				if (paused) return { kind: 'stop', outcome: paused }
 			}
@@ -1068,12 +1100,32 @@ export class Run {
 				}
 			}
 			const nextUrl = matched.urls.get(sha256)
-			if (!nextUrl || nextUrl === lastUrl) return { kind: 'gone' }
+			if (!nextUrl) {
+				return {
+					kind: 'stop',
+					outcome: this.#stop(
+						'PROVIDER_UNREACHABLE',
+						attempt.jobId,
+						attempt,
+						'Its files are not on this machine and cannot be fetched now: missing file address.',
+					),
+				}
+			}
+			const changed = nextUrl !== lastUrl
+			if (!changed) {
+				const paused = await this.#wait(attempt, backoffOf(refreshes))
+				if (paused) return { kind: 'stop', outcome: paused }
+			}
+			waited = !changed
 			lastUrl = nextUrl
 			try {
-				const facts = await this.#fetch(nextUrl, contentType)
-				if (facts?.sha256 === sha256) return { kind: 'restored' }
-				if (facts !== null) return { kind: 'gone' }
+				const fetched = await this.#fetch(nextUrl, contentType)
+				if (fetched.kind === 'ok') {
+					return fetched.facts.sha256 === sha256
+						? { kind: 'restored' }
+						: { kind: 'gone' }
+				}
+				lastAnswer = fetched
 			} catch (error) {
 				if (this.#over())
 					return {
@@ -1091,7 +1143,16 @@ export class Run {
 				}
 			}
 		}
-		return { kind: 'gone' }
+		if (lastAnswer.kind === 'gone') return { kind: 'gone' }
+		return {
+			kind: 'stop',
+			outcome: this.#stop(
+				'PROVIDER_UNREACHABLE',
+				attempt.jobId,
+				attempt,
+				`Its files are not on this machine and cannot be fetched now: ${lastAnswer.message}`,
+			),
+		}
 	}
 
 	/** Copies locally safe files to remote storage without ever failing a result. */

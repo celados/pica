@@ -104,74 +104,73 @@ export type MatchedUrls<K> =
 
 type FreshFile = { url: string } | { bytes: Uint8Array }
 
+/** Every `{ $output: n }` marker in a delivery, at its RFC 6901 JSON Pointer; keys in sorted order. */
+function outputsAt(
+	doc: unknown,
+	path: (string | number)[] = [],
+): { pointer: string; index: number }[] {
+	if (isOutputRef(doc))
+		return [{ pointer: pointerOf(path), index: doc.$output }]
+	if (Array.isArray(doc))
+		return doc.flatMap((item, index) => outputsAt(item, [...path, index]))
+	if (!isRecord(doc)) return []
+	return Object.keys(doc)
+		.sort()
+		.flatMap((key) => outputsAt(doc[key], [...path, key]))
+}
+
 /**
- * Walks a frozen result document alongside a fresh delivery, verifying that
- * every container, key, array length, primitive kind and file position matches.
+ * Matches a fresh delivery against a frozen result by the set of file places
+ * (JSON Pointers) alone; non-file fields are ignored because everything except
+ * the addresses stays frozen from the first success.
  */
-function matchShape(
-	frozenDoc: unknown,
+function matchByPlace<K>(
+	frozenPlaces: readonly { pointer: string; key: K }[],
 	fresh: { data: unknown; files: readonly FreshFile[] },
-	isFrozenFile: (value: unknown) => boolean,
-	onFile: (
-		frozenFile: unknown,
-		freshFile: FreshFile,
-		pointer: string,
-	) => string | null,
-): string | null {
+	options: {
+		needsUrl: (key: K) => boolean
+		allowDifferentUrlsForSameKey?: boolean
+	},
+): MatchedUrls<K> {
+	const freshPlaces = outputsAt(fresh.data)
+	if (
+		frozenPlaces.length !== freshPlaces.length ||
+		frozenPlaces.some((each, i) => each.pointer !== freshPlaces[i]!.pointer)
+	)
+		return { ok: false, reason: 'file places differ' }
+	const urls = new Map<K, string>()
 	const matchedFresh = new Set<number>()
-	const visit = (
-		frozenNode: unknown,
-		freshNode: unknown,
-		path: (string | number)[],
-	): string | null => {
-		const at = () => pointerOf(path) || '/'
-		if (isFrozenFile(frozenNode)) {
-			if (!isOutputRef(freshNode)) return `missing file at ${at()}`
-			const file = fresh.files[freshNode.$output]
-			if (!file) return `missing file ${freshNode.$output} at ${at()}`
-			matchedFresh.add(freshNode.$output)
-			return onFile(frozenNode, file, at())
-		}
-		if (isOutputRef(freshNode)) return `unexpected file at ${at()}`
-		if (Array.isArray(frozenNode)) {
-			if (!Array.isArray(freshNode)) return `different shape at ${at()}`
-			if (frozenNode.length !== freshNode.length)
-				return `different length at ${at()}`
-			for (let i = 0; i < frozenNode.length; i += 1) {
-				const err = visit(frozenNode[i], freshNode[i], [...path, i])
-				if (err) return err
+	for (let i = 0; i < frozenPlaces.length; i += 1) {
+		const { pointer, key } = frozenPlaces[i]!
+		const freshIndex = freshPlaces[i]!.index
+		const file = fresh.files[freshIndex]
+		if (!file)
+			return {
+				ok: false,
+				reason: `missing file ${freshIndex} at ${pointer || '/'}`,
 			}
-			return null
+		matchedFresh.add(freshIndex)
+		if (!options.needsUrl(key)) continue
+		if (!('url' in file) || typeof file.url !== 'string' || !file.url) {
+			if (options.allowDifferentUrlsForSameKey) continue
+			return { ok: false, reason: `missing address at ${pointer || '/'}` }
 		}
-		if (isRecord(frozenNode)) {
-			if (!isRecord(freshNode)) return `different shape at ${at()}`
-			const frozenKeys = Object.keys(frozenNode)
-			const freshKeys = Object.keys(freshNode)
-			if (frozenKeys.length !== freshKeys.length)
-				return `different shape at ${at()}`
-			for (const key of frozenKeys) {
-				if (!Object.hasOwn(freshNode, key)) return `different shape at ${at()}`
-				const err = visit(frozenNode[key], freshNode[key], [...path, key])
-				if (err) return err
-			}
-			return null
+		const prev = urls.get(key)
+		if (prev !== undefined && prev !== file.url) {
+			if (options.allowDifferentUrlsForSameKey) continue
+			return { ok: false, reason: `conflicting addresses at ${pointer || '/'}` }
 		}
-		if (frozenNode === null)
-			return freshNode === null ? null : `different shape at ${at()}`
-		return freshNode !== null && typeof frozenNode === typeof freshNode
-			? null
-			: `different shape at ${at()}`
+		urls.set(key, file.url)
 	}
-	const error = visit(frozenDoc, fresh.data, [])
-	if (error) return error
-	if (matchedFresh.size !== fresh.files.length) return 'unexpected extra files'
-	return null
+	if (matchedFresh.size !== fresh.files.length)
+		return { ok: false, reason: 'unexpected extra files' }
+	return { ok: true, urls }
 }
 
 /**
  * Matches a fresh delivery against a frozen `delivering` draft by each file's
  * JSON Pointer in the result. Returns only the replacement URLs for URL-backed
- * draft slots; shape, file list, metadata and cost stay frozen in the draft.
+ * draft slots; file list, metadata and cost stay frozen in the draft.
  */
 export function matchDeliveredUrls(
 	draft: {
@@ -180,29 +179,23 @@ export function matchDeliveredUrls(
 	},
 	fresh: { data: unknown; files: readonly FreshFile[] },
 ): MatchedUrls<number> {
-	const urls = new Map<number, string>()
-	const seen = new Set<number>()
-	const error = matchShape(draft.data, fresh, isOutputRef, (node, file, at) => {
-		const index = (node as { $output: number }).$output
-		const existing = draft.files[index]
-		if (!existing) return `missing draft file ${index} at ${at}`
-		seen.add(index)
-		if (!('url' in existing)) return null
-		if (!('url' in file) || typeof file.url !== 'string' || !file.url)
-			return `missing address at ${at}`
-		const prev = urls.get(index)
-		if (prev !== undefined && prev !== file.url)
-			return `conflicting addresses at ${at}`
-		urls.set(index, file.url)
-		return null
-	})
-	if (error) return { ok: false, reason: error }
+	const places = outputsAt(draft.data)
+	const seen = new Set(places.map((each) => each.index))
 	for (let i = 0; i < draft.files.length; i += 1) {
 		if (!seen.has(i)) return { ok: false, reason: `missing file ${i}` }
-		if ('url' in draft.files[i]! && !urls.has(i))
-			return { ok: false, reason: `missing address for file ${i}` }
 	}
-	return { ok: true, urls }
+	for (const { pointer, index } of places) {
+		if (!draft.files[index])
+			return {
+				ok: false,
+				reason: `missing draft file ${index} at ${pointer || '/'}`,
+			}
+	}
+	return matchByPlace(
+		places.map(({ pointer, index }) => ({ pointer, key: index })),
+		fresh,
+		{ needsUrl: (index) => 'url' in draft.files[index]! },
+	)
 }
 
 /**
@@ -213,17 +206,9 @@ export function matchResultUrls(
 	result: unknown,
 	fresh: { data: unknown; files: readonly FreshFile[] },
 ): MatchedUrls<string> {
-	const urls = new Map<string, string>()
-	const error = matchShape(result, fresh, isFileRef, (node, file) => {
-		const sha256 = (node as FileRef).$file
-		if (
-			!urls.has(sha256) &&
-			'url' in file &&
-			typeof file.url === 'string' &&
-			file.url
-		)
-			urls.set(sha256, file.url)
-		return null
-	})
-	return error ? { ok: false, reason: error } : { ok: true, urls }
+	return matchByPlace(
+		filesAt(result).map(({ pointer, file }) => ({ pointer, key: file.$file })),
+		fresh,
+		{ needsUrl: () => true, allowDifferentUrlsForSameKey: true },
+	)
 }

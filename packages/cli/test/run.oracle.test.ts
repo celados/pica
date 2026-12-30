@@ -606,16 +606,25 @@ class World {
 						reqId.startsWith(`${v.prefix}_`),
 					)
 					const urlExpired = vendor ? !vendor.isUrlLive(url) : false
-					if (this.#expired.has(name) || urlExpired) {
+					if (this.#expired.has(name)) {
 						proc.sawDead.add(reqId)
-						this.saw(
-							this.#expired.has(name)
-								? 'download: gone'
-								: 'download: expired url',
-						)
-						return null
+						this.saw('download: gone')
+						return { kind: 'gone', message: 'HTTP 404' }
+					}
+					if (urlExpired) {
+						proc.sawDead.add(reqId)
+						this.saw('download: expired url')
+						return this.rnd(2) === 0
+							? { kind: 'refused', message: 'HTTP 403' }
+							: { kind: 'gone', message: 'HTTP 404' }
+					}
+					if (this.fault(12)) {
+						proc.sawDead.add(reqId)
+						this.saw('download: transient 403')
+						return { kind: 'refused', message: 'HTTP 403' }
 					}
 					return {
+						kind: 'ok',
 						body: new ReadableStream({
 							start(controller) {
 								controller.enqueue(new TextEncoder().encode(name))
@@ -991,6 +1000,7 @@ describe('a job is paid for once', () => {
 			'ACCOUNT_REFUSED',
 			'BUDGET_EXCEEDED',
 			'download: expired url',
+			'download: transient 403',
 			'download: 503',
 			'address refreshed',
 			'concurrent draft refresh avoided',
