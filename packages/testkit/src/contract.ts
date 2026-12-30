@@ -38,6 +38,8 @@ export type Stage = {
 	/** What the vendor says of everything it took, from now on. */
 	read(state: Read): void
 	account(state: 'fine' | 'refused' | 'broken'): void
+	/** True when lookup matches by unique attempt label (so failed jobs may be claimed). */
+	claimsFailed?: boolean
 }
 
 export type StageHooks = {
@@ -313,12 +315,21 @@ export function providerContract(
 					expectPlain(found)
 					read('done')
 					expect((await stage.poll(found[0]!)).kind).toBe('done')
-					// Another request is not this one, nor is one that failed.
+					// Another request is not this one; failed requests are claimed only when matched by unique label.
 					stage.answer('accepts')
-					await provider.submit(await stage.prepare(stage.other), stage.turn())
+					await provider.submit(
+						await stage.prepare(stage.other),
+						stage.turn({ attemptId: 'att_2' }),
+					)
 					expect(await lookup(wire, sentAt, signal)).toEqual(found)
 					read('failed')
-					expect(await lookup(wire, sentAt, signal)).toEqual([])
+					if (stage.claimsFailed) {
+						const failedFound = await lookup(wire, sentAt, signal)
+						expect(failedFound).toEqual(found)
+						expect((await stage.poll(failedFound[0]!)).kind).toBe('failed')
+					} else {
+						expect(await lookup(wire, sentAt, signal)).toEqual([])
+					}
 					read('broken')
 					await expect(lookup(wire, sentAt, signal)).rejects.toThrow()
 					return

@@ -23,6 +23,7 @@ import type {
 	Sending,
 } from '../ledger/ledger.ts'
 
+import { isAddressMismatchError, isAuthorError } from '../extension/errors.ts'
 import { GateClosed } from '../ledger/ledger.ts'
 import { formatUsd } from '../money.ts'
 
@@ -56,6 +57,7 @@ export type Stop = {
 		| 'PROVIDER_UNREACHABLE'
 		| 'BYTES_LOST'
 		| 'NOT_SENT'
+		| 'EXTENSION_ERROR'
 	message: string
 	jobId: string
 	attemptId: string | null
@@ -441,6 +443,16 @@ export class Run {
 			if (!sent && (answer.kind === 'accepted' || answer.kind === 'done'))
 				throw new Error(`${provider.id} sent a request without the gate.`)
 		} catch (error) {
+			// Author bug before the gate: stop this turn, leave no failed attempt, do not retry.
+			if (!sent && isAuthorError(error)) {
+				if (!again) ledger.abandon(attempt.id, machine.now())
+				return this.#sealWith(
+					'EXTENSION_ERROR',
+					attempt.jobId,
+					null,
+					messageOf(error),
+				)
+			}
 			// Before the gate nothing was sent, so nothing was paid.
 			if (sent) ledger.unknown(attempt.id, sent)
 			else if (!again)
@@ -590,6 +602,16 @@ export class Run {
 				return null
 			ledger.trouble(attempt.id, null, machine.now())
 		} catch (error) {
+			if (isAddressMismatchError(error)) {
+				if (!this.#closed)
+					ledger.trouble(attempt.id, messageOf(error), machine.now())
+				return this.#stop(
+					'UNKNOWN_SUBMIT',
+					attempt.jobId,
+					attempt,
+					messageOf(error),
+				)
+			}
 			if (!this.#closed)
 				ledger.trouble(attempt.id, messageOf(error), machine.now())
 		}

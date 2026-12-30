@@ -29,6 +29,7 @@ import { executeQuery, MAX_SPEC_DECLARATIONS } from '../src/catalog/db.ts'
 import { inspectSqlTables, queryErrorHint } from '../src/catalog/schema.ts'
 import { LocalFiles } from '../src/files/local.ts'
 import { Ledger } from '../src/ledger/ledger.ts'
+import { BUILTIN_VENDORS } from '../src/vendors/builtins.ts'
 
 const BIN = join(import.meta.dir, '..', 'dist', 'pica')
 
@@ -285,6 +286,7 @@ describe('inspectSqlTables & queryErrorHint', () => {
 		expect(
 			inspectSqlTables(
 				"SELECT id FROM jobs WHERE prompt LIKE '%models%' -- model_fields",
+				BUILTIN_VENDORS,
 			),
 		).toMatchObject({
 			usesCatalog: false,
@@ -294,7 +296,7 @@ describe('inspectSqlTables & queryErrorHint', () => {
 			hasMultipleStatements: false,
 		})
 		expect(
-			inspectSqlTables("SELECT spec('fal:acme/draw') AS decl"),
+			inspectSqlTables("SELECT spec('fal:acme/draw') AS decl", BUILTIN_VENDORS),
 		).toMatchObject({
 			usesCatalog: true,
 			usesLedger: false,
@@ -304,15 +306,18 @@ describe('inspectSqlTables & queryErrorHint', () => {
 		expect(
 			inspectSqlTables(
 				"SELECT id FROM models WHERE id LIKE 'hf:nano_%' OR id = 'hf:nano_banana_3'",
+				BUILTIN_VENDORS,
 			),
 		).toMatchObject({
 			usesCatalog: true,
 			namedModelIds: ['hf:nano_banana_3'],
 		})
-		expect(inspectSqlTables('SELECT 1; DROP TABLE models')).toMatchObject({
+		expect(
+			inspectSqlTables('SELECT 1; DROP TABLE models', BUILTIN_VENDORS),
+		).toMatchObject({
 			hasMultipleStatements: true,
 		})
-		expect(inspectSqlTables('SELECT 1;')).toMatchObject({
+		expect(inspectSqlTables('SELECT 1;', BUILTIN_VENDORS)).toMatchObject({
 			hasMultipleStatements: false,
 		})
 	})
@@ -321,6 +326,7 @@ describe('inspectSqlTables & queryErrorHint', () => {
 		const priceGuess = queryErrorHint(
 			'SELECT price FROM models',
 			'no such column: price',
+			BUILTIN_VENDORS,
 		)
 		expect(priceGuess.did_you_mean).toContain('unit_price')
 		expect(priceGuess.did_you_mean).toContain('default_credits')
@@ -328,6 +334,7 @@ describe('inspectSqlTables & queryErrorHint', () => {
 		const hyphen = queryErrorHint(
 			"SELECT id FROM models_fts WHERE models_fts MATCH 'text-to-image'",
 			'no such column: to',
+			BUILTIN_VENDORS,
 		)
 		expect(hyphen.hint).toContain('double quotes')
 	})
@@ -355,7 +362,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 	}
 	const cacheDir = mkdtempSync(join(tempDir, 'spec-cache-'))
 	const sha = 'b'.repeat(64)
-	buildCatalogDbFile(manySnapshot, sha, cacheDir)
+	buildCatalogDbFile(manySnapshot, sha, cacheDir, BUILTIN_VENDORS)
 	writeCacheState(cacheDir, {
 		sha256: sha,
 		generatedAt: manySnapshot.generatedAt,
@@ -373,6 +380,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 		const res = await executeQuery(
 			"SELECT j.id, j.prompt FROM jobs_fts f JOIN jobs j ON j.id = f.id WHERE jobs_fts MATCH 'bicycle'",
 			{
+				vendors: BUILTIN_VENDORS,
 				openLedgerAndFiles: () => ({ ledger, files }),
 				addAccounts: async () => {},
 				addConfig: async () => {},
@@ -400,6 +408,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 		const unknown = await executeQuery(
 			"SELECT spec(id) AS s FROM (SELECT 'gone:' || 'model' AS id)",
 			{
+				vendors: BUILTIN_VENDORS,
 				openLedgerAndFiles: () => ({ ledger, files }),
 				addAccounts: async () => {},
 				addConfig: async () => {},
@@ -415,6 +424,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 		const ending = await executeQuery(
 			"SELECT replacement, spec(id) AS s FROM models WHERE retires_at < '2028'",
 			{
+				vendors: BUILTIN_VENDORS,
 				openLedgerAndFiles: () => ({ ledger, files }),
 				addAccounts: async () => {},
 				addConfig: async () => {},
@@ -434,6 +444,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 		const allWhere = await executeQuery(
 			"SELECT id FROM models WHERE spec(id) LIKE '%mask_url%' ORDER BY spec(id)",
 			{
+				vendors: BUILTIN_VENDORS,
 				openLedgerAndFiles: () => ({ ledger, files }),
 				addAccounts: async () => {},
 				addConfig: async () => {},
@@ -448,6 +459,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 		const joined = await executeQuery(
 			'SELECT j.id, m.name, spec(j.model) AS decl FROM jobs j JOIN models m ON m.id = j.model',
 			{
+				vendors: BUILTIN_VENDORS,
 				openLedgerAndFiles: () => ({ ledger, files }),
 				addAccounts: async () => {},
 				addConfig: async () => {},
@@ -467,6 +479,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 			executeQuery(
 				'WITH mine AS (SELECT id FROM jobs) DELETE FROM cat.models WHERE id NOT IN mine',
 				{
+					vendors: BUILTIN_VENDORS,
 					openLedgerAndFiles: () => ({ ledger, files }),
 					addAccounts: async () => {},
 					addConfig: async () => {},
@@ -479,6 +492,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 		const hfSpec = await executeQuery(
 			"SELECT spec('hf:studio/motion-v1') AS decl",
 			{
+				vendors: BUILTIN_VENDORS,
 				openLedgerAndFiles: () => ({ ledger, files }),
 				addAccounts: async () => {},
 				addConfig: async () => {},
@@ -494,6 +508,7 @@ describe('spec(id) SQL function, lazy loading, and 10-declaration output cap', (
 		const res = await executeQuery(
 			"SELECT id, spec(id) AS decl FROM models WHERE id LIKE 'fal:acme/model-%' ORDER BY id",
 			{
+				vendors: BUILTIN_VENDORS,
 				openLedgerAndFiles: () => makeTestLedger(),
 				addAccounts: async () => {},
 				addConfig: async () => {},
@@ -576,6 +591,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 		try {
 			const cacheDir = mkdtempSync(join(tempDir, 'table-ver-'))
 			const first = await ensureCatalogDb({
+				vendors: BUILTIN_VENDORS,
 				cacheDir,
 				baseUrl: srv.baseUrl,
 				tableVersion: 2,
@@ -587,6 +603,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 
 			// Simulate a newer CLI bumping tableVersion to 3: must rebuild locally with ZERO HTTP hits!
 			const upgraded = await ensureCatalogDb({
+				vendors: BUILTIN_VENDORS,
 				cacheDir,
 				baseUrl: srv.baseUrl,
 				tableVersion: 3,
@@ -607,7 +624,12 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 		const databases = () =>
 			readdirSync(cacheDir).filter((name) => name.endsWith('.db'))
 		const build = (sha: string) =>
-			buildCatalogDbFile(SAMPLE_SNAPSHOT, sha.repeat(64), cacheDir)
+			buildCatalogDbFile(
+				SAMPLE_SNAPSHOT,
+				sha.repeat(64),
+				cacheDir,
+				BUILTIN_VENDORS,
+			)
 
 		const first = build('a')
 		const reader = new Database(first, { readonly: true, strict: true })
@@ -641,6 +663,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 		try {
 			const cacheDir = mkdtempSync(join(tempDir, 'damaged-'))
 			await ensureCatalogDb({
+				vendors: BUILTIN_VENDORS,
 				cacheDir,
 				baseUrl: srv.baseUrl,
 				silent: true,
@@ -659,6 +682,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 				}),
 			)
 			const wrongFmt = await refreshCatalogNow({
+				vendors: BUILTIN_VENDORS,
 				cacheDir,
 				baseUrl: srv.baseUrl,
 			})
@@ -679,6 +703,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 			srv.setOverrideManifest(null)
 			srv.setOverridePackage(() => new Response(new Uint8Array([1, 2, 3, 4])))
 			const damaged = await refreshCatalogNow({
+				vendors: BUILTIN_VENDORS,
 				cacheDir,
 				baseUrl: srv.baseUrl,
 			})
@@ -688,6 +713,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 
 			// Local DB still answers cleanly with original 3 models!
 			const q = await executeQuery('SELECT count(*) AS n FROM models', {
+				vendors: BUILTIN_VENDORS,
 				openLedgerAndFiles: () => makeTestLedger(),
 				addAccounts: async () => {},
 				addConfig: async () => {},

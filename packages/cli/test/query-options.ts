@@ -1,5 +1,7 @@
 import type { executeQuery } from '../src/catalog/db.ts'
 
+import { BUILTIN_VENDORS } from '../src/vendors/builtins.ts'
+
 type Options = Parameters<typeof executeQuery>[1]
 
 const unasked = (what: string) => () => {
@@ -8,6 +10,7 @@ const unasked = (what: string) => () => {
 
 /** Options for a query that may read the catalog given here and nothing else. */
 export const catalogTestOptions = (catalog?: Options['catalog']): Options => ({
+	vendors: BUILTIN_VENDORS,
 	openLedgerAndFiles: unasked('ledger'),
 	addAccounts: unasked('accounts'),
 	addConfig: unasked('config'),

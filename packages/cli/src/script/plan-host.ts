@@ -56,7 +56,6 @@ import { formatUsd } from '../money.ts'
 import { dataDir } from '../paths.ts'
 import { machine } from '../run/machine.ts'
 import { mask } from '../secrets.ts'
-import { BUILTIN_VENDORS } from '../vendors/builtins.ts'
 import { vendorOf } from '../vendors/vendor.ts'
 import {
 	badArguments,
@@ -101,7 +100,7 @@ export type PlanEnv = {
 	ledger: ReadOnlyLedger
 	files: { pathOf(sha256: string): string | null }
 	providers: readonly Provider[]
-	vendors?: readonly Vendor[]
+	vendors: readonly Vendor[]
 	/** Test seam: resolve model schema without touching the on-disk catalog. */
 	describe?: (model: string) => Promise<CatalogModelRecord>
 }
@@ -114,7 +113,7 @@ function storedPathOf(root: string, sha256: string): string | null {
 }
 
 async function openPlanEnv(cwd: string): Promise<PlanEnv> {
-	const { config, projectConfig } = await loadConfig(cwd)
+	const { config, vendors, projectConfig } = await loadConfig(cwd)
 	const ledgerPath = join(dataDir(), 'ledger.db')
 	const filesRoot = join(dataDir(), 'files')
 	const ledger: ReadOnlyLedger = existsSync(ledgerPath)
@@ -129,7 +128,8 @@ async function openPlanEnv(cwd: string): Promise<PlanEnv> {
 		projectConfig,
 		ledger,
 		files,
-		providers: providersOf(config),
+		providers: providersOf(config, vendors),
+		vendors,
 	}
 }
 
@@ -424,7 +424,7 @@ async function explainUnpriced(
 	endpoint: string,
 	listPrice: ReturnType<typeof listPriceOf>,
 ): Promise<string> {
-	const vendor = vendorOf(env.vendors ?? BUILTIN_VENDORS, provider.prefix)
+	const vendor = vendorOf(env.vendors, provider.prefix)
 	if (!vendor) return 'provider could not price this request'
 	const accounts = env.config.providers.filter(
 		(each) => each.kind === provider.prefix,

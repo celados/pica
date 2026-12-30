@@ -92,27 +92,42 @@ pica query --sql "SELECT day, model, sum(usd) AS usd FROM spend GROUP BY day, mo
 		}),
 		stdin: 'sql',
 	},
-	async (ctx) =>
-		await executeQuery(ctx.input.sql, {
+	async (ctx) => {
+		let loaded: Awaited<ReturnType<typeof readConfig>> | null = null
+		let configError: unknown = null
+		try {
+			loaded = await readConfig(process.cwd())
+		} catch (error) {
+			configError = error
+		}
+		const vendors = loaded ? loaded.vendors : BUILTIN_VENDORS
+		const requireLoaded = () => {
+			if (loaded) return loaded
+			throw configError
+		}
+		return await executeQuery(ctx.input.sql, {
+			vendors,
+			...(configError !== null
+				? {
+						catalogNotice:
+							'pica.config.ts could not be loaded; results do not include extension models. Run `pica config.check` to see why.',
+					}
+				: {}),
 			openLedgerAndFiles: () => ({
 				ledger: openLedger(),
 				files: openFiles(),
 			}),
 			addAccounts: async (db) => {
-				const { config } = await readConfig(process.cwd())
-				insertAccounts(db, await readAccounts(config))
+				const current = requireLoaded()
+				insertAccounts(db, await readAccounts(current.config, current.vendors))
 			},
-			usdPerCredit: async () => {
-				try {
-					const { config } = await readConfig(process.cwd())
-					return usdPerCreditByVendor(config.providers, BUILTIN_VENDORS)
-				} catch {
-					// Models can be looked up beside a broken config; `config` says why.
-					return new Map()
-				}
-			},
+			usdPerCredit: async () =>
+				loaded
+					? usdPerCreditByVendor(loaded.config.providers, loaded.vendors)
+					: new Map(),
 			addConfig: async (db) => {
-				insertConfig(db, await readConfig(process.cwd()))
+				insertConfig(db, requireLoaded())
 			},
-		}),
+		})
+	},
 )
