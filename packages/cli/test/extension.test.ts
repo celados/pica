@@ -1499,6 +1499,15 @@ export default definePica({
 		expect(secondRun.code).toBe(0)
 		expect(server.paidCount).toBe(1)
 
+		// What was paid for can be collected without a model catalog to download
+		const [jobId] = /job_[0-9a-z]+/u.exec(firstRun.text) ?? []
+		const waited = await runCli(['job.wait', `{ jobs: ['${jobId}'] }`], {
+			PICA_CACHE_DIR: join(dir, 'no-catalog'),
+			PICA_CATALOG_URL: 'http://127.0.0.1:9/',
+		})
+		expect(waited.stdout).toContain('state: done')
+		expect(waited.code).toBe(0)
+
 		// boards.db masks extension secrets even if a script mentions one in its prompt
 		const leakScript = `await generate('acme:draw', { prompt: 'token ${SECRET_VAL}' })`
 		const leakedRun = await runCli(

@@ -152,8 +152,10 @@ export async function openBench(cwd: string): Promise<Bench> {
 	const storage = storageOf(config)
 	const providers = providersOf(config, vendors)
 	const rates = usdPerCreditByVendor(config.providers, vendors)
+	// Collecting what was paid for must not depend on a catalog download; a new
+	// request opens it again in `validate` and says why it cannot.
 	let catalogSession: CatalogSession | null = hasExtensionModels(vendors)
-		? await openCatalog({ vendors, rates })
+		? await openCatalog({ vendors, rates }).catch(() => null)
 		: null
 	const getCatalog = async (): Promise<CatalogSession> => {
 		catalogSession ??= await openCatalog({ vendors, rates })
