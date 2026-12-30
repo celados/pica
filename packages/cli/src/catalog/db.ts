@@ -441,11 +441,12 @@ async function runQuery(
 
 	if (usage.usesCatalog) {
 		const ensured = await ensureCatalogDb(options.catalog)
+		let { dbPath } = ensured
 		ensuredCacheDir = ensured.cacheDir
 
 		// If the SQL names explicit model IDs not in the local catalog yet, check
 		// `latest.json` now with a short limit (at most once a minute).
-		const missing = findMissingModelIds(ensured.dbPath, [
+		const missing = findMissingModelIds(dbPath, [
 			...new Set([...usage.namedModelIds, ...usage.specLiterals]),
 		])
 		if (missing.length > 0) {
@@ -460,13 +461,14 @@ async function runQuery(
 			if (check.error) {
 				notice = `Catalog check for ${missing.join(', ')} failed (${check.error}); queried local catalog instead.`
 			}
+			if (check.updated) dbPath = check.dbPath
 			const catalog = {
-				dbPath: ensured.dbPath,
+				dbPath,
 				generatedAt: check.updated
-					? readSnapshotOf(ensured.dbPath)
+					? readSnapshotOf(dbPath)
 					: ensured.generatedAt,
 			}
-			const unknown = findMissingModelIds(ensured.dbPath, missing)
+			const unknown = findMissingModelIds(dbPath, missing)
 			const answerOf = (id: string) =>
 				modelNotFound(catalog, id, {
 					now: options.catalog?.now?.(),
@@ -487,19 +489,19 @@ async function runQuery(
 		if (usage.usesLedger || loaded.size > 0) {
 			db = await openMemory()
 			// A plain path: SQLite on Linux is built without file: URIs.
-			db.query('ATTACH DATABASE ? AS cat').run(ensured.dbPath)
+			db.query('ATTACH DATABASE ? AS cat').run(dbPath)
 			db.run('PRAGMA query_only = ON;')
 			const metaRow = db
 				.query("SELECT value FROM cat.catalog_meta WHERE key = 'generated_at'")
 				.get() as { value?: unknown } | null
 			snapshotAt = typeof metaRow?.value === 'string' ? metaRow.value : null
 		} else {
-			db = new Database(ensured.dbPath, { readonly: true, strict: true })
+			db = new Database(dbPath, { readonly: true, strict: true })
 			snapshotAt = readSnapshotAt(db)
 		}
 
 		if (usage.usesSpec) {
-			specHandle = attachSpecFunction(db, ensured.dbPath)
+			specHandle = attachSpecFunction(db, dbPath)
 		}
 	} else {
 		db = await openMemory()

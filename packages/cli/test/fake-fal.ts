@@ -241,6 +241,8 @@ export class FakeFal {
 	/** Optional in-process S3/R2 fake for `*.r2.cloudflarestorage.com` hosts. */
 	s3: FakeS3 | null = null
 	readonly #server = Bun.serve({
+		// Only here: on every interface, another program may hold this port on loopback.
+		hostname: '127.0.0.1',
 		port: 0,
 		idleTimeout: 0,
 		fetch: async (request) => await this.#answer(request),

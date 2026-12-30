@@ -41,18 +41,18 @@ WHERE task = 'image-to-video' AND quotable = 1
 ORDER BY popularity_rank
 LIMIT 3
 SQL`,
-			`# Compare quotable image-to-video models across fal (USD) and hf (default credits)
+			`# The cheapest models for a task across fal and hf, by what one default call costs
 pica query --sql - <<'SQL'
-SELECT id, provider, name, unit_price, unit, default_credits
-FROM models
-WHERE takes LIKE '%image%' AND makes LIKE '%video%' AND quotable = 1
-  AND ((provider = 'fal' AND unit IN ('video', 'videos', 'request', 'requests', 'generation', 'generations') AND unit_price <= 0.05)
-    OR (provider = 'hf' AND default_credits <= 15))
-ORDER BY provider, unit_price, default_credits
+SELECT m.id, m.name, coalesce(m.default_usd, m.default_credits * a.rate) AS usd
+FROM models m
+LEFT JOIN (SELECT provider, max(usd_per_credit) AS rate FROM accounts GROUP BY 1) a
+  ON a.provider = m.provider
+WHERE m.task = 'image-to-video' AND m.quotable = 1 AND usd <= 0.5
+ORDER BY usd
 LIMIT 20
 SQL`,
 			`# Models that edit an image by instruction (task image-to-image alone also holds filters and upscalers)
-pica query "SELECT id, name, unit_price, unit FROM models WHERE takes LIKE '%image%' AND takes LIKE '%text%' AND makes LIKE '%image%' AND quotable = 1 ORDER BY popularity_rank LIMIT 10"`,
+pica query "SELECT id, name, default_usd FROM models WHERE takes LIKE '%image%' AND takes LIKE '%text%' AND makes LIKE '%image%' AND quotable = 1 ORDER BY popularity_rank LIMIT 10"`,
 			`# Image models that take a mask (fal file field or hf medias role)
 pica query --sql - <<'SQL'
 SELECT m.id, m.name, f.path, f.enum_values
@@ -65,7 +65,7 @@ LIMIT 20
 SQL`,
 			`# Full-text search over model names, descriptions, tags and vendor examples
 pica query --sql - <<'SQL'
-SELECT m.id, m.name, m.task, m.unit_price, m.unit
+SELECT m.id, m.name, m.task, m.default_usd, m.default_credits
 FROM models_fts f
 JOIN models m ON m.id = f.id
 WHERE models_fts MATCH '"transparent background"'

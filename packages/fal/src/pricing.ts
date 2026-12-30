@@ -10,7 +10,11 @@ import type { FileFacts } from '@celados/pica-core/provider'
 
 import { isFileRef } from '@celados/pica-core/file'
 import { isRecord } from '@celados/pica-core/pointer'
-import { quoteOf } from '@celados/pica-core/pricing'
+import {
+	externalEstimate,
+	externalRateCard,
+	quoteOf,
+} from '@celados/pica-core/pricing'
 
 import type { ExternalPrice } from './client.ts'
 
@@ -1099,6 +1103,70 @@ export function supplementPricing(
 		rateCard,
 		estimatedUsage: estimate.usage,
 	}
+}
+
+/** `live` is false for the catalog's price, which may be a day old. */
+export type ReadPrice = ExternalPrice & { live: boolean }
+
+/** What the model uses for a field the caller left out, by its own schema. */
+function defaultsOf(
+	schema: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+	const fields = isRecord(schema?.properties) ? schema.properties : {}
+	return Object.fromEntries(
+		Object.entries(fields).flatMap(([name, field]) =>
+			isRecord(field) && field.default !== undefined && field.default !== null
+				? [[name, field.default]]
+				: [],
+		),
+	)
+}
+
+/** The quote fal's own price per unit gives, or null when it does not tell. */
+export function unitPriceQuote(args: {
+	endpoint: string
+	price: ReadPrice
+	input: Record<string, unknown>
+	inputSchema: Record<string, unknown> | undefined
+	now: Date
+}): { quote: Quote; rateCard: RateCard } | null {
+	const { endpoint, price, input, inputSchema, now } = args
+	const rateCard = externalRateCard({ endpoint, price, now })
+	if (!rateCard) return null
+	const estimate = externalEstimate(rateCard, input, defaultsOf(inputSchema))
+	if (!estimate) return null
+	return {
+		quote: quoteOf(
+			rateCard,
+			price.live ? estimate : { ...estimate, bound: 'estimate' },
+		),
+		rateCard,
+	}
+}
+
+/**
+ * What one call costs with nothing stated but what the model demands, in USD:
+ * the same quote a request gets. Null when the parameters decide it.
+ */
+export function defaultCallUsd(args: {
+	endpoint: string
+	unitPrice: number | null
+	unit: string | null
+	inputSchema: Record<string, unknown> | undefined
+}): number | null {
+	const { endpoint, unitPrice, unit, inputSchema } = args
+	const priced = hasPricingSupplement(endpoint)
+		? supplementPricing(endpoint, defaultsOf(inputSchema))
+		: unitPrice === null || unit === null
+			? null
+			: unitPriceQuote({
+					endpoint,
+					price: { unitPrice, unit, currency: 'USD', live: false },
+					input: {},
+					inputSchema,
+					now: new Date(0),
+				})
+	return priced && priced.quote.nanoUsd / 1e9
 }
 
 /** Measures delivered usage for an endpoint with a pricing supplement. */

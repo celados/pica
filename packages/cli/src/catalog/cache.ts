@@ -11,6 +11,7 @@ import {
 	parseCatalogSnapshot,
 } from '@celados/pica-core/catalog'
 import { isRecord } from '@celados/pica-core/pointer'
+import { defaultCallUsd } from '@celados/pica-fal/pricing'
 import { Database } from 'bun:sqlite'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
@@ -35,7 +36,9 @@ import {
 
 // Local model catalog cache under `$XDG_CACHE_HOME/pica`:
 // - `package.json.zst`: verified zstd JSON package downloaded from R2
-// - `catalog-v<TABLE_VERSION>.db`: SQLite tables built atomically via rename
+// - `catalog-v<TABLE_VERSION>-<random>.db`: SQLite tables, the newest one is
+//   current. Every build is a new file: macOS fails each later read of a
+//   database whose file was replaced or removed (SQLITE_IOERR_VNODE)
 // - `state.json`: last check timestamp, sha256, backoff, missing-id cooldown
 // - `refresh.lock`: single-flight lock for detached hourly refresh worker
 
@@ -46,6 +49,8 @@ const LOCK_STALE_MS = 2 * 60 * 1000
 const WORKER_TIMEOUT_MS = 60 * 1000
 const BASE_BACKOFF_MS = 60 * 1000
 const MAX_BACKOFF_MS = 60 * 60 * 1000
+/** How long a reader may keep a database that a newer one took over from. */
+const SUPERSEDED_GRACE_MS = 60 * 60 * 1000
 
 const PACKAGE_FILE = 'package.json.zst'
 const STATE_FILE = 'state.json'
@@ -116,11 +121,58 @@ function missingCooldownMs(override?: number): number {
 	return Number.isFinite(env) && env >= 0 ? env : DEFAULT_MISSING_COOLDOWN_MS
 }
 
+type CatalogDbFile = {
+	path: string
+	tableVersion: number
+	builtAt: number
+}
+
+/** Every catalog database in `dir`, newest first, whatever its table version. */
+function catalogDbFiles(dir: string): CatalogDbFile[] {
+	if (!existsSync(dir)) return []
+	return readdirSync(dir)
+		.flatMap((name) => {
+			const version = /^catalog-v(\d+)(?:-[0-9a-f]+)?\.db$/u.exec(name)?.[1]
+			if (version === undefined) return []
+			const path = join(dir, name)
+			const stat = statSync(path, { throwIfNoEntry: false })
+			return stat
+				? [{ path, tableVersion: Number(version), builtAt: stat.mtimeMs }]
+				: []
+		})
+		.toSorted((a, b) => b.builtAt - a.builtAt)
+}
+
+/** The current database: the newest readable one of this table version. */
+function currentCatalogDb(dir: string, tableVersion: number) {
+	for (const file of catalogDbFiles(dir)) {
+		if (file.tableVersion !== tableVersion) continue
+		const meta = readDbMeta(file.path)
+		if (meta?.tableVersion === tableVersion) return { path: file.path, ...meta }
+	}
+	return null
+}
+
 export function catalogDbPath(
 	dir: string,
 	tableVersion = CATALOG_TABLE_VERSION,
-): string {
-	return join(dir, `catalog-v${tableVersion}.db`)
+): string | null {
+	return currentCatalogDb(dir, tableVersion)?.path ?? null
+}
+
+/** Removes databases that were taken over from long enough ago that no one reads them. */
+function removeSupersededDbs(dir: string): void {
+	const files = catalogDbFiles(dir)
+	for (const [index, file] of files.entries()) {
+		const successor = files[index - 1]
+		if (!successor || Date.now() - successor.builtAt < SUPERSEDED_GRACE_MS)
+			continue
+		try {
+			unlinkSync(file.path)
+		} catch {
+			// Another process removed it first.
+		}
+	}
 }
 
 function isAlive(pid: number): boolean {
@@ -182,20 +234,33 @@ function backoffMsFor(failures: number): number {
 	return Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** exp)
 }
 
+const defaultUsdOf = (model: CatalogSnapshot['models'][number]) =>
+	model.provider === 'fal'
+		? defaultCallUsd({
+				endpoint: model.id.slice('fal:'.length),
+				unitPrice: model.unitPrice,
+				unit: model.unit,
+				inputSchema: model.inputSchema ?? undefined,
+			})
+		: null
+
 /**
- * Builds a complete SQLite catalog database at a temp path beside `destPath`
- * and atomically renames it into place so readers never see half a file and
- * are never blocked.
+ * Builds a complete SQLite catalog database in `dir` under a new name and
+ * returns its path. It gets that name only once it is whole, and the database
+ * it takes over from stays, so readers never see half a file or lose theirs.
  */
 export function buildCatalogDbFile(
 	snapshot: CatalogSnapshot,
 	sha256: string,
-	destPath: string,
+	dir: string,
 	tableVersion = CATALOG_TABLE_VERSION,
-): void {
-	const dir = join(destPath, '..')
+): string {
+	const destPath = join(
+		dir,
+		`catalog-v${tableVersion}-${randomUUID().replaceAll('-', '')}.db`,
+	)
 	mkdirSync(dir, { recursive: true })
-	const tmpPath = `${destPath}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`
+	const tmpPath = `${destPath}.tmp-${process.pid}`
 	const db = new Database(tmpPath, { strict: true })
 	try {
 		db.run('PRAGMA page_size = 4096;')
@@ -209,9 +274,9 @@ export function buildCatalogDbFile(
 		const insertModel = db.query(
 			`INSERT INTO models (
 				id, provider, name, description, task, category,
-				takes, makes, unit_price, unit, default_credits, quotable, popularity_rank,
+				takes, makes, unit_price, unit, default_usd, default_credits, quotable, popularity_rank,
 				released_at, updated_at, retires_at, replacement, tags, family, kind, license
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		)
 		const insertSchema = db.query(
 			'INSERT INTO model_schemas (model, input_schema, output_schema) VALUES (?, ?, ?)',
@@ -249,6 +314,7 @@ export function buildCatalogDbFile(
 					model.makes.join(','),
 					model.unitPrice,
 					model.unit,
+					defaultUsdOf(model),
 					model.defaultCredits ?? null,
 					model.quotable ? 1 : 0,
 					model.popularityRank,
@@ -318,24 +384,8 @@ export function buildCatalogDbFile(
 	db.close()
 	renameSync(tmpPath, destPath)
 
-	// Best-effort cleanup of older table-version DB files.
-	try {
-		const targetName = `catalog-v${tableVersion}.db`
-		for (const name of readdirSync(dir)) {
-			if (
-				name !== targetName &&
-				/^catalog-v\d+\.db(?:-wal|-shm)?$/u.test(name)
-			) {
-				try {
-					unlinkSync(join(dir, name))
-				} catch {
-					// ignore if in use
-				}
-			}
-		}
-	} catch {
-		// ignore cleanup failure
-	}
+	removeSupersededDbs(dir)
+	return destPath
 }
 
 function decodeAndVerifyPackage(
@@ -489,9 +539,9 @@ type EnsureCatalogResult = {
 /**
  * Ensures the local SQLite catalog database exists and matches this CLI's
  * table version:
- * 1. If `catalog-v<N>.db` exists and is valid, returns it immediately.
+ * 1. If a valid database of this table version exists, returns the newest.
  * 2. Else if `package.json.zst` already exists on disk (e.g. CLI upgraded
- *    table version), rebuilds `catalog-v<N>.db` locally with zero download.
+ *    table version), rebuilds the database locally with zero download.
  * 3. Else downloads from R2 (`latest.json` + `<sha256>.json.zst`), printing
  *    one line to stderr, and fails clearly when offline or unreachable.
  */
@@ -500,18 +550,17 @@ export async function ensureCatalogDb(
 ): Promise<EnsureCatalogResult> {
 	const dir = options.cacheDir ?? cacheDir()
 	const tableVersion = options.tableVersion ?? CATALOG_TABLE_VERSION
-	const dbPath = catalogDbPath(dir, tableVersion)
 	const pkgPath = join(dir, PACKAGE_FILE)
 	const now = options.now ?? Date.now
 
-	const existingMeta = readDbMeta(dbPath)
-	if (existingMeta && existingMeta.tableVersion === tableVersion) {
+	const current = currentCatalogDb(dir, tableVersion)
+	if (current) {
 		const state = readCacheState(dir)
 		return {
-			dbPath,
+			dbPath: current.path,
 			cacheDir: dir,
-			sha256: existingMeta.sha256 ?? state.sha256,
-			generatedAt: existingMeta.generatedAt ?? state.generatedAt,
+			sha256: current.sha256 ?? state.sha256,
+			generatedAt: current.generatedAt ?? state.generatedAt,
 			state,
 			downloaded: false,
 			rebuilt: false,
@@ -527,7 +576,7 @@ export async function ensureCatalogDb(
 				zstdBytes,
 				state.sha256 ?? undefined,
 			)
-			buildCatalogDbFile(snapshot, sha256, dbPath, tableVersion)
+			const dbPath = buildCatalogDbFile(snapshot, sha256, dir, tableVersion)
 			const updatedState: CatalogCacheState = {
 				...state,
 				sha256,
@@ -578,7 +627,7 @@ export async function ensureCatalogDb(
 		)
 		mkdirSync(dir, { recursive: true })
 		atomicWriteFile(pkgPath, zstdBytes)
-		buildCatalogDbFile(snapshot, sha256, dbPath, tableVersion)
+		const dbPath = buildCatalogDbFile(snapshot, sha256, dir, tableVersion)
 		const ts = now()
 		const nextState: CatalogCacheState = {
 			sha256,
@@ -612,13 +661,21 @@ export async function ensureCatalogDb(
 }
 
 type RefreshCatalogResult =
-	| { ok: true; updated: boolean; sha256: string; generatedAt: string }
+	| { ok: true; updated: false; sha256: string; generatedAt: string }
+	| {
+			ok: true
+			updated: true
+			/** The new database; a path from before still reads the old catalog. */
+			dbPath: string
+			sha256: string
+			generatedAt: string
+	  }
 	| { ok: false; error: string }
 
 /**
  * Checks `latest.json`, downloads `<sha256>.json.zst` ONLY when the hash
- * differs, verifies sha256/size/schema, atomically swaps `package.json.zst`
- * and `catalog-v<N>.db`, and records backoff on any error or damaged package
+ * differs, verifies sha256/size/schema, swaps `package.json.zst`,
+ * builds a new database, and records backoff on any error or damaged package
  * (leaving the existing local catalog untouched).
  */
 export async function refreshCatalogNow(
@@ -636,12 +693,12 @@ export async function refreshCatalogNow(
 ): Promise<RefreshCatalogResult> {
 	const dir = options.cacheDir ?? cacheDir()
 	const tableVersion = options.tableVersion ?? CATALOG_TABLE_VERSION
-	const dbPath = catalogDbPath(dir, tableVersion)
 	const pkgPath = join(dir, PACKAGE_FILE)
 	const baseUrl = catalogBaseUrl(options.baseUrl)
 	const now = options.now ?? Date.now
 	const state = readCacheState(dir)
-	const currentSha = readDbMeta(dbPath)?.sha256 ?? state.sha256
+	const current = currentCatalogDb(dir, tableVersion)
+	const currentSha = current?.sha256 ?? state.sha256
 
 	try {
 		const manifest = await fetchManifest(baseUrl, {
@@ -654,7 +711,7 @@ export async function refreshCatalogNow(
 		if (
 			currentSha !== null &&
 			manifest.sha256 === currentSha &&
-			existsSync(dbPath)
+			current !== null
 		) {
 			writeCacheState(dir, {
 				...state,
@@ -686,7 +743,7 @@ export async function refreshCatalogNow(
 
 		mkdirSync(dir, { recursive: true })
 		atomicWriteFile(pkgPath, zstdBytes)
-		buildCatalogDbFile(snapshot, sha256, dbPath, tableVersion)
+		const dbPath = buildCatalogDbFile(snapshot, sha256, dir, tableVersion)
 
 		writeCacheState(dir, {
 			sha256,
@@ -702,6 +759,7 @@ export async function refreshCatalogNow(
 		return {
 			ok: true,
 			updated: true,
+			dbPath,
 			sha256,
 			generatedAt: snapshot.generatedAt,
 		}
@@ -733,7 +791,10 @@ export async function checkCatalogForMissing(
 		now?: () => number
 		cooldownMs?: number
 	} = {},
-): Promise<{ checked: boolean; updated: boolean; error?: string }> {
+): Promise<
+	| { checked: boolean; updated: false; error?: string }
+	| { checked: true; updated: true; dbPath: string; error?: undefined }
+> {
 	if (isCatalogOffline()) return { checked: false, updated: false }
 	const dir = options.cacheDir ?? cacheDir()
 	const now = options.now ?? Date.now
@@ -755,8 +816,10 @@ export async function checkCatalogForMissing(
 		packageTimeoutMs: 8_000,
 		recordMissingCheck: true,
 	})
-	if (res.ok) return { checked: true, updated: res.updated }
-	return { checked: true, updated: false, error: res.error }
+	if (!res.ok) return { checked: true, updated: false, error: res.error }
+	return res.updated
+		? { checked: true, updated: true, dbPath: res.dbPath }
+		: { checked: true, updated: false }
 }
 
 // ---- Single-flight cross-process lock & detached hourly worker --------------
