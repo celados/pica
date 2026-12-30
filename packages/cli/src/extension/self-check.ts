@@ -146,7 +146,7 @@ function checkModelSchema(model: ExtensionModelDef, label?: string) {
 	for (const [key, prop] of Object.entries(props)) {
 		if (isRecord(prop) && isLikelyFileField(key, prop))
 			errors.push(
-				`model "${model.id}" input schema: field "${key}" looks like an input file, but has no format. Add format: 'file' if Pica should upload it via upload(), or format: 'uri' if the vendor takes the text as it is.`,
+				`model "${model.id}" input schema: field "${key}" looks like an input file, but has no format. Use file() (or JSON Schema format: 'file') if Pica should upload it via upload(), or v.pipe(v.string(), v.url()) (format: 'uri') if the vendor takes the text as it is.`,
 			)
 	}
 	return errors
@@ -194,7 +194,7 @@ function inspectPollData(value: unknown, allowedUris: ReadonlySet<string>) {
 			if (!allowedUris.has(norm)) {
 				anyUrls.push(path)
 				if (isSuspiciousUrl(node, key)) unmarked.push(path)
-			}
+			} else return { $uri: norm }
 			return node
 		}
 		if (Array.isArray(node))
@@ -696,7 +696,7 @@ export async function runExtensionSelfCheck(
 				const paths = folded.unmarked.map((p) => `"${p}"`).join(', ')
 				fail(
 					'poll.done',
-					`poll() (sample "done"): unmarked file/signed URL(s) at ${paths}. Wrap delivered files with output(url) from '@celados/pica/extension', or declare format: 'uri' in model.output if a link is not a delivery.`,
+					`poll() (sample "done"): unmarked file/signed URL(s) at ${paths}. Wrap delivered files with output(url) from '@celados/pica/extension', or declare v.pipe(v.string(), v.url()) (JSON Schema format: 'uri') in model.output if a link is not a delivery.`,
 				)
 			} else if (folded.urls.length === 0) {
 				const extra = folded.anyUrls[0]

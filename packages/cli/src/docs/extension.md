@@ -17,7 +17,7 @@ only says how this vendor's API works. Every field is explained in `pica @doc.pe
    vendor has: samples cannot prove the document is right.
 
 ```ts
-import { defineProvider, output } from '@celados/pica/extension'
+import { defineProvider, file, output, v } from '@celados/pica/extension'
 
 export const acme = defineProvider({
 	prefix: 'acme',
@@ -31,22 +31,19 @@ export const acme = defineProvider({
 			name: 'Acme Draw',
 			description: 'Generates an image from a prompt and optional reference.',
 			task: 'text-to-image',
-			input: {
-				type: 'object',
-				required: ['prompt'],
-				properties: {
-					prompt: { type: 'string', description: 'Prompt text.' },
-					image_url: { type: 'string', format: 'file' },
-				},
-			},
-			output: {
-				type: 'object',
-				properties: {
-					image_url: { type: 'string', format: 'file' },
-				},
-			},
+			input: v.object({
+				prompt: v.pipe(v.string(), v.description('Prompt text.')),
+				quality: v.optional(v.picklist(['standard', 'hd'])),
+				image_url: v.optional(file('Optional reference image.')),
+			}),
+			output: v.object({
+				image_url: file(),
+			}),
 			example: { prompt: 'a ceramic lantern' },
-			price: () => ({ credits: 10, bound: 'exact' }),
+			price: ({ input }) => ({
+				credits: input.quality === 'hd' ? 20 : 10,
+				bound: 'exact',
+			}),
 		},
 	],
 	upload: async (file, { http }) => {
@@ -173,6 +170,7 @@ export default definePica({
 })
 ```
 
+- `input` and `output` accept Valibot schemas (`v`, `file()`, `v.pipe(v.string(), v.url())` for non-delivery links) or plain JSON Schema objects (for OpenAPI). Schemas only describe: no `transform` or async, and `v.optional(x, def)` never fills values into requests.
 - An answer you do not recognise: return `undefined`. Pica never pays again on a guess.
 - 403 and 429 also come from proxies: go by the vendor's own code in the body.
 - `poll` is asked again when a download address has expired: return the fresh ones.
