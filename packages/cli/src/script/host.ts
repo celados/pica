@@ -59,6 +59,7 @@ type RunHostOptions = {
 	cwd?: string
 	board?: string | undefined
 	state?: RunTraceState
+	onTrace?: (recorder: TraceRecorder) => Promise<void>
 	/** Set to false to run with graph recording disabled (for parity tests). */
 	record?: boolean
 	boardsDbPath?: string
@@ -382,6 +383,7 @@ export function createRunHost(
 								: {}),
 						})
 					: null
+			if (recorder) await options.onTrace?.(recorder)
 			const run = bench.run({
 				runId,
 				onAttempt: (attempt) => {

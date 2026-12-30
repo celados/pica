@@ -53,8 +53,19 @@ type AttemptState =
 	| { state: 'sending'; wire: Wire; sentAt: number }
 	| { state: 'unknown'; wire: Wire; sentAt: number }
 	| { state: 'accepted'; wire: Wire; ticket: Ticket; sentAt: number }
-	| { state: 'delivering'; draft: Draft }
-	| { state: 'done'; result: unknown }
+	| {
+			state: 'delivering'
+			wire: Wire
+			ticket: Ticket | null
+			draft: Draft
+			draftRaw: string
+	  }
+	| {
+			state: 'done'
+			wire: Wire
+			ticket: Ticket | null
+			result: unknown
+	  }
 	| { state: 'failed'; failure: Failure }
 
 export type Attempt = AttemptState & {
@@ -144,10 +155,23 @@ function stateOf(row: Row): AttemptState {
 				ticket: json<Ticket>('ticket'),
 				sentAt: held(row.sent_at, 'sent_at'),
 			}
-		case 'delivering':
-			return { state: row.state, draft: json<Draft>('draft') }
+		case 'delivering': {
+			const draftRaw = held(row.draft, 'draft')
+			return {
+				state: row.state,
+				wire: json<Wire>('wire'),
+				ticket: row.ticket === null ? null : (JSON.parse(row.ticket) as Ticket),
+				draft: JSON.parse(draftRaw) as Draft,
+				draftRaw,
+			}
+		}
 		case 'done':
-			return { state: row.state, result: json<unknown>('result') }
+			return {
+				state: row.state,
+				wire: json<Wire>('wire'),
+				ticket: row.ticket === null ? null : (JSON.parse(row.ticket) as Ticket),
+				result: json<unknown>('result'),
+			}
 		case 'failed':
 			return { state: row.state, failure: json<Failure>('failure') }
 		default: {
@@ -497,6 +521,20 @@ export class Ledger {
 			`UPDATE attempts SET state = 'delivering', draft = ?, trouble = NULL
 			 WHERE id = ? AND state IN ('sending', 'unknown', 'accepted')`,
 			[JSON.stringify(draft), id],
+		)
+	}
+
+	/**
+	 * Replaces a delivering attempt's draft only when it still matches what the
+	 * caller read, so concurrent refreshes cannot overwrite each other.
+	 */
+	refreshDraft(id: string, previousDraft: string, next: Draft): boolean {
+		return (
+			this.#db.run(
+				`UPDATE attempts SET draft = ?
+				 WHERE id = ? AND state = 'delivering' AND draft = ?`,
+				[JSON.stringify(next), id, previousDraft],
+			).changes > 0
 		)
 	}
 

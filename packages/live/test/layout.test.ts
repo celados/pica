@@ -1,0 +1,78 @@
+import { expect, test } from 'bun:test'
+
+import type { Step } from '../src/protocol.ts'
+
+import { description, groupsOf, layout } from '../src/layout.ts'
+
+function step(id: string, statement: number, parents: string[] = []): Step {
+	return {
+		id,
+		statement,
+		parents,
+		line: null,
+		title: null,
+		model: 'image',
+		prompt: 'lake',
+		parameters: { seed: id },
+		quote: 1,
+		reason: null,
+		cost: null,
+		reused: false,
+		started: null,
+		ended: null,
+		state: 'planned',
+		message: null,
+		mayCharge: false,
+		outputs: [],
+		text: null,
+	}
+}
+test('a statement splits at the longest dependency, independent of recording order', () => {
+	const a = step('a', 0),
+		b = step('b', 0, ['a']),
+		c = step('c', 1, ['a', 'b']),
+		d = step('d', 1)
+	const groups = groupsOf([c, b, a, d])
+	expect(groups.map((g) => [g.column, g.steps.map((s) => s.id)])).toEqual([
+		[1, ['a']],
+		[1, ['d']],
+		[2, ['b']],
+		[3, ['c']],
+	])
+	expect(description(a, [a, d])).toBe('seed a')
+})
+test('one shared input edge, downstream candidates end separate rows, children follow their sources', () => {
+	const steps = ['a', 'b', 'c'].map((id) => step(id, 0, ['pin']))
+	steps.push(step('d', 1, ['a']), step('e', 1, ['b']), step('f', 2, ['a', 'b']))
+	const page = { steps, inputs: [{ id: 'pin', name: 'source', media: null }] }
+	const { boxes, edges } = layout(page, 1200)
+	const at = (id: string) => boxes.get(id)!
+	expect(edges).toHaveLength(5)
+	expect(at('a').x).toBeGreaterThan(at('c').x)
+	expect(at('a').y).toBe(at('c').y)
+	expect(at('b').y).toBeGreaterThan(at('a').y)
+	expect(at('d').y).toBe(at('a').y)
+	expect(at('e').y).toBeGreaterThanOrEqual(at('b').y)
+	expect(at('f').y).toBeGreaterThan(at('a').y)
+	const narrow = layout(page, 250)
+	expect(narrow.boxes.get('c')!.y).toBeLessThan(narrow.boxes.get('a')!.y)
+	expect(narrow.width).toBeGreaterThan(250)
+	expect(narrow.boxes.get('c')!.h).toBe(104)
+})
+test('sources are averaged and colliding rows pushed down', () => {
+	const { boxes } = layout(
+		{
+			inputs: [],
+			steps: [
+				step('a', 1),
+				step('b', 2),
+				step('c', 3, ['a', 'b']),
+				step('d', 4, ['a', 'b']),
+			],
+		},
+		900,
+	)
+	const y = (id: string) => boxes.get(id)!.y
+	expect(y('c')).toBe((y('a') + y('b')) / 2)
+	expect(y('d')).toBeGreaterThan(y('c') + boxes.get('c')!.h)
+})

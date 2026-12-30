@@ -1,6 +1,8 @@
 import type { Machine } from './executor.ts'
 
 const DOWNLOAD_MS = 10 * 60_000
+const REFUSED_STATUS = new Set([401, 403])
+const GONE_STATUS = new Set([404, 410])
 
 function isAlive(pid: number): boolean {
 	try {
@@ -31,10 +33,21 @@ export const machine: Machine = {
 		const response = await fetch(url, {
 			signal: AbortSignal.any([signal, AbortSignal.timeout(DOWNLOAD_MS)]),
 		})
-		if (response.status === 404 || response.status === 410) return null
+		const host = new URL(url).host
+		if (REFUSED_STATUS.has(response.status))
+			return {
+				kind: 'refused',
+				message: `HTTP ${response.status} from ${host}`,
+			}
+		if (GONE_STATUS.has(response.status))
+			return { kind: 'gone', message: `HTTP ${response.status} from ${host}` }
 		if (!response.ok || !response.body)
-			throw new Error(`HTTP ${response.status} from ${new URL(url).host}`)
+			throw new Error(`HTTP ${response.status} from ${host}`)
 		const contentType = response.headers.get('content-type')
-		return { body: response.body, ...(contentType ? { contentType } : {}) }
+		return {
+			kind: 'ok',
+			body: response.body,
+			...(contentType ? { contentType } : {}),
+		}
 	},
 }

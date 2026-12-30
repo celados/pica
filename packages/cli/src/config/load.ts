@@ -229,6 +229,11 @@ export function findSharedConfig(): string | null {
 	return existsSync(path) ? realpathSync(path) : null
 }
 
+export function findProjectConfig(cwd: string, shared = findSharedConfig()) {
+	const nearest = find(realpathSync(cwd))
+	return nearest !== null && realpathSync(nearest) !== shared ? nearest : null
+}
+
 /**
  * The nearest `pica.config.ts` from the folder upward, over the shared one of
  * the machine. Without either, a `FAL_KEY` in the environment is all the setup
@@ -237,9 +242,7 @@ export function findSharedConfig(): string | null {
 export async function loadConfig(cwd: string): Promise<LoadedConfig> {
 	const from = realpathSync(cwd)
 	const shared = findSharedConfig()
-	const nearest = find(from)
-	const project =
-		nearest !== null && realpathSync(nearest) !== shared ? nearest : null
+	const project = findProjectConfig(from, shared)
 	const layers = await Promise.all(
 		[project, shared]
 			.filter((path) => path !== null)

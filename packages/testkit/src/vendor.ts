@@ -71,6 +71,8 @@ export type Link = {
 	trouble<At extends keyof Troubles>(at: At): Troubles[At] | null
 }
 
+export type RereadFault = 'failed' | 'waiting' | 'missing_file' | 'wrong_shape'
+
 type VendorOptions = {
 	prefix: string
 	recovery: Recovery['kind']
@@ -80,9 +82,19 @@ type VendorOptions = {
 	now(): number
 	fate(): Fate
 	onReceived?(received: Received): void
+	/**
+	 * When set, each URL delivery issues a fresh signed token (`?token=<n>`)
+	 * valid for the returned duration in `now()` time.
+	 */
+	urlTtlMs?: (deliveryCount: number, received: Received) => number
+	/** Fault injected on re-reads (polls after the first `done` delivery). */
+	reread?: (received: Received) => RereadFault | null
 }
 
-const urlOf = (file: string) => `https://files.example/${file}`
+const urlOf = (file: string, token?: number) =>
+	token === undefined
+		? `https://files.example/${file}`
+		: `https://files.example/${file}?token=${token}`
 
 export class FakeVendor {
 	readonly received: Received[] = []
@@ -91,6 +103,9 @@ export class FakeVendor {
 	/** What a caller did that no caller may. */
 	readonly misuse: string[] = []
 	readonly #o: VendorOptions
+	readonly #deliveries = new Map<string, number>()
+	readonly #tokens = new Map<string, { file: string; expiresAt: number }>()
+	#nextToken = 0
 
 	constructor(options: VendorOptions) {
 		this.#o = options
@@ -98,6 +113,26 @@ export class FakeVendor {
 
 	get prefix() {
 		return this.#o.prefix
+	}
+
+	/** Extracts the underlying file name from a fake URL, stripping any token query. */
+	fileOfUrl(url: string): string {
+		const last = url.split('/').at(-1) ?? ''
+		return last.split('?')[0] ?? ''
+	}
+
+	/** Whether a URL issued by this vendor is still within its TTL. */
+	isUrlLive(url: string): boolean {
+		const token = this.#tokens.get(url)
+		if (!token) return true
+		return this.#o.now() < token.expiresAt
+	}
+
+	/** Immediately expires every signed URL previously issued for `file`. */
+	expireUrlsOf(file: string) {
+		for (const token of this.#tokens.values()) {
+			if (token.file === file) token.expiresAt = -Infinity
+		}
 	}
 
 	provider(account: string, link: Link): Provider {
@@ -175,9 +210,46 @@ export class FakeVendor {
 				if (received.account !== account)
 					this.misuse.push('a request was read back with another account')
 				if (o.now() < received.fate.readyAt) return { kind: 'waiting' }
-				return received.fate.fails
-					? { kind: 'failed', message: 'refused' }
-					: { kind: 'done', ...this.#deliver(received, 'url') }
+				if (received.fate.fails) return { kind: 'failed', message: 'refused' }
+				const seen = this.#deliveries.get(received.id) ?? 0
+				if (seen > 0) {
+					const fault = o.reread?.(received) ?? null
+					if (fault === 'failed')
+						return { kind: 'failed', message: 'reread failed' }
+					if (fault === 'waiting') return { kind: 'waiting' }
+					if (fault === 'missing_file') {
+						const fewer = received.files.slice(0, -1)
+						return {
+							kind: 'done',
+							data: {
+								out: fewer.map((_, at) => ({ $output: at })),
+								seed: 1,
+							},
+							files: fewer.map((name, at) => ({
+								extra: { at },
+								url: this.#issueUrl(name, seen + 1, received),
+							})),
+						}
+					}
+					if (fault === 'wrong_shape') {
+						return {
+							kind: 'done',
+							data: {
+								other: received.files.map((_, at) => ({ $output: at })),
+								seed: 1,
+							},
+							files: received.files.map((name, at) => ({
+								extra: { at },
+								url: this.#issueUrl(name, seen + 1, received),
+							})),
+						}
+					}
+				}
+				this.#deliveries.set(received.id, seen + 1)
+				return {
+					kind: 'done',
+					...this.#deliver(received, 'url', seen + 1),
+				}
 			},
 			recover: this.#recovery(account, link),
 			balance: async (signal) => {
@@ -278,20 +350,47 @@ export class FakeVendor {
 		return received
 	}
 
-	#deliver(received: Received, as: 'bytes' | 'url'): Delivered {
+	#issueUrl(file: string, deliveryCount: number, received: Received): string {
+		if (!this.#o.urlTtlMs) return urlOf(file)
+		const token = ++this.#nextToken
+		const url = urlOf(file, token)
+		const ttl = this.#o.urlTtlMs(deliveryCount, received)
+		this.#tokens.set(url, { file, expiresAt: this.#o.now() + ttl })
+		return url
+	}
+
+	#deliver(
+		received: Received,
+		as: 'bytes' | 'url',
+		deliveryCount = 1,
+	): Delivered {
+		const isReread = as === 'url' && deliveryCount > 1 && !!this.#o.urlTtlMs
+		// On re-reads, reverse $output indices and alter non-address fields so
+		// callers must match by field pointer and keep the first delivery frozen.
+		const count = received.files.length
+		const indices = received.files.map((_, at) =>
+			isReread ? count - 1 - at : at,
+		)
+		const orderedFiles = isReread
+			? [...received.files].reverse()
+			: received.files
 		return {
 			data: {
-				out: received.files.map((_, at) => ({ $output: at })),
-				seed: 1,
+				out: indices.map((index) => ({ $output: index })),
+				...(isReread ? { signedAt: deliveryCount } : { seed: 1 }),
 			},
-			files: received.files.map((name, at) => ({
-				extra: { at },
+			files: orderedFiles.map((name, at) => ({
+				extra: { at: isReread ? 99 : at },
 				...(as === 'url'
-					? { url: urlOf(name) }
+					? { url: this.#issueUrl(name, deliveryCount, received) }
 					: { bytes: new TextEncoder().encode(name), contentType: 'x/y' }),
 			})),
 			...(this.#model(received.model).bill === 'reported'
-				? { costNanoUsd: received.costNanoUsd }
+				? {
+						costNanoUsd: isReread
+							? received.costNanoUsd + 123_456
+							: received.costNanoUsd,
+					}
 				: {}),
 		}
 	}

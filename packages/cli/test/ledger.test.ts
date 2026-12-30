@@ -82,6 +82,38 @@ describe('one ledger, several processes', () => {
 		])
 	})
 
+	test('sees that another attempt is sending the very same request', async () => {
+		const ledger = new Ledger(join(folder, 'same-request.db'))
+		const wire = { model: 'x', input: { prompt: 'cat' } }
+		const send = async (take: number, to: typeof wire) => {
+			const request = { model: 'fal:x', input: { prompt: 'cat' }, take }
+			const claim = ledger.claim({
+				job: await identityOf(request),
+				request,
+				provider: 'fal:main',
+				price: null,
+				budget: { perRunNanoUsd: 1, perDayNanoUsd: 1, dayStart: 0 },
+				runId: 'run_1',
+				owner: process.pid,
+				replaces: null,
+				now: 1,
+			})
+			if (claim.kind !== 'claimed') throw new Error(claim.kind)
+			const sending = { owner: process.pid, sentAt: 1 }
+			ledger.send(claim.attempt.id, to, sending, false)
+			return { id: claim.attempt.id, sending }
+		}
+		const lost = await send(0, wire)
+		ledger.unknown(lost.id, lost.sending)
+		await send(1, { ...wire, input: { prompt: 'dog' } })
+		expect(ledger.sameRequestInFlight(lost.id, wire)).toBe(false)
+
+		const other = await send(2, wire)
+		expect(ledger.sameRequestInFlight(lost.id, wire)).toBe(true)
+		ledger.accepted(other.id, { id: 'req_1' })
+		expect(ledger.sameRequestInFlight(lost.id, wire)).toBe(false)
+	})
+
 	test('migrates a v1 ledger to v2 with file_copies intact', () => {
 		const path = join(folder, 'v1-ledger.db')
 		const raw = new Database(path, { create: true })

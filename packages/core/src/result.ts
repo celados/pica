@@ -1,5 +1,6 @@
 import { isFileRef, type FileRef } from './file.ts'
 import { isRecord, parsePointer, pointerOf } from './pointer.ts'
+import { isOutputRef } from './schema.ts'
 
 /**
  * A result document: where its files are, by JSON Pointer in a deterministic
@@ -94,5 +95,120 @@ export function fileStemsOf(pointers: readonly string[]): Map<string, string> {
 				counts.get(stem)! > 1 ? `${stem}-${shortHash(pointer)}` : stem,
 			]
 		}),
+	)
+}
+
+export type MatchedUrls<K> =
+	| { ok: true; urls: Map<K, string> }
+	| { ok: false; reason: string }
+
+type FreshFile = { url: string } | { bytes: Uint8Array }
+
+/** Every `{ $output: n }` marker in a delivery, at its RFC 6901 JSON Pointer; keys in sorted order. */
+function outputsAt(
+	doc: unknown,
+	path: (string | number)[] = [],
+): { pointer: string; index: number }[] {
+	if (isOutputRef(doc))
+		return [{ pointer: pointerOf(path), index: doc.$output }]
+	if (Array.isArray(doc))
+		return doc.flatMap((item, index) => outputsAt(item, [...path, index]))
+	if (!isRecord(doc)) return []
+	return Object.keys(doc)
+		.sort()
+		.flatMap((key) => outputsAt(doc[key], [...path, key]))
+}
+
+/**
+ * Matches a fresh delivery against a frozen result by the set of file places
+ * (JSON Pointers) alone; non-file fields are ignored because everything except
+ * the addresses stays frozen from the first success.
+ */
+function matchByPlace<K>(
+	frozenPlaces: readonly { pointer: string; key: K }[],
+	fresh: { data: unknown; files: readonly FreshFile[] },
+	options: {
+		needsUrl: (key: K) => boolean
+		allowDifferentUrlsForSameKey?: boolean
+	},
+): MatchedUrls<K> {
+	const freshPlaces = outputsAt(fresh.data)
+	if (
+		frozenPlaces.length !== freshPlaces.length ||
+		frozenPlaces.some((each, i) => each.pointer !== freshPlaces[i]!.pointer)
+	)
+		return { ok: false, reason: 'file places differ' }
+	const urls = new Map<K, string>()
+	const matchedFresh = new Set<number>()
+	for (let i = 0; i < frozenPlaces.length; i += 1) {
+		const { pointer, key } = frozenPlaces[i]!
+		const freshIndex = freshPlaces[i]!.index
+		const file = fresh.files[freshIndex]
+		if (!file)
+			return {
+				ok: false,
+				reason: `missing file ${freshIndex} at ${pointer || '/'}`,
+			}
+		matchedFresh.add(freshIndex)
+		if (!options.needsUrl(key)) continue
+		if (!('url' in file) || typeof file.url !== 'string' || !file.url) {
+			if (options.allowDifferentUrlsForSameKey) continue
+			return { ok: false, reason: `missing address at ${pointer || '/'}` }
+		}
+		const prev = urls.get(key)
+		if (prev !== undefined && prev !== file.url) {
+			if (options.allowDifferentUrlsForSameKey) continue
+			return { ok: false, reason: `conflicting addresses at ${pointer || '/'}` }
+		}
+		urls.set(key, file.url)
+	}
+	if (matchedFresh.size !== fresh.files.length)
+		return { ok: false, reason: 'unexpected extra files' }
+	return { ok: true, urls }
+}
+
+/**
+ * Matches a fresh delivery against a frozen `delivering` draft by each file's
+ * JSON Pointer in the result. Returns only the replacement URLs for URL-backed
+ * draft slots; file list, metadata and cost stay frozen in the draft.
+ */
+export function matchDeliveredUrls(
+	draft: {
+		data: unknown
+		files: readonly ({ url: string } | { sha256: string })[]
+	},
+	fresh: { data: unknown; files: readonly FreshFile[] },
+): MatchedUrls<number> {
+	const places = outputsAt(draft.data)
+	const seen = new Set(places.map((each) => each.index))
+	for (let i = 0; i < draft.files.length; i += 1) {
+		if (!seen.has(i)) return { ok: false, reason: `missing file ${i}` }
+	}
+	for (const { pointer, index } of places) {
+		if (!draft.files[index])
+			return {
+				ok: false,
+				reason: `missing draft file ${index} at ${pointer || '/'}`,
+			}
+	}
+	return matchByPlace(
+		places.map(({ pointer, index }) => ({ pointer, key: index })),
+		fresh,
+		{ needsUrl: (index) => 'url' in draft.files[index]! },
+	)
+}
+
+/**
+ * Matches a fresh delivery against a finished `done` result document by JSON
+ * Pointer, returning a fresh download URL for each `$file` hash that has one.
+ */
+export function matchResultUrls(
+	result: unknown,
+	fresh: { data: unknown; files: readonly FreshFile[] },
+): MatchedUrls<string> {
+	return matchByPlace(
+		filesAt(result).map(({ pointer, file }) => ({ pointer, key: file.$file })),
+		fresh,
+		{ needsUrl: () => true, allowDifferentUrlsForSameKey: true },
 	)
 }
