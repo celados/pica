@@ -21,6 +21,7 @@ export type Step = {
 	reason: string | null
 	cost: number | null
 	reused: boolean
+	typical: number | null
 	started: number | null
 	ended: number | null
 	state:
@@ -41,6 +42,14 @@ export type Snapshot = {
 	name: string
 	command: 'plan' | 'run'
 	code: string
+	source: {
+		index: number
+		start: number
+		end: number
+		line: number
+		title: string | null
+		fresh: boolean
+	}[]
 	latest: string | null
 	status: 'running' | 'killed' | 'done' | 'error' | 'budget' | 'interrupted'
 	stopped: { line: number | null; step: number } | null

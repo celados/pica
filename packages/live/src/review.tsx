@@ -2,6 +2,8 @@ import { createSignal, For, Show, Match, Switch, onSettled } from 'solid-js'
 
 import type { Edit, Mark, Snapshot, Step } from './protocol.ts'
 
+import { unpicked } from './choices.ts'
+import { groupsOf } from './layout.ts'
 import { t, usd, file, model } from './words.ts'
 
 type Target = Pick<Mark, 'seq' | 'pointer'>
@@ -126,6 +128,7 @@ export function Actions(props: {
 	step: Step
 	target: Target
 	large?: boolean
+	candidate?: boolean
 }) {
 	const [writing, write] = createSignal(false)
 	const mark = () => props.desk.find(props.target)
@@ -170,13 +173,17 @@ export function Actions(props: {
 	return (
 		<>
 			<Show when={can()}>
-				<div class="act">
+				<div class={{ act: true, candidate: props.candidate ?? false }}>
 					<Show when={props.step.state === 'done'}>
 						<button
+							class="pick"
 							aria-pressed={mark()?.verdict === 'pick' ? 'true' : 'false'}
 							onClick={() => props.desk.toggle(props.target, 'pick')}
 						>
-							{pick}
+							<span aria-hidden="true">
+								{mark()?.verdict === 'pick' ? '✓' : '○'}
+							</span>{' '}
+							{mark()?.verdict === 'pick' ? t('已选中', 'Picked') : pick}
 						</button>
 					</Show>
 					<Show when={props.step.state !== 'failed'}>
@@ -226,7 +233,7 @@ export function Handover(props: { desk: Desk }) {
 		return [
 			yes && t('选中 ' + yes, yes + ' picked'),
 			no && t('划掉 ' + no, no + ' dropped'),
-			notes && t('意见 ' + notes, notes + ' notes'),
+			notes && t('意见 ' + notes, notes + (notes === 1 ? ' note' : ' notes')),
 		]
 			.filter(Boolean)
 			.join(t('，', ', '))
@@ -237,17 +244,34 @@ export function Handover(props: { desk: Desk }) {
 			? t('已交给 Agent', 'Collected by Agent')
 			: page().review?.handedAt
 				? t('已保存，Agent 下次来取', 'Saved for Agent to collect')
-				: counts() || t('没有修改', 'No changes')
+				: counts() || missing() || t('没有修改', 'No changes')
+	const missing = () => {
+		const groups = groupsOf(page().steps)
+			.map((g) => unpicked(g.steps, marks()))
+			.filter(Boolean)
+		if (!groups.length) return ''
+		return groups.length === 1
+			? t(
+					groups[0] + ' 张候选还没选',
+					'No pick among ' + groups[0] + ' candidates',
+				)
+			: t(
+					groups.length + ' 组候选还没选',
+					groups.length + ' groups without a pick',
+				)
+	}
 	const hint = () =>
 		!props.desk.editable()
-			? counts()
-			: !marks().length
-				? plan()
-					? t('看过没问题就开始', 'Ready to generate?')
-					: t('不挑也可以，交给 Agent 决定', 'You can let Agent choose')
-				: open()
-					? t('收起', 'Collapse')
-					: t('看看 Agent 会收到什么', 'See what Agent will receive')
+			? [counts(), missing()].filter(Boolean).join(' · ')
+			: missing() && marks().length
+				? missing()
+				: !marks().length
+					? plan()
+						? t('看过没问题就开始', 'Ready to generate?')
+						: t('不挑也可以，交给 Agent 决定', 'You can let Agent choose')
+					: open()
+						? t('收起', 'Collapse')
+						: t('看看 Agent 会收到什么', 'See what Agent will receive')
 	return (
 		<>
 			<Show when={props.desk.error()}>

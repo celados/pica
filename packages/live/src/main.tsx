@@ -13,6 +13,7 @@ import {
 
 import type { Snapshot, Step } from './protocol.ts'
 
+import { commonTitle, candidateCount } from './choices.ts'
 import { description, layout } from './layout.ts'
 import { Actions, createDesk, Handover, dropped, type Desk } from './review.tsx'
 import { items, Viewer } from './viewer.tsx'
@@ -26,11 +27,11 @@ import './review.css'
 const styles = stylex.create({
 	notice: {
 		margin: '0 32px 12px',
-		color: '#666',
+		color: 'var(--soft)',
 		fontSize: 13,
 		marginInline: { default: 32, '@media (max-width: 760px)': 16 },
 	},
-	retry: { padding: 24, color: '#666' },
+	retry: { padding: 24, color: 'var(--soft)' },
 })
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
 const box = (b: { x: number; y: number; w: number; h: number }) => ({
@@ -189,6 +190,12 @@ function Card(props: {
 										when={s().state === 'running' || s().state === 'trouble'}
 									>
 										<b>{elapsed(props.now - (s().started ?? props.now))}</b>
+										<Show when={s().typical !== null}>
+											<span>
+												{t('通常 ', 'Usually ')}
+												{elapsed(s().typical!)}
+											</span>
+										</Show>
 										<Show when={s().state === 'trouble'}>
 											{t('读取有障碍', 'Read delayed')}
 										</Show>
@@ -207,6 +214,13 @@ function Card(props: {
 					h={props.h}
 				/>
 			</div>
+			<Show
+				when={props.group.length > 1 && !commonTitle(props.group) && s().title}
+			>
+				<p class="candidateName" title={s().title ?? ''}>
+					{s().title}
+				</p>
+			</Show>
 			<div class="cap">
 				<Show when={props.group.some((other) => other.model !== s().model)}>
 					<span class="m" title={s().model}>
@@ -222,13 +236,53 @@ function Card(props: {
 					<span class="c t">{elapsed(s().ended! - s().started!)}</span>
 				</Show>
 			</div>
-			<Actions desk={props.desk} step={s()} target={target()} />
+			<Actions
+				candidate={candidateCount(props.group) >= 2}
+				desk={props.desk}
+				step={s()}
+				target={target()}
+			/>
 		</>
 	)
 }
 function Board(props: { page: Snapshot }) {
 	const desk = createDesk(() => props.page)
 	const [script, setScript] = createSignal(false)
+	const [focus, highlight] = createSignal<number | null>(null)
+	const dim = (statement: number | null) =>
+		script() && focus() !== null && focus() !== statement
+	function point(statement: number | null) {
+		if (!script()) return
+		highlight(statement)
+		if (statement !== null) {
+			const code = document.querySelector<HTMLElement>('.script .code')
+			const part = code?.querySelector<HTMLElement>(
+				'[data-statement="' + statement + '"]',
+			)
+			if (
+				part &&
+				code &&
+				(part.offsetTop < code.scrollTop ||
+					part.offsetTop + part.offsetHeight >
+						code.scrollTop + code.clientHeight)
+			)
+				code.scrollTo({
+					top: part.offsetTop - 16,
+					behavior: calm.matches ? 'instant' : 'smooth',
+				})
+		}
+	}
+	const heading = (steps: Step[]) =>
+		props.page.source[steps[0]!.statement ?? -1]?.title ??
+		commonTitle(steps) ??
+		(steps.length > 1
+			? t(steps.length + ' 张候选', steps.length + ' candidates')
+			: model(steps[0]!))
+	const linked = (i: number) => props.page.steps.some((s) => s.statement === i)
+	const closeScript = () => {
+		highlight(null)
+		setScript(false)
+	}
 	const [now, setNow] = createSignal(Date.now())
 	const [room, setRoom] = createSignal(innerWidth - 64)
 	const [selected, choose] = createSignal<
@@ -267,7 +321,7 @@ function Board(props: { page: Snapshot }) {
 						{facts().detail}
 						<button
 							aria-expanded={script() ? 'true' : 'false'}
-							onClick={() => setScript(!script())}
+							onClick={() => (script() ? closeScript() : setScript(true))}
 						>
 							{script() ? close : reading}
 						</button>
@@ -305,7 +359,16 @@ function Board(props: { page: Snapshot }) {
 				>
 					<svg id="edges" aria-hidden="true">
 						<For each={graph().edges} keyed={(e) => e.id}>
-							{(e) => <path class={{ live: e().live }} d={e().d} />}
+							{(e) => (
+								<path
+									class={{
+										live: e().live,
+										dim: dim(e().statement),
+										lit: focus() !== null && focus() === e().statement,
+									}}
+									d={e().d}
+								/>
+							)}
 						</For>
 					</svg>
 					<For each={props.page.inputs} keyed={(i) => i.id}>
@@ -328,12 +391,16 @@ function Board(props: { page: Snapshot }) {
 						{(group) => (
 							<>
 								<div
-									class="head new"
+									class={{
+										head: true,
+										new: true,
+										dim: dim(group().steps[0]!.statement),
+									}}
+									onPointerEnter={() => point(group().steps[0]!.statement)}
+									onPointerLeave={() => point(null)}
 									style={box(graph().headings.get(group().id)!)}
 								>
-									<b title={group().steps[0]!.title ?? ''}>
-										{group().steps[0]!.title ?? model(group().steps[0]!)}
-									</b>
+									<b title={heading(group().steps)}>{heading(group().steps)}</b>
 									<Show
 										when={group().steps.every(
 											(s) => s.model === group().steps[0]!.model,
@@ -352,7 +419,16 @@ function Board(props: { page: Snapshot }) {
 												desk.find({ seq: Number(s().id), pointer: null })
 													?.verdict
 											}
-											class="shot new fresh"
+											class={{
+												shot: true,
+												new: true,
+												fresh: true,
+												dim: dim(s().statement),
+											}}
+											onPointerEnter={() => point(s().statement)}
+											onPointerLeave={() => point(null)}
+											onFocusIn={() => point(s().statement)}
+											onFocusOut={() => point(null)}
 											style={box(graph().boxes.get(s().id)!)}
 										>
 											<Card
@@ -380,19 +456,48 @@ function Board(props: { page: Snapshot }) {
 							label={close}
 							variant="secondary"
 							size="compact"
-							onClick={() => setScript(false)}
+							onClick={closeScript}
 						/>
 					</header>
 					<p>
 						{t(
-							'流程图由这段代码算出来。一句话是一组，上一句的注释是标题，文件传给谁就连到谁。',
-							'Each statement forms a group. Comments above it supply the title. Lines follow files from one step to the next.',
+							'指向语句或图片，查看它们的对应关系。左侧竖线标出这一版新增或改过的语句。',
+							'Hover over a statement or image to see its counterpart. A bar marks new or changed statements.',
 						)}
 					</p>
-					<div class="code">
-						<For each={props.page.code.split('\n')}>
-							{(line) => <pre>{line}</pre>}
-						</For>
+					<div class="code" onPointerLeave={() => highlight(null)}>
+						<Show
+							when={props.page.source.length}
+							fallback={<pre>{props.page.code}</pre>}
+						>
+							<For each={props.page.source} keyed={(part) => part.index}>
+								{(part) => (
+									<pre
+										data-statement={part().index}
+										data-line={part().line}
+										class={{
+											on: focus() === part().index,
+											linked: linked(part().index),
+											added: part().fresh,
+										}}
+										onPointerEnter={() =>
+											highlight(linked(part().index) ? part().index : null)
+										}
+									>
+										{props.page.code
+											.slice(
+												part().index === 0
+													? 0
+													: props.page.source[part().index - 1]!.end,
+												props.page.source[part().index + 1]
+													? part().end
+													: undefined,
+											)
+											.trim()}
+									</pre>
+								)}
+							</For>
+						</Show>
 					</div>
 				</aside>
 			</Show>

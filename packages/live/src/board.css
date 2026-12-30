@@ -191,13 +191,14 @@ main {
 	font-size: 13px;
 }
 .script .code {
+	position: relative;
 	overflow: auto;
 	padding: 0 8px 120px;
 	flex: 1;
 }
 .script pre {
 	margin: 0;
-	padding: 7px 12px;
+	padding: 6px 12px;
 	border-radius: 8px;
 	font:
 		12.5px/1.65 ui-monospace,
@@ -576,21 +577,14 @@ a {
 .frame .open:focus-visible {
 	outline-offset: 3px;
 }
-.script pre {
-	counter-increment: line;
-	padding-block: 0;
-}
 .script pre::before {
-	content: counter(line);
+	content: attr(data-line);
 	display: inline-block;
 	min-width: 3ch;
 	margin-right: 12px;
-	color: #999;
+	color: var(--soft);
 	user-select: none;
 	text-align: right;
-}
-.script .code {
-	counter-reset: line;
 }
 
 .input img[hidden] {
@@ -600,4 +594,33 @@ a {
 .side .top button {
 	padding-inline: 12px;
 	min-width: 36px;
+}
+
+#flow .dim,
+#edges path.dim {
+	opacity: 0.23;
+}
+#edges path.lit {
+	stroke: var(--ink);
+	stroke-width: 2;
+}
+.script pre.on,
+.script pre.linked:hover {
+	background: var(--well);
+}
+.script pre.added {
+	border-left-color: var(--ink);
+}
+@media (max-width: 760px) {
+	.coding .script {
+		top: 52dvh;
+		width: 100%;
+		border-top: 1px solid var(--line);
+	}
+	.coding main {
+		padding-bottom: 55dvh;
+	}
+	.coding .hand {
+		display: none;
+	}
 }

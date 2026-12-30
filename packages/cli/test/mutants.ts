@@ -121,6 +121,21 @@ const review = (
 	put,
 })
 const MUTANTS: Mutant[] = [
+	{
+		breaks: 'live: candidate titles are shifted',
+		file: 'cli/src/boards/statements.ts',
+		test: 'cli/test/boards.test.ts',
+		find: 'sites[cursor++]',
+		put: 'sites[++cursor]',
+	},
+	{
+		breaks: 'live: a mere note counts as picking a candidate',
+		file: 'live/src/choices.ts',
+		test: 'live/test/layout.test.ts',
+		find: "m.verdict === 'pick'",
+		put: "m.verdict !== 'drop'",
+	},
+
 	review(
 		'a different fingerprint reuses an approval',
 		'boards/reviews.ts',
