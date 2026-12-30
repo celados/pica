@@ -6,6 +6,7 @@ import type {
 	ExtensionDefinition,
 	ExtensionSampleResponse,
 	ExtensionSamples,
+	ExtensionSchema,
 	SettingKind,
 } from '../docs/extension.d.ts'
 import type { Vendor, VendorAccount } from '../vendors/vendor.ts'
@@ -18,10 +19,12 @@ import type {
 import { ConfigError } from '../config/error.ts'
 import { Secret, Usd } from '../config/secret.ts'
 import { createExtensionVendor } from './adapter.ts'
+import { file, resolveModelSchema } from './schema.ts'
 import { SAMPLE_ANSWER_KEYS, SAMPLE_POLL_KEYS } from './self-check.ts'
 
 export type { ExtensionDefinition }
 export { output } from './output.ts'
+export { file, v }
 
 const EXTENSION_VENDOR = Symbol('pica.extension.vendor')
 const EXTENSION_ACCOUNT = Symbol('pica.extension.account')
@@ -193,16 +196,19 @@ function validateDefinition(raw: unknown): ValidatedExtensionDef {
 		if (typeof entry.task !== 'string' || entry.task.trim().length === 0) {
 			failDef(`defineProvider(${prefix}): model "${entry.id}" requires a task`)
 		}
-		if (!isRecord(entry.input)) {
-			failDef(
-				`defineProvider(${prefix}): model "${entry.id}" requires an input JSON Schema object`,
-			)
-		}
-		if (entry.output !== undefined && !isRecord(entry.output)) {
-			failDef(
-				`defineProvider(${prefix}): model "${entry.id}" output must be a JSON Schema object`,
-			)
-		}
+		const input = resolveModelSchema(entry.input, {
+			prefix,
+			modelId: entry.id,
+			slot: 'input',
+		})
+		const outputSchema =
+			entry.output !== undefined
+				? resolveModelSchema(entry.output, {
+						prefix,
+						modelId: entry.id,
+						slot: 'output',
+					})
+				: undefined
 		if (entry.example !== undefined && !isRecord(entry.example)) {
 			failDef(
 				`defineProvider(${prefix}): model "${entry.id}" example must be an object`,
@@ -219,8 +225,8 @@ function validateDefinition(raw: unknown): ValidatedExtensionDef {
 			description:
 				typeof entry.description === 'string' ? entry.description : '',
 			task: normalizeTask(entry.task),
-			input: entry.input,
-			...(entry.output ? { output: entry.output } : {}),
+			input,
+			...(outputSchema ? { output: outputSchema } : {}),
 			...(entry.example ? { example: entry.example } : {}),
 			...(entry.price
 				? { price: entry.price as ExtensionModelDef['price'] }
@@ -399,7 +405,9 @@ function schemaForSetting(kind: SettingKind): v.GenericSchema {
  * Defines a custom provider extension. Returns the function a user calls in
  * `pica.config.ts` (e.g. `tripo({ apiKey: 'latch://…', usdPerCredit: 0 })`).
  */
-export function defineProvider(definition: ExtensionDefinition) {
+export function defineProvider<
+	const TModels extends readonly ExtensionSchema[],
+>(definition: ExtensionDefinition<TModels>) {
 	const validated = validateDefinition(definition)
 
 	const settingEntries: Record<string, v.GenericSchema> = {}

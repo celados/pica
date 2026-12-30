@@ -56,7 +56,7 @@ WHERE makes LIKE '%3d%' ORDER BY default_usd;
 示意（Tripo，省略号处按厂商文档补全）：
 
 ```ts
-import { defineProvider, output } from '@celados/pica/extension'
+import { defineProvider, file, output, v } from '@celados/pica/extension'
 
 export const tripo = defineProvider({
 	prefix: 'tripo',
@@ -71,10 +71,15 @@ export const tripo = defineProvider({
 			name: 'Tripo image to 3D',
 			description: '…',
 			task: 'image-to-3d',
-			// 厂商原生的 JSON Schema，文件字段写 format: 'file'
-			input: { type: 'object', required: ['model', 'input'], properties: { … } },
-			output: { … },
+			// Valibot 描述厂商原生参数（也可直接贴 JSON Schema）；file() 即 format: 'file'
+			input: v.object({
+				input: file('参考图，最大 20 MB'),
+				model: v.picklist(['v3.5-20261108', 'v3.1-20260211']),
+				texture: v.optional(v.boolean()),
+			}),
+			output: v.object({ model_url: v.optional(file()) }),
 			example: { … },
+			// input 按该模型 schema 的 v.InferInput 推导（不含默认值填充）
 			price: ({ input }) => ({ credits: creditsOf(input), bound: 'exact' }),
 		},
 	],
@@ -130,6 +135,10 @@ export const tripo = defineProvider({
 - **基座发请求，是这份设计里唯一不让步的一点。** 若让扩展自己 `fetch`，“只发一次”和“不明就是不明”就要靠每个作者小心。
 - **认不出就是不明，状态码不够作证。** 代理也会返回 429、403；厂商可能已经收下任务。所以除了 401（认证先于受理）归为 `account`，4xx 没有默认结论：作者要认出厂商自己的错误码，才能说“没受理、没收费”。代价是新扩展初期会多几个需要人看的 `unknown`，换来的是不会误付第二次。
 - **积分是积分，美元是美元。** `price` 和 `poll` 报厂商自己的单位（`credits` 或 `usd`），`usdPerCredit` 是每个账号都有的通用设置，由基座相乘并在提交时冻结。改配置不会改写在途任务的花费；`credits_consumed` 缺失时按报价计，不算零。
+- **schema 支持 Valibot 与原生 JSON Schema，但只描述、不加工。** 手写 JSON Schema 冗长且让 `price` 的 `input` 失去类型，因此 `@celados/pica/extension` 直接提供 `v` 和 `file(description?)`（扩展无需装依赖）；有 OpenAPI 的厂商仍可在同一 `input` / `output` 槽位直接贴 JSON Schema。边界：
+  - 加载时一次性转为 JSON Schema（去掉 `$schema`），之后的目录、`spec(id)`、参数校验、自检、任务身份全都只见 JSON Schema。
+  - **绝不运行 Valibot 的 parse 加工请求**：`v.optional(x, 默认值)` 只记在 schema 里供 `spec(id)` 展示，不进请求也不进任务身份；`transform`、异步 schema、`fallback` 等转不了的写法在加载时直接报错，指出模型、字段和改法。
+  - `price` 的 `input` 用 `v.InferInput`（而不是 `InferOutput`）按模型 schema 推导；`submit` 的 `input` 里文件已换成上传结果，保持 `Record<string, unknown>`。
 - **参数原样透传。** 基座只替换 `{ $file }` 和写入标签。使用者自己传了标签字段会被拒绝，否则只有标签不同的两次请求会变成两个付费任务。厂商必填的参数（如 Tripo 的 `model`）在 schema 里就是必填，不替使用者补。
 - **只公开这个简化接口**，内核的 `Provider` 不公开。基座内部有一个适配器把它变成 `Provider`，执行器不知道区别。
 - `models` 表里的 `takes`、`makes`、`quotable`、`default_usd` 由基座从 schema、`example` 和 `price` 推出，不让作者重复填。
@@ -173,7 +182,7 @@ export const tripo = defineProvider({
    - **只换地址，不重新裁决。** 首次成功时的结果结构、文件清单和花费就此冻结；新地址按字段在结果里的位置对应。再读到失败、等待、少了文件或文件的位置不同，只记 `trouble`。
    - 更新时核对旧草稿没变过，两个进程同时刷新不会互相覆盖。
    - 厂商确认文件已删除时，再看一次本机和第二存储（重取要几秒，别的进程可能刚放回来）；仍没有，按现有的 `BYTES_LOST` 处理，只能人工 `job.retry`。
-3. **配置加载。** `providers` 接受 `defineProvider` 产物的返回值；虚拟模块新增 `@celados/pica/extension`。
+3. **配置加载。** `providers` 接受 `defineProvider` 产物的返回值；虚拟模块 `@celados/pica/extension` 导出 `defineProvider`、`file`、`output`、`v`。
 4. **密钥不打印。** 扩展声明的密钥读出后登记到现有的打码名单，输出时统一打码。不另外扫描请求或账本；扩展误把密钥放进提交内容，由离线自检指出（§7）。
 
 ### 扩展坏了怎么办

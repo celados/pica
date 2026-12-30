@@ -754,6 +754,20 @@ const MUTANTS: Mutant[] = [
 		'throw new ExtensionAuthorError(formatSelfCheckFailure(def.prefix, report))',
 		'throw new Error(formatSelfCheckFailure(def.prefix, report))',
 	),
+	{
+		breaks: 'extension schema: async or transform Valibot schema is accepted',
+		file: 'cli/src/extension/schema.ts',
+		test: 'cli/test/extension-valibot.test.ts',
+		find: "assertDeclarative(node, ctx, '', new WeakSet())",
+		put: 'void node',
+	},
+	{
+		breaks: 'extension schema: non-convertible Valibot action is ignored',
+		file: 'cli/src/extension/schema.ts',
+		test: 'cli/test/extension-valibot.test.ts',
+		find: "converted = toJsonSchema(node as unknown as v.GenericSchema, {\n\t\t\terrorMode: 'throw',",
+		put: "converted = toJsonSchema(node as unknown as v.GenericSchema, {\n\t\t\terrorMode: 'ignore',",
+	},
 ]
 
 const packages = join(import.meta.dir, '../..')

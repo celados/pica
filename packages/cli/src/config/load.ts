@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 import type { Vendor } from '../vendors/vendor.ts'
 
-import { defineProvider, output } from '../extension/define.ts'
+import { defineProvider, file, output, v } from '../extension/define.ts'
 import { findProjectConfig, findSharedConfig } from '../paths.ts'
 import { BUILTIN_VENDORS } from '../vendors/builtins.ts'
 import {
@@ -23,7 +23,7 @@ import {
 
 const OWN_MODULES: Record<string, Record<string, unknown>> = {
 	'@celados/pica/config': { definePica, fal, higgsfield, r2 },
-	'@celados/pica/extension': { defineProvider, output },
+	'@celados/pica/extension': { defineProvider, file, output, v },
 }
 
 const OWN_FILE = realpathSync(fileURLToPath(import.meta.url))

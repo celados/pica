@@ -1069,14 +1069,18 @@ export default definePica({
 `,
 			)
 
-			// Both are read whole, in one call
+			// Both are read whole, in one call (under 10 KB budget, not truncated)
 			for (const [doc, says] of [
-				['extension.d.ts', '429 and 403'],
-				['extension.md', "label: 'sample-attempt-1'"],
+				['extension.d.ts', 'function defineProvider<'],
+				['extension.md', 'return the fresh ones.'],
 			] as const) {
 				const peek = await runCli(dir, ['@doc.peek', doc])
 				expect(peek.code).toBe(0)
+				expect(Buffer.byteLength(peek.stdout, 'utf8')).toBeLessThanOrEqual(
+					10_240,
+				)
 				expect(peek.stdout).toContain(says)
+				expect(peek.stdout).not.toContain('truncated')
 			}
 
 			// Built CLI loads the example and passes config.check + offline self-check

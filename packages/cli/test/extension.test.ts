@@ -1573,7 +1573,7 @@ export default definePica({
 			[
 				`import { definePica } from '@celados/pica/config'\nimport './extensions/bad-import.ts'\nexport default definePica({})\n`,
 				'defineVendor',
-				'defineProvider, output',
+				'defineProvider, file, output, v',
 			],
 		] as const) {
 			writeFileSync(join(dir, 'pica.config.ts'), code)
