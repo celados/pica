@@ -2,6 +2,7 @@
 // The cold exam: agents that know nothing of Pica do real tasks with the built
 // CLI, each in an empty folder with its own ledger. It spends real money, a few
 // cents, held by the budget below. `bun run exam [task …] [--by helium,opus]`.
+import { createHash } from 'node:crypto'
 import {
 	chmodSync,
 	copyFileSync,
@@ -20,6 +21,7 @@ import { parseArgs } from 'node:util'
 
 import { reviewPlan } from './person.ts'
 import { type Answer, type Call, TASKS } from './tasks.ts'
+import { startKilnFakeServer } from './vendor-fake.ts'
 
 const CLI = join(import.meta.dir, '../../dist/pica')
 const HOME = homedir()
@@ -116,97 +118,122 @@ async function sit(agent: string, task: (typeof TASKS)[number]) {
 	for (const each of [work, bin]) mkdirSync(each, { recursive: true })
 	if (task.setup?.past) cpSync(past, home, { recursive: true })
 	else mkdirSync(home)
-	writeFileSync(
-		join(home, 'pica.config.ts'),
-		configOf(task.setup?.perRunUsd ?? 0.06),
-	)
-	if (task.setup?.photo) {
-		const [file] = query(past, 'SELECT path FROM files')
-		copyFileSync(String(file!.path), join(work, 'photo.jpg'))
-	}
-	const log = join(place, 'calls.jsonl')
-	const setting = {
-		HOME,
-		PATH: process.env.PATH!,
-		PICA_HOME: home,
-		PICA_CACHE_DIR: join(HOME, '.cache/pica'),
-		PICA_EXAM_CLI: CLI,
-		PICA_EXAM_LOG: log,
-		PICA_LIVE: task.setup?.review ? '1' : '0',
-		...(task.setup?.waitSeconds
-			? { PICA_WAIT_SECONDS: String(task.setup.waitSeconds) }
-			: {}),
-	}
-	writeFileSync(
-		join(bin, 'pica'),
-		`#!/bin/sh\nexec env ${Object.entries(setting)
-			.map(([key, value]) => `${key}='${value}'`)
-			.join(
-				' ',
-			)} '${process.execPath}' '${join(import.meta.dir, 'shim.ts')}' "$@"\n`,
-	)
-	chmodSync(join(bin, 'pica'), 0o755)
+	const fakeServer = task.setup?.fakeVendor ? startKilnFakeServer() : null
+	try {
+		if (fakeServer) {
+			writeFileSync(
+				join(home, 'pica.config.ts'),
+				`export default { budget: { perRunUsd: ${task.setup?.perRunUsd ?? 0.5}, perDayUsd: 1 } }\n`,
+			)
+			writeFileSync(join(work, 'kiln-api.md'), fakeServer.apiDoc)
+		} else {
+			writeFileSync(
+				join(home, 'pica.config.ts'),
+				configOf(task.setup?.perRunUsd ?? 0.06),
+			)
+		}
+		if (task.setup?.photo) {
+			const [file] = query(past, 'SELECT path FROM files')
+			copyFileSync(String(file!.path), join(work, 'photo.jpg'))
+		}
+		const log = join(place, 'calls.jsonl')
+		const setting = {
+			HOME,
+			PATH: process.env.PATH!,
+			PICA_HOME: home,
+			PICA_CACHE_DIR: join(HOME, '.cache/pica'),
+			PICA_EXAM_CLI: CLI,
+			PICA_EXAM_LOG: log,
+			PICA_LIVE: task.setup?.review ? '1' : '0',
+			...(task.setup?.waitSeconds
+				? { PICA_WAIT_SECONDS: String(task.setup.waitSeconds) }
+				: {}),
+			...(fakeServer ? { KILN_API_KEY: fakeServer.apiKey } : {}),
+		}
+		writeFileSync(
+			join(bin, 'pica'),
+			`#!/bin/sh\nexec env ${Object.entries(setting)
+				.map(([key, value]) => `${key}='${value}'`)
+				.join(
+					' ',
+				)} '${process.execPath}' '${join(import.meta.dir, 'shim.ts')}' "$@"\n`,
+		)
+		chmodSync(join(bin, 'pica'), 0o755)
 
-	const before = task.setup?.past ? paidIn(home) : { count: 0, usd: 0 }
-	const start = Date.now()
-	const proc = Bun.spawn(
-		[
-			'agy',
-			...['--model', AGENTS[agent]!, '--output-format', 'stream-json'],
-			...['--no-server', '--new-project', '--disable-slash-commands'],
-			'--dangerously-skip-permissions',
-			'-p',
-			`${task.ask}\n\nUse the \`pica\` command line tool, which is installed and set up; start with \`pica --help\`. Work only in this folder. Do not look for its source code, and do not search the web about it. No one can answer questions.`,
-		],
-		{
-			cwd: work,
-			env: clean({
-				PATH: `${bin}${delimiter}${process.env.PATH}`,
-				HOME: agyHome,
-			}),
-			stdin: 'ignore',
-			stdout: Bun.file(join(place, 'trace.jsonl')),
-			stderr: Bun.file(join(place, 'trace.err')),
-			timeout: LIMIT_MS,
-		},
-	)
-	await Promise.all([
-		proc.exited,
-		task.setup?.review ? reviewPlan(home, proc.exited) : undefined,
-	])
-	const minutes = (Date.now() - start) / 60_000
-	const calls = existsSync(log)
-		? readFileSync(log, 'utf8')
-				.trim()
-				.split('\n')
-				.map((line) => JSON.parse(line) as Call)
-		: []
-	const after = paidIn(home)
-	const answer: Answer = {
-		text: lastWords(readFileSync(join(place, 'trace.jsonl'), 'utf8')),
-		files: readdirSync(work, { recursive: true, encoding: 'utf8' }),
-		calls,
-		paid: {
-			count: after.count - before.count,
-			usd: Math.round((after.usd - before.usd) * 1e6) / 1e6,
-		},
-	}
-	const held = task.expect(answer)
-	const errors = calls.filter((each) => each.code !== 0)
-	writeFileSync(join(place, 'answer.md'), answer.text)
-	return {
-		task: task.name,
-		agent,
-		missed: Object.keys(held).filter((each) => !held[each]),
-		calls: calls.length,
-		errors: errors.map(
-			(each) => /code: (\w+)/u.exec(each.out)?.[1] ?? `exit ${each.code}`,
-		),
-		readKb: Math.round(
-			calls.reduce((sum, each) => sum + each.out.length, 0) / 1024,
-		),
-		minutes: Math.round(minutes * 10) / 10,
-		usd: answer.paid.usd,
+		const before = task.setup?.past ? paidIn(home) : { count: 0, usd: 0 }
+		const start = Date.now()
+		const proc = Bun.spawn(
+			[
+				'agy',
+				...['--model', AGENTS[agent]!, '--output-format', 'stream-json'],
+				...['--no-server', '--new-project', '--disable-slash-commands'],
+				'--dangerously-skip-permissions',
+				'-p',
+				`${task.ask}\n\nUse the \`pica\` command line tool, which is installed and set up; start with \`pica --help\`. Work only in this folder. Do not look for its source code, and do not search the web about it. No one can answer questions.`,
+			],
+			{
+				cwd: work,
+				env: clean({
+					PATH: `${bin}${delimiter}${process.env.PATH}`,
+					HOME: agyHome,
+					...(fakeServer ? { KILN_API_KEY: fakeServer.apiKey } : {}),
+				}),
+				stdin: 'ignore',
+				stdout: Bun.file(join(place, 'trace.jsonl')),
+				stderr: Bun.file(join(place, 'trace.err')),
+				timeout: LIMIT_MS,
+			},
+		)
+		await Promise.all([
+			proc.exited,
+			task.setup?.review ? reviewPlan(home, proc.exited) : undefined,
+		])
+		const minutes = (Date.now() - start) / 60_000
+		const calls = existsSync(log)
+			? readFileSync(log, 'utf8')
+					.trim()
+					.split('\n')
+					.map((line) => JSON.parse(line) as Call)
+			: []
+		const after = paidIn(home)
+		const files = readdirSync(work, { recursive: true, encoding: 'utf8' })
+		const teapotFile = files.find((f) =>
+			/^teapot\.(?:png|jpe?g|webp)$/u.test(f),
+		)
+		const savedFileSha256 = teapotFile
+			? createHash('sha256')
+					.update(readFileSync(join(work, teapotFile)))
+					.digest('hex')
+			: null
+		const answer: Answer = {
+			text: lastWords(readFileSync(join(place, 'trace.jsonl'), 'utf8')),
+			files,
+			calls,
+			paid: {
+				count: after.count - before.count,
+				usd: Math.round((after.usd - before.usd) * 1e6) / 1e6,
+			},
+			...(fakeServer ? { fake: fakeServer.observe(savedFileSha256) } : {}),
+		}
+		const held = task.expect(answer)
+		const errors = calls.filter((each) => each.code !== 0)
+		writeFileSync(join(place, 'answer.md'), answer.text)
+		return {
+			task: task.name,
+			agent,
+			missed: Object.keys(held).filter((each) => !held[each]),
+			calls: calls.length,
+			errors: errors.map(
+				(each) => /code: (\w+)/u.exec(each.out)?.[1] ?? `exit ${each.code}`,
+			),
+			readKb: Math.round(
+				calls.reduce((sum, each) => sum + each.out.length, 0) / 1024,
+			),
+			minutes: Math.round(minutes * 10) / 10,
+			usd: answer.paid.usd,
+		}
+	} finally {
+		fakeServer?.stop()
 	}
 }
 

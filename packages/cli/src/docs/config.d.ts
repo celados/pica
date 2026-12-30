@@ -25,6 +25,7 @@
  *
  * A key may also be the value itself, for example from a file Git ignores:
  * `import { k } from './.secret.ts'`. Pica never prints it.
+ * Add your own vendor extension: `pica @doc.peek extension.d.ts`.
  *
  * With Higgsfield, two accounts of it here:
  *
@@ -79,7 +80,7 @@ export declare function r2(storage: {
 	prefix?: string
 }): StorageConfig
 
-type Provider = { kind: 'fal' | 'hf'; account: string }
+type Provider = { kind: string; account: string }
 type StorageConfig = { kind: 'r2'; accountId: string; bucket: string }
 
 export declare function definePica(config: {
