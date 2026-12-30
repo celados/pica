@@ -316,7 +316,7 @@ describe('run command parity with createRepl', () => {
 		const code = `Array.from({ length: 400 }, (_, i) => ({ index: i, label: 'item-' + i + '-' + 'x'.repeat(40) }))`
 		const run = await start(['run', '--code', '-'], {
 			stdin: code,
-			env: { ARGC_MAX_ROWS: '25', ARGC_MAX_BYTES: '2048' },
+			env: { ARGC_OUTPUT_LINES: '25', ARGC_OUTPUT_BYTES: '2048' },
 		}).done
 		expect(run.code).toBe(0)
 		expect(run.stdout).toContain('$pica:')

@@ -1,0 +1,10 @@
+{
+	"extends": "@celados/harness/tsconfig/dom.json",
+	"compilerOptions": {
+		"jsx": "preserve",
+		"jsxImportSource": "@solidjs/web",
+		"noUncheckedIndexedAccess": true,
+		"types": ["vite-plus/client"]
+	},
+	"include": ["src", "vite.config.ts"]
+}

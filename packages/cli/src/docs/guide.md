@@ -141,3 +141,11 @@ its `result.json`, `file.pull(path)` for one under your name. It never replaces 
 Pica did not make.
 
 `pica query` finds past work; `pica job.pull --jobs <job>` exports it without a script.
+
+## Watch a script
+
+`plan` prints a read-only local link with the prices. `run` prints its link on
+stderr before the first step and again in the result. Share it only with the
+person at this machine. Each link stays on that script, even after a rerun.
+Use `pica live` (with the same `--board`, if named) to open the latest one again.
+The local viewer stops after 30 idle minutes. Set `PICA_LIVE=0` to disable it.

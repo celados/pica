@@ -10,6 +10,7 @@ import { toStandardJsonSchema } from '@valibot/to-json-schema'
 import { join } from 'node:path'
 import * as v from 'valibot'
 
+import { link } from '../live/link.ts'
 import { cacheDir } from '../paths.ts'
 import {
 	createRunHost,
@@ -117,6 +118,7 @@ export default base.command(
 			bench: null,
 			finished: false,
 		}
+		let url: string | null = null
 		let noticed = false
 		const emitNotice = () => {
 			if (!noticed && state.recorder?.notice) {
@@ -128,10 +130,18 @@ export default base.command(
 			return await executeRunTurn(
 				input.code,
 				io,
-				createRunHost(input.code, { board: input.board, state }),
+				createRunHost(input.code, {
+					board: input.board,
+					state,
+					async onTrace(recorder) {
+						url = await link(recorder, (line) => io.notice(line))
+						if (url) console.error('Live: ' + url)
+					},
+				}),
 				{
 					onFinished: (facts) => {
 						finishRunTrace(state, facts.error)
+						if (url) io.notice('Live: ' + url)
 						emitNotice()
 					},
 				},
