@@ -81,12 +81,21 @@ switch (tool) {
 		break
 	case 'balance':
 		answer({
-			credits: process.env.PICA_TEST_HF_POOR === account ? 0.1 : 120.5,
+			credits:
+				process.env.PICA_TEST_HF_POOR === account
+					? 0.1
+					: process.env.PICA_TEST_HF_RICH === account
+						? 1000
+						: 120.5,
 			subscription_plan_type: 'plus',
 			free_gens: [],
 		})
 		break
 	case 'estimate_image_cost':
+		// A prompt that says "huge" costs more than an account has, but for the one in
+		// PICA_TEST_HF_RICH.
+		if (String(args.params?.prompt).includes('huge'))
+			answer({ cost: { credits: 500 } })
 		answer({ cost: { credits: 0.5, credits_exact: 0.5 } })
 		break
 	case 'generate_image':

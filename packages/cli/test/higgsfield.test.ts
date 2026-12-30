@@ -120,6 +120,24 @@ test('an account with too few credits is passed over before anything is sent', a
 	expect(poor.text).toContain('it costs 0.5, 0.1 are left')
 })
 
+test('an account too poor for one job still takes the next, and says so when it is the only one', async () => {
+	writeFileSync(
+		join(dir, 'two.js'),
+		`await generate('hf:draw', { prompt: 'a huge boat' })
+await generate('hf:draw', { prompt: 'a boat' })`,
+	)
+	const run = await pica(['repl', 'two.js'], { PICA_TEST_HF_RICH: 'two' })
+	expect(run).toMatchObject({ code: 0 })
+	expect(generated()).toEqual(['two', 'one'])
+
+	const none = await pica(['repl', 'two.js'], {
+		PICA_HOME: join(dir, 'other'),
+	})
+	expect(none.text).toContain('ACCOUNT_REFUSED')
+	expect(none.text).toContain('hf:two: Not enough credits: it costs 500')
+	expect(generated()).toEqual(['two', 'one'])
+})
+
 test("a signed-out account stands in nobody's way", async () => {
 	const env = { PICA_TEST_HF_SIGNED_OUT: 'one' }
 	expect((await pica(['peek', 'hf:draw'], env)).text).toContain('rawUrl: File')

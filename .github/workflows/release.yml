@@ -64,7 +64,10 @@ jobs:
           test "$(./pica --version)" = "$VERSION"
           sha256sum pica > pica.sha256
           # A tag on another commit means the version was not raised.
-          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null || true)
+          # On an error `gh api` prints the error's body, so its output counts only on success.
+          if ! tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null); then
+            tagged=
+          fi
           if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
             echo "Tag $TAG already exists on $tagged, not on $GITHUB_SHA."
             exit 1

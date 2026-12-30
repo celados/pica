@@ -672,8 +672,7 @@ export function createHiggsfieldProvider(
 				plan: typeof plan === 'string' ? plan : null,
 			}
 		}
-		return outcome.kind === 'not_run' &&
-			(outcome.reason === 'auth' || outcome.reason === 'missing')
+		return outcome.kind === 'not_run' && outcome.reason === 'auth'
 			? { kind: 'account', message: outcome.message }
 			: { kind: 'no_answer', reason: outcome.message }
 	}
@@ -694,6 +693,7 @@ export function createHiggsfieldProvider(
 			return null
 		return {
 			kind: 'account',
+			scope: 'request',
 			message: `Not enough credits: it costs ${credits}, ${left.credits} are left.`,
 		}
 	}

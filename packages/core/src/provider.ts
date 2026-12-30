@@ -135,7 +135,9 @@ export type Submitted =
 	 * fault, sending it again fails the same way. `busy`: safe to send again.
 	 * `account`: the key or the balance; nothing works until a person acts.
 	 */
-	| { kind: 'rejected' | 'busy' | 'account'; message: string }
+	| { kind: 'rejected' | 'busy'; message: string }
+	/** `scope: 'request'`: it has too little left for this one, not for others. */
+	| { kind: 'account'; message: string; scope?: 'request' }
 	/** The request may or may not have arrived. */
 	| { kind: 'unknown'; reason: string }
 

@@ -132,6 +132,8 @@ export class Run {
 	readonly #busy = new Map<string, number>()
 	/** Accounts that take nothing more in this run, and what they said. */
 	readonly #refused = new Map<string, string>()
+	/** The same for one job only: accounts with too little left for it, by job. */
+	readonly #short = new Map<string, Map<string, string>>()
 	/** Accounts that were busy, and when to ask them again. */
 	readonly #cooling = new Map<string, number>()
 	/** In-flight mirror uploads in this run, deduplicated by hash. */
@@ -264,7 +266,7 @@ export class Run {
 						const tries = this.#busy.get(attempt.jobId) ?? 0
 						const paused =
 							tries > 0 &&
-							!this.#hasFreeAccount(attempt.provider) &&
+							!this.#hasFreeAccount(attempt) &&
 							(await this.#wait(attempt, backoffOf(tries)))
 						return paused || (await start(attempt))
 					}
@@ -352,7 +354,14 @@ export class Run {
 		request: JobRequest,
 		replaces: Attempt | null,
 	): Promise<{ provider: Provider; prepared: Prepared } | Outcome> {
-		const accounts = this.#accountsOf(request.model.split(':')[0]!)
+		const accounts = this.#accountsOf(request.model.split(':')[0]!, job.id)
+		if (accounts.length === 0 && this.#short.has(job.id))
+			return this.#stop(
+				'ACCOUNT_REFUSED',
+				job.id,
+				replaces,
+				reasonsOf(this.#refusalsOf(job.id)),
+			)
 		const failures = new Map<string, string>()
 		for (const provider of accounts)
 			try {
@@ -440,15 +449,24 @@ export class Run {
 				else ledger.failed(attempt.id, { kind, message }, machine.now())
 				if (kind === 'busy') this.#countBusy(attempt)
 				if (kind !== 'account') return null
-				this.#refused.set(provider.id, message)
+				const { jobId } = attempt
+				if (answer.scope === 'request')
+					this.#short.set(
+						jobId,
+						(this.#short.get(jobId) ?? new Map<string, string>()).set(
+							provider.id,
+							message,
+						),
+					)
+				else this.#refused.set(provider.id, message)
 				// Certainly not accepted, so another account may take it.
-				if (!again && this.#accountsOf(provider.prefix).length > 0) return null
-				return this.#sealWith(
-					'ACCOUNT_REFUSED',
-					attempt.jobId,
-					attempt,
-					reasonsOf(this.#refused),
-				)
+				if (!again && this.#accountsOf(provider.prefix, jobId).length > 0)
+					return null
+				const why = reasonsOf(this.#refusalsOf(jobId))
+				// An account that is only short for this job still takes others.
+				return this.#accountsOf(provider.prefix).length > 0
+					? this.#stop('ACCOUNT_REFUSED', jobId, attempt, why)
+					: this.#sealWith('ACCOUNT_REFUSED', jobId, attempt, why)
 			}
 			default: {
 				const _exhaustive: never = answer
@@ -474,9 +492,10 @@ export class Run {
 	 * The accounts of one vendor that may take a request, in the order to ask
 	 * them: as configured, those that were just busy last.
 	 */
-	#accountsOf(prefix: string): Provider[] {
+	#accountsOf(prefix: string, jobId?: string): Provider[] {
+		const refusals = this.#refusalsOf(jobId)
 		const open = this.#o.providers.filter(
-			(each) => each.prefix === prefix && !this.#refused.has(each.id),
+			(each) => each.prefix === prefix && !refusals.has(each.id),
 		)
 		return [
 			...open.filter((each) => !this.#isCooling(each)),
@@ -485,9 +504,15 @@ export class Run {
 	}
 
 	/** Whether another account of the same vendor can be asked without waiting. */
-	#hasFreeAccount(busy: string) {
-		const next = this.#accountsOf(busy.split(':')[0]!)[0]
+	#hasFreeAccount({ provider: busy, jobId }: Attempt) {
+		const next = this.#accountsOf(busy.split(':')[0]!, jobId)[0]
 		return next !== undefined && next.id !== busy && !this.#isCooling(next)
+	}
+
+	/** Accounts that take nothing more, and with a job those short for it. */
+	#refusalsOf(jobId?: string): ReadonlyMap<string, string> {
+		const short = jobId === undefined ? undefined : this.#short.get(jobId)
+		return short ? new Map([...this.#refused, ...short]) : this.#refused
 	}
 
 	async #recover(
