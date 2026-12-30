@@ -1,7 +1,5 @@
 import { defineBase, domainError, group } from '@celados/argc'
 import { isRecord } from '@celados/pica-core/pointer'
-import { detailOf, sanitizeError } from '@celados/pica-fal/client'
-import { mcpxCall } from '@celados/pica-higgsfield/mcpx'
 import { toStandardJsonSchema } from '@valibot/to-json-schema'
 import { spawn } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
@@ -9,27 +7,30 @@ import { join } from 'node:path'
 import * as v from 'valibot'
 
 import type { PicaConfig } from '../config/define.ts'
+import type {
+	Vendor,
+	VendorAccount,
+	VendorCheckEntry,
+} from '../vendors/vendor.ts'
 
 import { openFiles, readConfig } from '../bench.ts'
 import { findSharedConfig } from '../config/load.ts'
 import { R2Storage } from '../files/r2.ts'
 import { dataDir } from '../paths.ts'
 import { mask, placeOf, readSecret } from '../secrets.ts'
+import { BUILTIN_VENDORS } from '../vendors/builtins.ts'
+import { requireVendor } from '../vendors/vendor.ts'
 
 const base = defineBase({ jsonSchema: toStandardJsonSchema })
 
 const CONFIG_FILE = 'pica.config.ts'
-const FAL_CHECK_URL =
-	'https://api.fal.ai/v1/models/pricing?endpoint_id=fal-ai/flux/schnell'
 const CHECK_TIMEOUT_MS = 15_000
 const MCPX_LIST_TIMEOUT_MS = 10_000
 const HF_ACCOUNT_RE = /^[\w.@-]+$/u
 
 type McpxAccount = { name: string; status: string }
 
-type CheckEntry =
-	| { id: string; status: 'ok' }
-	| { id: string; status: 'error'; reason: string; action: string }
+type CheckEntry = VendorCheckEntry
 
 const messageOf = (error: unknown) =>
 	error instanceof Error ? error.message : String(error)
@@ -154,120 +155,17 @@ function writeStarter(target: string, content: string) {
 	}
 }
 
-async function checkFalAccount(
-	account: Extract<PicaConfig['providers'][number], { kind: 'fal' }>,
+export async function checkVendorAccounts(
+	accounts: readonly VendorAccount[],
 	signal: AbortSignal,
-): Promise<CheckEntry> {
-	const id = `fal:${account.account}`
-	let apiKey: string
-	try {
-		apiKey = await readSecret(account.apiKey, signal)
-	} catch (error) {
-		return {
-			id,
-			status: 'error',
-			reason: mask(messageOf(error)),
-			action: `Set the secret at ${placeOf(account.apiKey)}, or update apiKey in pica.config.ts (env:, file: or latch://).`,
-		}
-	}
-
-	try {
-		const response = await fetch(FAL_CHECK_URL, {
-			headers: { Authorization: `Key ${apiKey}` },
-			signal,
-			redirect: 'error',
-		})
-		if (response.ok) return { id, status: 'ok' }
-		const text = await response.text().catch(() => '')
-		const detail = sanitizeError(detailOf(text), apiKey)
-		if (response.status === 401 || response.status === 403) {
-			return {
-				id,
-				status: 'error',
-				reason: mask(
-					detail
-						? `fal refused the key (HTTP ${response.status}): ${detail}`
-						: `fal refused the key (HTTP ${response.status})`,
-				),
-				action: `Replace the key at ${placeOf(account.apiKey)} and run \`pica config.check\`.`,
-			}
-		}
-		return {
-			id,
-			status: 'error',
-			reason: mask(
-				detail
-					? `fal pricing read failed (HTTP ${response.status}): ${detail}`
-					: `fal pricing read failed (HTTP ${response.status})`,
-			),
-			action: 'Check network access to api.fal.ai and run `pica config.check`.',
-		}
-	} catch (error) {
-		return {
-			id,
-			status: 'error',
-			reason: mask(sanitizeError(error, apiKey)),
-			action: 'Check network access to api.fal.ai and run `pica config.check`.',
-		}
-	}
-}
-
-async function checkHiggsfieldAccount(
-	account: Extract<PicaConfig['providers'][number], { kind: 'hf' }>,
-	signal: AbortSignal,
-): Promise<CheckEntry> {
-	const id = `hf:${account.account}`
-	const call = mcpxCall({ account: account.account })
-	const outcome = await call(
-		'models_explore',
-		{ action: 'list', limit: 1 },
-		signal,
+	vendors: readonly Vendor[] = BUILTIN_VENDORS,
+): Promise<CheckEntry[]> {
+	return await Promise.all(
+		accounts.map(
+			async (account) =>
+				await requireVendor(vendors, account.kind).check(account, signal),
+		),
 	)
-	if (outcome.kind === 'ok') return { id, status: 'ok' }
-	if (outcome.kind === 'not_run') {
-		switch (outcome.reason) {
-			case 'auth':
-				return {
-					id,
-					status: 'error',
-					reason: mask(outcome.message),
-					action: `Sign in to Higgsfield account "${account.account}" in mcpx (\`mcpx account.list "{ server: 'higgsfield' }"\`), then run \`pica config.check\`.`,
-				}
-			case 'missing':
-				return {
-					id,
-					status: 'error',
-					reason: mask(outcome.message),
-					action:
-						'Install `mcpx` and configure the `higgsfield` MCP server, then run `pica config.check`.',
-				}
-			case 'connect':
-				return {
-					id,
-					status: 'error',
-					reason: mask(outcome.message),
-					action:
-						'Check mcpx and network access, then run `pica config.check`.',
-				}
-			case 'invalid':
-				return {
-					id,
-					status: 'error',
-					reason: mask(outcome.message),
-					action: `Check Higgsfield account "${account.account}" in pica.config.ts.`,
-				}
-			default: {
-				const _exhaustive: never = outcome.reason
-				return _exhaustive
-			}
-		}
-	}
-	return {
-		id,
-		status: 'error',
-		reason: mask(outcome.message),
-		action: `Check Higgsfield account "${account.account}" in mcpx (\`mcpx account.list "{ server: 'higgsfield' }"\`), then run \`pica config.check\`.`,
-	}
 }
 
 async function checkR2Storage(
@@ -420,20 +318,7 @@ export default group(
 						: 'default (no pica.config.ts; using env:FAL_KEY)'
 
 				const [providers, remoteStorage] = await Promise.all([
-					Promise.all(
-						config.providers.map(async (account) => {
-							switch (account.kind) {
-								case 'fal':
-									return await checkFalAccount(account, signal)
-								case 'hf':
-									return await checkHiggsfieldAccount(account, signal)
-								default: {
-									const _exhaustive: never = account
-									return _exhaustive
-								}
-							}
-						}),
-					),
+					checkVendorAccounts(config.providers, signal),
 					config.storage
 						? checkR2Storage(config.storage, signal)
 						: Promise.resolve(null),

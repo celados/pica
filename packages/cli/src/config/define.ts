@@ -51,9 +51,19 @@ const StorageConfig = v.variant('kind', [
 	v.strictObject({ kind: v.literal('r2'), ...R2StorageConfig.entries }),
 ])
 
+export const FalProviderSchema = v.strictObject({
+	kind: v.literal('fal'),
+	...FalAccount.entries,
+})
+
+export const HiggsfieldProviderSchema = v.strictObject({
+	kind: v.literal('hf'),
+	...HiggsfieldAccount.entries,
+})
+
 const ProviderConfig = v.variant('kind', [
-	v.strictObject({ kind: v.literal('fal'), ...FalAccount.entries }),
-	v.strictObject({ kind: v.literal('hf'), ...HiggsfieldAccount.entries }),
+	FalProviderSchema,
+	HiggsfieldProviderSchema,
 ])
 
 /** One `pica.config.ts` as written: what it leaves out, the next one says. */

@@ -1,8 +1,10 @@
 import { closestName } from '@celados/pica-core/schema'
-import { isValidEndpoint } from '@celados/pica-fal/client'
-import { isValidHiggsfieldModel } from '@celados/pica-higgsfield/schema'
+
+import type { Vendor } from '../vendors/vendor.ts'
 
 import { tableColumns } from '../tables.ts'
+import { BUILTIN_VENDORS } from '../vendors/builtins.ts'
+import { vendorOf } from '../vendors/vendor.ts'
 
 /**
  * SQLite schema for the local model catalog cache, SQL inspection for lazy
@@ -183,14 +185,11 @@ type SqlTableUsage = {
 	hasMultipleStatements: boolean
 }
 
-function isNamedModelId(literal: string): boolean {
-	if (literal.startsWith('fal:')) {
-		return isValidEndpoint(literal.slice('fal:'.length))
-	}
-	if (literal.startsWith('hf:')) {
-		return isValidHiggsfieldModel(literal.slice('hf:'.length))
-	}
-	return false
+function isNamedModelId(literal: string, vendors: readonly Vendor[]): boolean {
+	const colon = literal.indexOf(':')
+	if (colon <= 0) return false
+	const vendor = vendorOf(vendors, literal.slice(0, colon))
+	return vendor ? vendor.isModelId(literal.slice(colon + 1)) : false
 }
 
 /**
@@ -198,10 +197,13 @@ function isNamedModelId(literal: string): boolean {
  * to determine:
  * - which table groups it references (catalog, ledger)
  * - whether it invokes `spec(...)`
- * - any explicit model-id string literals (`'fal:...'`, `'hf:...'`) outside LIKE/GLOB
+ * - any explicit model-id string literals (`'<prefix>:...'`) outside LIKE/GLOB
  * - whether multiple statements separated by `;` are present
  */
-export function inspectSqlTables(sql: string): SqlTableUsage {
+export function inspectSqlTables(
+	sql: string,
+	vendors: readonly Vendor[] = BUILTIN_VENDORS,
+): SqlTableUsage {
 	const tokens: string[] = []
 	const namedModelIds: string[] = []
 	const seenModelIds = new Set<string>()
@@ -263,7 +265,7 @@ export function inspectSqlTables(sql: string): SqlTableUsage {
 				lastWord !== 'glob' &&
 				lastWord !== 'match' &&
 				namedModelIds.length < MAX_EXTRACTED_MODEL_IDS &&
-				isNamedModelId(literal) &&
+				isNamedModelId(literal, vendors) &&
 				!seenModelIds.has(literal)
 			) {
 				seenModelIds.add(literal)
@@ -392,8 +394,9 @@ export function isReadOnlyStatement(firstKeyword: string): boolean {
 export function queryErrorHint(
 	sql: string,
 	message: string,
+	vendors: readonly Vendor[] = BUILTIN_VENDORS,
 ): { hint: string; did_you_mean?: string[] } {
-	const usage = inspectSqlTables(sql)
+	const usage = inspectSqlTables(sql, vendors)
 	const hasMatch = /\bMATCH\b/iu.test(sql)
 	const columns = tableColumns()
 	const tables = [...columns.keys()]
