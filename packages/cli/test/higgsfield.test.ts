@@ -134,7 +134,7 @@ await generate('hf:draw', { prompt: 'a boat' })`,
 		PICA_HOME: join(dir, 'other'),
 	})
 	expect(none.text).toContain('ACCOUNT_REFUSED')
-	expect(none.text).toContain('hf:two: Not enough credits: it costs 500')
+	expect(none.text).toContain('hf:two: Not enough credits: it costs 124')
 	expect(generated()).toEqual(['two', 'one'])
 })
 

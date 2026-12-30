@@ -95,7 +95,7 @@ switch (tool) {
 		// A prompt that says "huge" costs more than an account has, but for the one in
 		// PICA_TEST_HF_RICH.
 		if (String(args.params?.prompt).includes('huge'))
-			answer({ cost: { credits: 500 } })
+			answer({ cost: { credits: 124 } })
 		answer({ cost: { credits: 0.5, credits_exact: 0.5 } })
 		break
 	case 'generate_image':
