@@ -17,6 +17,8 @@ const jobId = v.pipe(v.string(), v.minLength(1))
 const FIND =
 	"pica query --sql 'SELECT id, model, prompt, state FROM jobs ORDER BY created_at DESC LIMIT 20'"
 
+const jobFlags = (ids: readonly string[]) => ids.flatMap((id) => ['--jobs', id])
+
 function known(bench: Bench, ids: readonly string[]) {
 	const missing = ids.filter((id) => !bench.ledger.request(id))
 	if (missing.length)
@@ -105,7 +107,7 @@ export default group(
 					'Follow jobs to their end and store their files; without an id, everything this machine has in flight. Never starts one.',
 				examples: [
 					'pica job.wait',
-					`pica job.wait job_0123456789abcdefghjkmnpqrs`,
+					'pica job.wait --jobs job_0123456789abcdefghjkmnpqrs',
 				],
 				input: v.object({
 					jobs: v.optional(
@@ -113,7 +115,6 @@ export default group(
 						[],
 					),
 				}),
-				positional: ['jobs'],
 			},
 			async ({ input }) => {
 				const bench = await openBench(process.cwd())
@@ -123,7 +124,7 @@ export default group(
 				refuseUnsettled(
 					bench,
 					outcomes,
-					['pica job.wait', ...input.jobs].join(' '),
+					['pica job.wait', ...jobFlags(input.jobs)].join(' '),
 				)
 				return {
 					jobs: outcomes.map((each) => rowOf(bench, each)),
@@ -145,7 +146,7 @@ export default group(
 				description:
 					"Finish jobs, then write all their files and a result.json to the project: <dir>/<job>/, dir being the config's outDir unless given.",
 				examples: [
-					'pica job.pull job_0123456789abcdefghjkmnpqrs --dir ./public',
+					'pica job.pull --jobs job_0123456789abcdefghjkmnpqrs --dir ./public',
 				],
 				input: v.object({
 					jobs: v.pipe(
@@ -161,7 +162,6 @@ export default group(
 						),
 					),
 				}),
-				positional: ['jobs'],
 			},
 			async ({ input }) => {
 				const bench = await openBench(process.cwd())
@@ -182,7 +182,7 @@ export default group(
 					outcomes,
 					[
 						'pica job.pull',
-						...input.jobs,
+						...jobFlags(input.jobs),
 						...(input.dir ? ['--dir', input.dir] : []),
 					].join(' '),
 				)
@@ -199,14 +199,13 @@ export default group(
 			{
 				description:
 					'Give up on one attempt so that the next run may pay again. Refused while it can still finish; what it cost stays counted.',
-				examples: ['pica job.retry att_0123'],
+				examples: ['pica job.retry --attempt att_0123'],
 				input: v.object({
 					attempt: v.pipe(
 						v.string(),
 						v.description('The attempt id the failure named: att_…'),
 					),
 				}),
-				positional: ['attempt'],
 			},
 			async ({ input }) => {
 				const bench = await openBench(process.cwd())
@@ -218,7 +217,7 @@ export default group(
 						'This is a job, not an attempt.',
 						{
 							hint: current
-								? `Its attempt: pica job.retry ${current.id}`
+								? `Its attempt: pica job.retry --attempt ${current.id}`
 								: `It has no attempt to give up. Jobs: ${FIND}`,
 						},
 					)

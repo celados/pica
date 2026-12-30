@@ -15,7 +15,7 @@ go into `~/.pica/pica.config.ts`; a project's own file then holds only what diff
 Without either, `FAL_KEY` in the environment is enough to start.
 
 Both files are plain TypeScript to read and edit; `pica @doc.peek config.d.ts` has all
-options, including R2. `pica query "SELECT * FROM config"` shows what applies in the
+options, including R2. `pica query --sql "SELECT * FROM config"` shows what applies in the
 current folder and which file says so.
 
 ## Find a model and its parameters
@@ -28,16 +28,16 @@ declarations in one command:
 
 ```sh
 # Find quotable image-to-video models and print their declarations in one step
-pica query "SELECT id, spec(id) AS decl FROM models WHERE task = 'image-to-video' AND quotable = 1 ORDER BY popularity_rank LIMIT 3"
+pica query --sql "SELECT id, spec(id) AS decl FROM models WHERE task = 'image-to-video' AND quotable = 1 ORDER BY popularity_rank LIMIT 3"
 
 # The cheapest models for a task across fal and hf, by what one default call costs
-pica query "SELECT m.id, m.name, coalesce(m.default_usd, m.default_credits * a.rate) AS usd FROM models m LEFT JOIN (SELECT provider, max(usd_per_credit) AS rate FROM accounts GROUP BY 1) a ON a.provider = m.provider WHERE m.task = 'image-to-video' AND m.quotable = 1 AND usd <= 0.5 ORDER BY usd LIMIT 20"
+pica query --sql "SELECT m.id, m.name, coalesce(m.default_usd, m.default_credits * a.rate) AS usd FROM models m LEFT JOIN (SELECT provider, max(usd_per_credit) AS rate FROM accounts GROUP BY 1) a ON a.provider = m.provider WHERE m.task = 'image-to-video' AND m.quotable = 1 AND usd <= 0.5 ORDER BY usd LIMIT 20"
 
 # Full-text search across both vendors (names, descriptions, tags, examples)
-pica query "SELECT m.id, m.name, m.task, m.default_usd, m.default_credits FROM models_fts f JOIN models m ON m.id = f.id WHERE models_fts MATCH 'upscale' ORDER BY f.rank LIMIT 10"
+pica query --sql "SELECT m.id, m.name, m.task, m.default_usd, m.default_credits FROM models_fts f JOIN models m ON m.id = f.id WHERE models_fts MATCH 'upscale' ORDER BY f.rank LIMIT 10"
 
 # Check which fields a model accepts (e.g. a mask)
-pica query "SELECT m.id, f.path, f.enum_values FROM models m JOIN model_fields f ON f.model = m.id WHERE m.makes LIKE '%image%' AND f.dir = 'params' AND (f.path LIKE '%mask%' OR f.enum_values LIKE '%mask%') LIMIT 10"
+pica query --sql "SELECT m.id, f.path, f.enum_values FROM models m JOIN model_fields f ON f.model = m.id WHERE m.makes LIKE '%image%' AND f.dir = 'params' AND (f.path LIKE '%mask%' OR f.enum_values LIKE '%mask%') LIMIT 10"
 ```
 
 - `task = 'image-to-image'` also holds filters and upscalers. Models that edit by
@@ -58,7 +58,7 @@ pica query "SELECT m.id, f.path, f.enum_values FROM models m JOIN model_fields f
 ## A script
 
 ```js
-// clip.js — run it with: pica repl clip.js
+// clip.js — run it with: pica repl --code - < clip.js
 const still = await generate('fal:fal-ai/flux/schnell', {
 	prompt: 'a paper boat on a pond',
 })
@@ -81,7 +81,7 @@ await clip.result.video.pull('./public/boat.mp4')
   to `mcpx`. Both, and several accounts of one, are declared in `pica.config.ts`.
 - With several accounts the next one gets a request only when the one before certainly
   refused it. The result belongs to all of them.
-- `pica query "SELECT * FROM accounts"` reads what is left on each account now, in
+- `pica query --sql "SELECT * FROM accounts"` reads what is left on each account now, in
   dollars (`fal`) or credits (`hf`), and why one is not ready. `accounts.id` joins
   `spend.provider`.
 - A Higgsfield request whose answer is lost cannot be found again by Pica: it stops
@@ -89,7 +89,7 @@ await clip.result.video.pull('./public/boat.mp4')
 
 ## Plan before paying
 
-Run `pica plan clip.js` (or `pica plan --code -`) before running a new, edited or
+Run `pica plan --code - < clip.js` before running a new, edited or
 multi-step script—especially with video models or batches. It checks parameters,
 shows every `generate()` in order (`hit`, `running`, `known` or `estimated`) with
 its quote and bound, and checks the total against `perRunUsd` and what is left of
@@ -123,7 +123,7 @@ A request is recorded before it is sent, by model, parameters, file contents and
 | `ACCOUNT_REFUSED`, `KEY_MISSING`   | no    | A person fixes the key or the balance.                  |
 | `PRICE_UNKNOWN`, `BUDGET_EXCEEDED` | no    | Ask the user before changing `pica.config.ts`.          |
 
-`pica job.retry <attempt>` is the only way to pay for the same request twice. Use it
+`pica job.retry --attempt <attempt>` is the only way to pay for the same request twice. Use it
 when the user agrees.
 
 ## Files
@@ -137,4 +137,4 @@ locally, and signed so vendors read them without an upload.
 its `result.json`, `file.pull(path)` for one under your name. It never replaces a file
 Pica did not make.
 
-`pica query` finds past work; `pica job.pull <job>` exports it without a script.
+`pica query` finds past work; `pica job.pull --jobs <job>` exports it without a script.

@@ -7,6 +7,7 @@ import { join } from 'node:path'
 
 import { FakeFal } from './fake-fal.ts'
 import { FakeS3 } from './fake-s3.ts'
+import { fromFile } from './from-file.ts'
 
 const BIN = join(import.meta.dir, '..', 'dist', 'pica')
 const PRELOAD = join(import.meta.dir, 'fal-preload.ts')
@@ -93,7 +94,7 @@ export default definePica({
 
 	test('mirrors results to R2 and signs input files so fal skips uploading', async () => {
 		writeFileSync(join(dir, 'script.js'), TWO_STEPS)
-		const run = await pica('repl', 'script.js')
+		const run = await pica('repl', ...fromFile('script.js'))
 		expect(run.code).toBe(0)
 		expect(fal.sent).toHaveLength(2)
 		// Step 1's output was mirrored to R2, so step 2 signed it directly without uploading to fal.
@@ -116,7 +117,7 @@ export default definePica({
 			join(dir, 'one.js'),
 			`await generate('fal:acme/draw', { prompt: 'cloud boat' })`,
 		)
-		const first = await pica('repl', 'one.js')
+		const first = await pica('repl', ...fromFile('one.js'))
 		expect(first.code).toBe(0)
 		expect(first.text).toContain('not copied to storage yet')
 		expect(fal.sent).toHaveLength(1)
@@ -135,7 +136,7 @@ export default definePica({
 		s3.hung = true
 		writeFileSync(join(dir, 'script.js'), TWO_STEPS)
 		const started = Date.now()
-		const run = await pica('repl', 'script.js')
+		const run = await pica('repl', ...fromFile('script.js'))
 		expect(run.code).toBe(0)
 		// Both steps together wait once, well under the 15 s of the run.
 		expect(Date.now() - started).toBeLessThan(10_000)
@@ -148,7 +149,7 @@ export default definePica({
 			join(dir, 'one.js'),
 			`await generate('fal:acme/draw', { prompt: 'durable boat' })`,
 		)
-		expect((await pica('repl', 'one.js')).code).toBe(0)
+		expect((await pica('repl', ...fromFile('one.js'))).code).toBe(0)
 		expect(fal.sent).toHaveLength(1)
 		expect(s3.objects.size).toBe(1)
 
@@ -158,7 +159,7 @@ export default definePica({
 
 		// While R2 is temporarily down, it must NOT say BYTES_LOST (could cause double pay via retry).
 		s3.down = true
-		const unreachable = await pica('repl', 'one.js')
+		const unreachable = await pica('repl', ...fromFile('one.js'))
 		expect(unreachable.code).toBe(1)
 		expect(unreachable.text).toContain('PROVIDER_UNREACHABLE')
 		expect(unreachable.text).not.toContain('BYTES_LOST')
@@ -166,7 +167,7 @@ export default definePica({
 
 		// When R2 returns, the bytes are brought back locally without paying again.
 		s3.down = false
-		const restored = await pica('repl', 'one.js')
+		const restored = await pica('repl', ...fromFile('one.js'))
 		expect(restored.code).toBe(0)
 		expect(fal.sent).toHaveLength(1)
 		expect(s3.gets.length).toBeGreaterThanOrEqual(1)
@@ -174,7 +175,7 @@ export default definePica({
 		// Only when local, R2, and fal all lose the bytes does BYTES_LOST occur.
 		rmSync(join(dir, 'home', 'files'), { recursive: true, force: true })
 		s3.objects.clear()
-		const lost = await pica('repl', 'one.js')
+		const lost = await pica('repl', ...fromFile('one.js'))
 		expect(lost.code).toBe(1)
 		expect(lost.text).toContain('BYTES_LOST')
 		expect(fal.sent).toHaveLength(1)
@@ -185,7 +186,7 @@ export default definePica({
 			join(dir, 'step1.js'),
 			`await generate('fal:acme/draw', { prompt: 'fallback boat' })`,
 		)
-		expect((await pica('repl', 'step1.js')).code).toBe(0)
+		expect((await pica('repl', ...fromFile('step1.js'))).code).toBe(0)
 		expect(s3.objects.size).toBe(1)
 
 		// Take R2 down before step 2: file.sign cannot verify the copy, so fal uploads from local disk instead.
@@ -195,7 +196,7 @@ export default definePica({
 			`const still = await generate('fal:acme/draw', { prompt: 'fallback boat' })
 await generate('fal:acme/edit', { prompt: 'rainy', image_url: still.result.images[0] })`,
 		)
-		const run = await pica('repl', 'step2.js')
+		const run = await pica('repl', ...fromFile('step2.js'))
 		expect(run.code).toBe(0)
 		expect(fal.sent).toHaveLength(2)
 		expect(fal.uploads).toBe(1)

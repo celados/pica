@@ -5,7 +5,8 @@ import { Database } from 'bun:sqlite'
 import { formatCatalogAge } from './catalog/cache.ts'
 
 /** The command that prints a model's parameters and response. */
-export const specCommand = (id: string) => `pica query "SELECT spec('${id}')"`
+export const specCommand = (id: string) =>
+	`pica query --sql "SELECT spec('${id}')"`
 
 /** The id somebody meant who left out the provider or wrote it as a path. */
 function withProvider(db: Database, id: string): string | null {

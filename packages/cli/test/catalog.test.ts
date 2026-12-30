@@ -529,7 +529,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 			}
 
 			const first = await runBuilt(
-				['query', 'SELECT count(*) AS n FROM models'],
+				['query', '--sql', 'SELECT count(*) AS n FROM models'],
 				env,
 			)
 			expect(first.exitCode).toBe(0)
@@ -544,7 +544,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 
 			// Second query uses local cache with ZERO HTTP requests and empty stderr!
 			const second = await runBuilt(
-				['query', 'SELECT id FROM models ORDER BY id'],
+				['query', '--sql', 'SELECT id FROM models ORDER BY id'],
 				env,
 			)
 			expect(second.exitCode).toBe(0)
@@ -558,11 +558,14 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 
 	test('offline first use fails clearly with CATALOG_UNAVAILABLE and actionable hint', async () => {
 		const dir = mkdtempSync(join(tempDir, 'offline-'))
-		const res = await runBuilt(['query', 'SELECT count(*) FROM models'], {
-			PICA_HOME: join(dir, 'home'),
-			XDG_CACHE_HOME: join(dir, 'xdg-cache'),
-			PICA_OFFLINE: '1',
-		})
+		const res = await runBuilt(
+			['query', '--sql', 'SELECT count(*) FROM models'],
+			{
+				PICA_HOME: join(dir, 'home'),
+				XDG_CACHE_HOME: join(dir, 'xdg-cache'),
+				PICA_OFFLINE: '1',
+			},
+		)
 		expect(res.exitCode).toBe(1)
 		expect(res.stderr).toContain('CATALOG_UNAVAILABLE')
 		expect(res.stderr).toContain('PICA_OFFLINE')
@@ -710,7 +713,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 
 			// 1. Seed initial cache.
 			const init = await runBuilt(
-				['query', 'SELECT count(*) AS n FROM models'],
+				['query', '--sql', 'SELECT count(*) AS n FROM models'],
 				{ ...env, PICA_NO_REFRESH: '1' },
 			)
 			expect(init.exitCode).toBe(0)
@@ -736,8 +739,8 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 			//    and ONLY ONE detached refresh worker hits the server!
 			srv.setDelay(250)
 			const [q1, q2] = await Promise.all([
-				runBuilt(['query', 'SELECT count(*) AS n FROM models'], env),
-				runBuilt(['query', 'SELECT count(*) AS n FROM models'], env),
+				runBuilt(['query', '--sql', 'SELECT count(*) AS n FROM models'], env),
+				runBuilt(['query', '--sql', 'SELECT count(*) AS n FROM models'], env),
 			])
 			expect(q1.exitCode).toBe(0)
 			expect(q2.exitCode).toBe(0)
@@ -758,7 +761,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 
 			// Next query sees the new model!
 			const q3 = await runBuilt(
-				['query', 'SELECT count(*) AS n FROM models'],
+				['query', '--sql', 'SELECT count(*) AS n FROM models'],
 				env,
 			)
 			expect(q3.stdout).toContain('n: 4')
@@ -792,7 +795,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 			)
 
 			const q4 = await runBuilt(
-				['query', 'SELECT count(*) AS n FROM models'],
+				['query', '--sql', 'SELECT count(*) AS n FROM models'],
 				env,
 			)
 			expect(q4.exitCode).toBe(0)
@@ -803,7 +806,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 			}
 			expect(readCacheState(cache).sha256).toBe(srv.currentSha)
 			const q5 = await runBuilt(
-				['query', 'SELECT count(*) AS n FROM models'],
+				['query', '--sql', 'SELECT count(*) AS n FROM models'],
 				env,
 			)
 			expect(q5.stdout).toContain('n: 5')
@@ -825,7 +828,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 			}
 
 			// Seed initial cache
-			await runBuilt(['query', 'SELECT count(*) FROM models'], env)
+			await runBuilt(['query', '--sql', 'SELECT count(*) FROM models'], env)
 			srv.resetHits()
 
 			// Publish a new model on server
@@ -840,7 +843,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 
 			// Within 1 minute of last check -> rate-limited, does NOT hit server yet!
 			const tooSoon = await runBuilt(
-				['query', "SELECT spec('fal:acme/brand-new') AS decl"],
+				['query', '--sql', "SELECT spec('fal:acme/brand-new') AS decl"],
 				env,
 			)
 			expect(tooSoon.exitCode).toBe(1)
@@ -855,7 +858,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 				missingCheckedAt: Date.now() - 120_000,
 			})
 			const found = await runBuilt(
-				['query', "SELECT spec('fal:acme/brand-new') AS decl"],
+				['query', '--sql', "SELECT spec('fal:acme/brand-new') AS decl"],
 				env,
 			)
 			expect(found.exitCode).toBe(0)
@@ -866,7 +869,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 
 			// A model that does not exist: an error for spec(), a notice for a filter.
 			const typo = await runBuilt(
-				['query', "SELECT spec('fal:acme/inpaint-typo')"],
+				['query', '--sql', "SELECT spec('fal:acme/inpaint-typo')"],
 				env,
 			)
 			expect(typo.exitCode).toBe(1)
@@ -874,13 +877,20 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 			expect(typo.stderr).toContain('fal:acme/inpaint')
 			expect(typo.stderr).toContain('2026-12-30T04:00:00.000Z')
 			const filtered = await runBuilt(
-				['query', "SELECT name FROM models WHERE id = 'fal:acme/inpaint-typo'"],
+				[
+					'query',
+					'--sql',
+					"SELECT name FROM models WHERE id = 'fal:acme/inpaint-typo'",
+				],
 				env,
 			)
 			expect(filtered.exitCode).toBe(0)
 			expect(filtered.stdout).toContain('There is no model')
 			for (const id of ['acme/brand-new', 'fal/acme/brand-new']) {
-				const bare = await runBuilt(['query', `SELECT spec('${id}')`], env)
+				const bare = await runBuilt(
+					['query', '--sql', `SELECT spec('${id}')`],
+					env,
+				)
 				expect(bare.stderr).toContain('Did you mean fal:acme/brand-new?')
 			}
 		} finally {
@@ -917,7 +927,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 				PICA_NO_REFRESH: '1',
 			}
 			const r1 = await runBuilt(
-				['query', 'SELECT count(*) AS n FROM models'],
+				['query', '--sql', 'SELECT count(*) AS n FROM models'],
 				env,
 			)
 			expect(r1.exitCode).toBe(0)
@@ -926,7 +936,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 			// Delete the SQLite DB file while keeping package.json.zst -> rebuilds with zero download!
 			unlinkSync(catalogDbPath(cache)!)
 			const r2 = await runBuilt(
-				['query', 'SELECT count(*) AS n FROM models'],
+				['query', '--sql', 'SELECT count(*) AS n FROM models'],
 				env,
 			)
 			expect(r2.exitCode).toBe(0)
@@ -936,7 +946,7 @@ describe('R2 catalog download, offline, hourly refresh, locking, damaged package
 			// Delete the entire cache dir -> downloads cleanly again!
 			rmSync(cache, { recursive: true, force: true })
 			const r3 = await runBuilt(
-				['query', 'SELECT count(*) AS n FROM models'],
+				['query', '--sql', 'SELECT count(*) AS n FROM models'],
 				env,
 			)
 			expect(r3.exitCode).toBe(0)

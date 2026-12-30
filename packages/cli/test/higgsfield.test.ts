@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { FakeFal } from './fake-fal.ts'
+import { fromFile } from './from-file.ts'
 
 const BIN = join(import.meta.dir, '..', 'dist', 'pica')
 const PRELOAD = join(import.meta.dir, 'fal-preload.ts')
@@ -83,35 +84,43 @@ const generated = () =>
 		.map((line) => line.split(' ')[0])
 
 test('one image is made once, paid in credits, and the preview is not a result', async () => {
-	expect(await pica(['plan', 'script.js'])).toMatchObject({
+	expect(await pica(['plan', ...fromFile('script.js')])).toMatchObject({
 		code: 0,
 		text: expect.stringContaining('$0.02'),
 	})
 	expect(generated()).toEqual([])
-	const first = await pica(['repl', 'script.js'])
+	const first = await pica(['repl', ...fromFile('script.js')])
 	expect(first).toMatchObject({ code: 0 })
 	expect(first.text).toContain('costUsd: 0.01')
 	expect(
 		readdirSync(join(dir, 'out')).filter((f) => f.endsWith('.png')),
 	).toHaveLength(1)
-	expect(await pica(['repl', 'script.js'])).toMatchObject({ code: 0 })
+	expect(await pica(['repl', ...fromFile('script.js')])).toMatchObject({
+		code: 0,
+	})
 	expect(generated()).toEqual(['one'])
 })
 
 test('the second account takes over when the first has no credits', async () => {
-	const run = await pica(['repl', 'script.js'], { PICA_TEST_HF_BROKE: 'one' })
+	const run = await pica(['repl', ...fromFile('script.js')], {
+		PICA_TEST_HF_BROKE: 'one',
+	})
 	expect(run).toMatchObject({ code: 0 })
 	expect(generated()).toEqual(['one', 'two'])
 	// The one that made it reads it back, and nobody makes it again.
-	expect(await pica(['repl', 'script.js'])).toMatchObject({ code: 0 })
+	expect(await pica(['repl', ...fromFile('script.js')])).toMatchObject({
+		code: 0,
+	})
 	expect(generated()).toEqual(['one', 'two'])
 })
 
 test('an account with too few credits is passed over before anything is sent', async () => {
 	const env = { PICA_TEST_HF_POOR: 'one' }
-	expect(await pica(['repl', 'script.js'], env)).toMatchObject({ code: 0 })
+	expect(await pica(['repl', ...fromFile('script.js')], env)).toMatchObject({
+		code: 0,
+	})
 	expect(generated()).toEqual(['two'])
-	const poor = await pica(['repl', 'script.js'], {
+	const poor = await pica(['repl', ...fromFile('script.js')], {
 		...env,
 		PICA_HOME: join(dir, 'other'),
 		PICA_TEST_HF_BROKE: 'two',
@@ -126,11 +135,13 @@ test('an account too poor for one job still takes the next, and says so when it 
 		`await generate('hf:draw', { prompt: 'a huge boat' })
 await generate('hf:draw', { prompt: 'a boat' })`,
 	)
-	const run = await pica(['repl', 'two.js'], { PICA_TEST_HF_RICH: 'two' })
+	const run = await pica(['repl', ...fromFile('two.js')], {
+		PICA_TEST_HF_RICH: 'two',
+	})
 	expect(run).toMatchObject({ code: 0 })
 	expect(generated()).toEqual(['two', 'one'])
 
-	const none = await pica(['repl', 'two.js'], {
+	const none = await pica(['repl', ...fromFile('two.js')], {
 		PICA_HOME: join(dir, 'other'),
 	})
 	expect(none.text).toContain('ACCOUNT_REFUSED')
@@ -140,19 +151,27 @@ await generate('hf:draw', { prompt: 'a boat' })`,
 
 test("a signed-out account stands in nobody's way", async () => {
 	const env = { PICA_TEST_HF_SIGNED_OUT: 'one' }
-	expect((await pica(['query', "SELECT spec('hf:draw')"], env)).text).toContain(
-		'rawUrl: File',
+	expect(
+		(await pica(['query', '--sql', "SELECT spec('hf:draw')"], env)).text,
+	).toContain('rawUrl: File')
+	expect((await pica(['plan', ...fromFile('script.js')], env)).text).toContain(
+		'$0.02',
 	)
-	expect((await pica(['plan', 'script.js'], env)).text).toContain('$0.02')
-	expect(await pica(['repl', 'script.js'], env)).toMatchObject({ code: 0 })
+	expect(await pica(['repl', ...fromFile('script.js')], env)).toMatchObject({
+		code: 0,
+	})
 	expect(generated()).toEqual(['two'])
 })
 
 test('a lost answer goes to no other account, and a person is asked to look', async () => {
-	const run = await pica(['repl', 'script.js'], { PICA_TEST_HF_DEAF: 'one' })
+	const run = await pica(['repl', ...fromFile('script.js')], {
+		PICA_TEST_HF_DEAF: 'one',
+	})
 	expect(run.code).not.toBe(0)
 	expect(run.text).toContain('CHECK_BY_HAND')
-	expect(run.text).toContain('pica job.retry att_')
-	expect((await pica(['repl', 'script.js'])).text).toContain('CHECK_BY_HAND')
+	expect(run.text).toContain('pica job.retry --attempt att_')
+	expect((await pica(['repl', ...fromFile('script.js')])).text).toContain(
+		'CHECK_BY_HAND',
+	)
 	expect(generated()).toEqual(['one'])
 })

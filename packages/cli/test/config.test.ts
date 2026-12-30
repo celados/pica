@@ -280,6 +280,7 @@ export default definePica({
 		const all = await pica(
 			[
 				'query',
+				'--sql',
 				`SELECT a.id, a.priority, a.plan, a.balance_usd, a.credits, a.usd_per_credit, a.state, a.trouble, sum(s.usd) AS spent
 FROM accounts a LEFT JOIN spend s ON s.provider = a.id GROUP BY a.id ORDER BY a.provider, a.priority`,
 			],
@@ -329,6 +330,7 @@ FROM accounts a LEFT JOIN spend s ON s.provider = a.id GROUP BY a.id ORDER BY a.
 		const refused = await pica(
 			[
 				'query',
+				'--sql',
 				`SELECT a.state, a.trouble, (SELECT count(*) FROM models m WHERE m.provider = a.provider) AS n FROM accounts a WHERE a.provider = 'fal'`,
 			],
 			{ FAL_KEY: FAL_SECRET },
@@ -345,7 +347,9 @@ FROM accounts a LEFT JOIN spend s ON s.provider = a.id GROUP BY a.id ORDER BY a.
 			/pica query --sql - <<'SQL'\n(SELECT m\.id, m\.name, coalesce[\s\S]*?)\nSQL/u
 				.exec(help.stdout)![1]!
 				.replace('image-to-video', 'text-to-image')
-		const asked = await pica(['query', example], { FAL_KEY: FAL_SECRET })
+		const asked = await pica(['query', '--sql', example], {
+			FAL_KEY: FAL_SECRET,
+		})
 		const { rows } = Bun.YAML.parse(asked.stdout) as {
 			rows: { id: string; usd: number }[]
 		}
@@ -369,7 +373,7 @@ export default definePica({
 		const below = join(dir, 'below')
 		mkdirSync(below)
 		const asked = await pica(
-			['query', 'SELECT * FROM config'],
+			['query', '--sql', 'SELECT * FROM config'],
 			{ FAL_KEY: FAL_SECRET },
 			below,
 		)

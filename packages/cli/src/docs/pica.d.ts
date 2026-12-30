@@ -45,7 +45,7 @@ type Job<Response = any> = {
  * Makes sure this generation exists, and returns it. Done before: returned at
  * once, for free. Running: waited for. Never asked for: sent, and paid.
  *
- * `params` are the model's own (`pica query "SELECT spec('<id>')"`), checked before anything
+ * `params` are the model's own (`pica query --sql "SELECT spec('<id>')"`), checked before anything
  * is sent. Independent ones run side by side with `Promise.all`.
  *
  * Only `JOB_FAILED` can be caught: the model turned this input down, as it

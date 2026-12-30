@@ -85,7 +85,7 @@ export declare function definePica(config: {
 	 * asked in this order: the next one gets a request only when the one before
 	 * certainly did not take it (no balance, a refused key, busy). What any of
 	 * them made is reused by all. What is left on each:
-	 * `pica query "SELECT * FROM accounts"`.
+	 * `pica query --sql "SELECT * FROM accounts"`.
 	 */
 	providers?: Provider[]
 	/**

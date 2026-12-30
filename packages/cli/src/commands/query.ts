@@ -32,7 +32,7 @@ ${ACCOUNTS_TABLE_SQL}
 ${CONFIG_TABLE_SQL}`,
 		examples: [
 			`# The parameters and response of a model you know, as TypeScript
-pica query "SELECT spec('fal:fal-ai/flux/schnell')"`,
+pica query --sql "SELECT spec('fal:fal-ai/flux/schnell')"`,
 			`# Find models and show their TypeScript declarations in one command
 pica query --sql - <<'SQL'
 SELECT id, spec(id) AS decl
@@ -52,7 +52,7 @@ ORDER BY usd
 LIMIT 20
 SQL`,
 			`# Models that edit an image by instruction (task image-to-image alone also holds filters and upscalers)
-pica query "SELECT id, name, default_usd FROM models WHERE takes LIKE '%image%' AND takes LIKE '%text%' AND makes LIKE '%image%' AND quotable = 1 ORDER BY popularity_rank LIMIT 10"`,
+pica query --sql "SELECT id, name, default_usd FROM models WHERE takes LIKE '%image%' AND takes LIKE '%text%' AND makes LIKE '%image%' AND quotable = 1 ORDER BY popularity_rank LIMIT 10"`,
 			`# Image models that take a mask (fal file field or hf medias role)
 pica query --sql - <<'SQL'
 SELECT m.id, m.name, f.path, f.enum_values
@@ -73,13 +73,13 @@ ORDER BY f.rank
 LIMIT 15
 SQL`,
 			`# Full-text search over past prompts on this machine
-pica query "SELECT j.id, j.model, j.prompt, j.cost_usd FROM jobs_fts f JOIN jobs j ON j.id = f.id WHERE jobs_fts MATCH 'boat' ORDER BY f.rank LIMIT 20"`,
+pica query --sql "SELECT j.id, j.model, j.prompt, j.cost_usd FROM jobs_fts f JOIN jobs j ON j.id = f.id WHERE jobs_fts MATCH 'boat' ORDER BY f.rank LIMIT 20"`,
 			`# Accounts: what is left, and what each spent today
-pica query "SELECT a.id, a.plan, a.balance_usd, a.credits, a.state, sum(s.usd) AS today_usd FROM accounts a LEFT JOIN spend s ON s.provider = a.id AND s.day = date('now', 'localtime') GROUP BY a.id ORDER BY a.provider, a.priority"`,
+pica query --sql "SELECT a.id, a.plan, a.balance_usd, a.credits, a.state, sum(s.usd) AS today_usd FROM accounts a LEFT JOIN spend s ON s.provider = a.id AND s.day = date('now', 'localtime') GROUP BY a.id ORDER BY a.provider, a.priority"`,
 			`# What applies in this folder, and which file says so
-pica query "SELECT * FROM config"`,
+pica query --sql "SELECT * FROM config"`,
 			`# Daily spend by model
-pica query "SELECT day, model, sum(usd) AS usd FROM spend GROUP BY day, model ORDER BY day DESC LIMIT 10"`,
+pica query --sql "SELECT day, model, sum(usd) AS usd FROM spend GROUP BY day, model ORDER BY day DESC LIMIT 10"`,
 		],
 		input: v.object({
 			sql: v.pipe(
@@ -91,7 +91,6 @@ pica query "SELECT day, model, sum(usd) AS usd FROM spend GROUP BY day, model OR
 			),
 		}),
 		stdin: 'sql',
-		positional: ['sql'],
 	},
 	async (ctx) =>
 		await executeQuery(ctx.input.sql, {
