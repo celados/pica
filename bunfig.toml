@@ -1,2 +1,5 @@
 [install.scopes]
 "@celados" = "https://npm.celados.com/"
+
+[test]
+preload = ["./packages/testkit/test/own-home.ts"]

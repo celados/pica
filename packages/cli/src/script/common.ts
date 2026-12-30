@@ -2,10 +2,12 @@
 import { domainError } from '@celados/argc'
 import { ReplError } from '@celados/argc-repl'
 import { isFileRef } from '@celados/pica-core/file'
-import { isRecord } from '@celados/pica-core/pointer'
+import { isRecord, pointerOf } from '@celados/pica-core/pointer'
 
+import type { FileSource, JobSource } from '../boards/provenance.ts'
 import type { ScriptFiles } from './files.ts'
 
+import { parseFileSource, recordedFile } from '../boards/provenance.ts'
 import { ConfigError } from '../config/define.ts'
 import { mask } from '../secrets.ts'
 
@@ -98,19 +100,30 @@ export function parseGenerateArgs(args: readonly unknown[]): {
 	}
 }
 
-/** The script's params with every file as its hash (or placeholder in `plan`). */
-export async function resolveParams(
+type ResolvedParams = {
+	/** Clean params with only `{ $file }` — never carries provenance. */
+	input: Record<string, unknown>
+	/** Provenance-annotated params for `boards.db` (`{ $source, sha256? }`). */
+	recorded: Record<string, unknown>
+}
+
+type PlaceholderResolution = {
+	$file: string
+	source: FileSource
+}
+
+async function resolveValue(
 	files: ScriptFiles,
 	value: unknown,
 	at: string,
 	signal: AbortSignal,
-	placeholder?: (id: string) => Record<string, unknown>,
-): Promise<unknown> {
-	if (Array.isArray(value))
-		return await Promise.all(
+	placeholder?: (id: string) => PlaceholderResolution,
+): Promise<{ input: unknown; recorded: unknown }> {
+	if (Array.isArray(value)) {
+		const items = await Promise.all(
 			value.map(
 				async (item, index) =>
-					await resolveParams(
+					await resolveValue(
 						files,
 						item,
 						`${at}[${index}]`,
@@ -119,12 +132,41 @@ export async function resolveParams(
 					),
 			),
 		)
-	if (!isRecord(value)) return value
-	if (typeof value.$from === 'string')
-		return { $file: await files.hashOf(value.$from, signal) }
-	if (isFileRef(value)) return { $file: value.$file }
-	if (typeof value.$placeholder === 'string' && placeholder)
-		return placeholder(value.$placeholder)
+		return {
+			input: items.map((item) => item.input),
+			recorded: items.map((item) => item.recorded),
+		}
+	}
+	if (!isRecord(value)) return { input: value, recorded: value }
+	if (typeof value.$from === 'string') {
+		const sha256 = await files.hashOf(value.$from, signal)
+		const source = parseFileSource(value.$source) ?? {
+			kind: 'file' as const,
+			from: value.$from,
+		}
+		return {
+			input: { $file: sha256 },
+			recorded: recordedFile(source, sha256),
+		}
+	}
+	if (isFileRef(value)) {
+		const raw: Record<string, unknown> = value
+		const source = parseFileSource(raw.$source) ?? {
+			kind: 'file' as const,
+			from: `sha256:${value.$file}`,
+		}
+		return {
+			input: { $file: value.$file },
+			recorded: recordedFile(source, value.$file),
+		}
+	}
+	if (typeof value.$placeholder === 'string' && placeholder) {
+		const resolved = placeholder(value.$placeholder)
+		return {
+			input: { $file: resolved.$file },
+			recorded: recordedFile(resolved.source),
+		}
+	}
 	if (typeof value.$job === 'string')
 		throw badArguments(
 			`${at} is a whole job, not a file.`,
@@ -135,10 +177,80 @@ export async function resolveParams(
 			async ([key, item]) =>
 				[
 					key,
-					await resolveParams(files, item, `${at}.${key}`, signal, placeholder),
+					await resolveValue(files, item, `${at}.${key}`, signal, placeholder),
 				] as const,
 		),
 	)
 	// A field set to undefined was not given.
-	return Object.fromEntries(entries.filter(([, item]) => item !== undefined))
+	const defined = entries.filter(([, item]) => item.input !== undefined)
+	return {
+		input: Object.fromEntries(defined.map(([key, item]) => [key, item.input])),
+		recorded: Object.fromEntries(
+			defined.map(([key, item]) => [key, item.recorded]),
+		),
+	}
+}
+
+/**
+ * Resolves the script's params into two strictly separated shapes:
+ * - `input`: clean `{ $file }` refs for job identity, ledger and providers
+ * - `recorded`: `{ $source, sha256? }` refs for `boards.db` and `plan` sources
+ */
+export async function resolveParams(
+	files: ScriptFiles,
+	params: Record<string, unknown>,
+	at: string,
+	signal: AbortSignal,
+	placeholder?: (id: string) => PlaceholderResolution,
+): Promise<ResolvedParams> {
+	const resolved = await resolveValue(files, params, at, signal, placeholder)
+	return {
+		input: resolved.input as Record<string, unknown>,
+		recorded: resolved.recorded as Record<string, unknown>,
+	}
+}
+
+/** Builds a provenance `FileSource` for a file at `pointer` inside `jobSource`. */
+export function fileSourceOf(
+	jobSource: JobSource,
+	pointer: string,
+): FileSource {
+	return jobSource.kind === 'step'
+		? { kind: 'step', step: jobSource.step, pointer }
+		: { kind: 'job', jobId: jobSource.jobId, pointer }
+}
+
+/**
+ * Walks a finished job's `result`, converting each `FileRef` via `makeFile`
+ * with its RFC 6901 JSON Pointer and collecting each distinct file once into
+ * `assets` in first-seen order (matching 3.1.0 `filesOf(result)`), tagged with
+ * the pointer of its first occurrence.
+ */
+export function hydrateJobResult(
+	doc: unknown,
+	makeFile: (sha256: string, pointer: string, extra?: unknown) => unknown,
+): { result: unknown; assets: unknown[] } {
+	const assets: unknown[] = []
+	const seen = new Set<string>()
+	const visit = (value: unknown, segments: (string | number)[]): unknown => {
+		if (Array.isArray(value))
+			return value.map((item, index) => visit(item, [...segments, index]))
+		if (!isRecord(value)) return value
+		if (isFileRef(value)) {
+			const raw: Record<string, unknown> = value
+			const pointer = pointerOf(segments)
+			if (!seen.has(value.$file)) {
+				seen.add(value.$file)
+				assets.push(makeFile(value.$file, pointer))
+			}
+			return makeFile(value.$file, pointer, raw.extra)
+		}
+		return Object.fromEntries(
+			Object.entries(value).map(([key, item]) => [
+				key,
+				visit(item, [...segments, key]),
+			]),
+		)
+	}
+	return { result: visit(doc, []), assets }
 }

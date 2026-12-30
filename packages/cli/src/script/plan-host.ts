@@ -14,9 +14,10 @@ import type { Model } from '@celados/pica-core/types'
 
 import { domainError } from '@celados/argc'
 import { ReplError, type Call, type ReplHost } from '@celados/argc-repl'
-import { filesOf, isFileRef, replaceValues } from '@celados/pica-core/file'
+import { filesOf } from '@celados/pica-core/file'
 import { identityOf } from '@celados/pica-core/identity'
 import { externalAdvice, externalRateCard } from '@celados/pica-core/pricing'
+import { filesAt } from '@celados/pica-core/result'
 import {
 	formatExternalPrice,
 	hasPricingSupplement,
@@ -25,6 +26,10 @@ import { createHash } from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
+import type { EndReason, StoppedAt } from '../boards/fingerprint.ts'
+import type { FileSource, JobSource } from '../boards/provenance.ts'
+import type { StatementInfo } from '../boards/statements.ts'
+import type { BoardStoreOptions } from '../boards/store.ts'
 import type { CatalogModelRecord } from '../catalog/db.ts'
 import type { PicaConfig } from '../config/define.ts'
 import type { Attempt } from '../ledger/ledger.ts'
@@ -42,6 +47,14 @@ import {
 	usdOf,
 	validateInput,
 } from '../bench.ts'
+import {
+	extractEdges,
+	formatSourceLabel,
+	parseFileSource,
+	parseJobSource,
+} from '../boards/provenance.ts'
+import { TraceRecorder } from '../boards/recorder.ts'
+import { extractStatements, titleOf } from '../boards/statements.ts'
 import { loadConfig } from '../config/load.ts'
 import { Ledger } from '../ledger/ledger.ts'
 import { formatUsd } from '../money.ts'
@@ -51,6 +64,8 @@ import { mask } from '../secrets.ts'
 import {
 	badArguments,
 	failureOf,
+	fileSourceOf,
+	hydrateJobResult,
 	isJobFailure,
 	jobFailedError,
 	jobNotFoundError,
@@ -66,6 +81,8 @@ import { buildPlaceholders } from './placeholder.ts'
 /** Same claim lease as executor.ts: an alive claim counts as running. */
 const CLAIM_LEASE_MS = 10 * 60_000
 
+const UNFINISHED_QUOTE_REASON = 'quote did not finish before plan stopped'
+
 type ReadOnlyLedger = Pick<
 	Ledger,
 	'current' | 'request' | 'file' | 'fileFrom' | 'spentSince'
@@ -79,11 +96,14 @@ const EMPTY_LEDGER: ReadOnlyLedger = {
 	spentSince: () => 0,
 }
 
-type PlanEnv = {
+export type PlanEnv = {
 	config: PicaConfig
+	projectConfig: string | null
 	ledger: ReadOnlyLedger
 	files: { pathOf(sha256: string): string | null }
 	providers: readonly Provider[]
+	/** Test seam: resolve model schema without touching the on-disk catalog. */
+	describe?: (model: string) => Promise<CatalogModelRecord>
 }
 
 function storedPathOf(root: string, sha256: string): string | null {
@@ -94,7 +114,7 @@ function storedPathOf(root: string, sha256: string): string | null {
 }
 
 async function openPlanEnv(cwd: string): Promise<PlanEnv> {
-	const { config } = await loadConfig(cwd)
+	const { config, projectConfig } = await loadConfig(cwd)
 	const ledgerPath = join(dataDir(), 'ledger.db')
 	const filesRoot = join(dataDir(), 'files')
 	const ledger: ReadOnlyLedger = existsSync(ledgerPath)
@@ -104,34 +124,45 @@ async function openPlanEnv(cwd: string): Promise<PlanEnv> {
 		pathOf: (sha256: string) =>
 			existsSync(filesRoot) ? storedPathOf(filesRoot, sha256) : null,
 	}
-	return { config, ledger, files, providers: providersOf(config) }
+	return {
+		config,
+		projectConfig,
+		ledger,
+		files,
+		providers: providersOf(config),
+	}
+}
+
+type PlanStepBase = {
+	/** Monotonic call order for printing rows. */
+	seq: number
+	/** 1-based distinct node index in the trace (reused on duplicates). */
+	nodeSeq: number
+	/** Incoming file sources for this step. */
+	sources: FileSource[]
 }
 
 type PlanStep =
-	| {
-			seq: number
+	| (PlanStepBase & {
 			kind: 'hit'
 			jobId: string
 			model: string
 			duplicate: boolean
-	  }
-	| {
-			seq: number
+	  })
+	| (PlanStepBase & {
 			kind: 'running'
 			jobId: string
 			model: string
 			state: Attempt['state']
 			duplicate: boolean
-	  }
-	| {
-			seq: number
+	  })
+	| (PlanStepBase & {
 			kind: 'failed'
 			jobId: string
 			model: string
 			message: string
-	  }
-	| {
-			seq: number
+	  })
+	| (PlanStepBase & {
 			kind: 'known' | 'estimated'
 			jobId: string | null
 			model: string
@@ -142,14 +173,9 @@ type PlanStep =
 			allowedUnpriced: boolean
 			dependsOnUpstream: boolean
 			duplicate: boolean
-	  }
-
-type PlanStop = {
-	step: number
-	model: string
-	jobId: string | null
-	field: string
-}
+			/** True while its quote is still running or timed out on early stop. */
+			quotePending?: boolean
+	  })
 
 type PlanJobMeta = {
 	step: number
@@ -163,24 +189,74 @@ type PlaceholderMeta = {
 	step: number
 	model: string
 	jobId: string | null
+	source: FileSource
 }
+
+type ExistingNode =
+	| {
+			seq: number
+			kind: 'ok'
+			stepKind: 'hit' | 'running' | 'known' | 'estimated'
+			jobId: string | null
+			model: string
+			ledgerState: 'hit' | 'running' | null
+			runningState?: Attempt['state']
+			wire: unknown
+	  }
+	| {
+			seq: number
+			kind: 'failed'
+			jobId: string
+			model: string
+			attemptId: string
+			message: string
+	  }
 
 export type PlanState = {
 	env: PlanEnv | null
 	steps: PlanStep[]
-	stopped: PlanStop | null
+	stopped: StoppedAt | null
 	stopController: AbortController
+	recorder?: TraceRecorder | null
+	finished?: boolean
+	/** The wait for late quotes is over: what comes in now is left out. */
+	sealed?: boolean
+	/** In-flight quote tasks started before an early stop; awaited before fingerprinting. */
+	pendingQuotes?: Set<Promise<void>>
+	/** Callbacks to mark still-running quote nodes as unfinished when the grace cap elapses. */
+	unfinishedQuotes?: Map<number, () => void>
+}
+
+type PlanHostOptions = {
+	code: string
+	board?: string | undefined
+	record?: boolean
+	boardsDbPath?: string
+	boardStoreOptions?: BoardStoreOptions
+	/** Abort signal for in-flight quotes (decoupled from `PLAN_STOP` so early stops stay deterministic). */
+	quoteSignal?: AbortSignal
+	/** Test seam: provide an in-memory `PlanEnv` instead of reading config/ledger from disk. */
+	openEnv?: (cwd: string) => Promise<PlanEnv>
 }
 
 type PlanTurn = {
 	env: PlanEnv
 	files: ScriptFiles
 	state: PlanState
-	seq: number
+	recorder: TraceRecorder | null
+	statements: StatementInfo[]
+	quoteSignal: AbortSignal
+	callSeq: number
+	nodeSeq: number
 	placeholderSeq: number
 	/** True once a job whose result does not exist yet has been handed to the script. */
 	tainted: boolean
-	asked: Set<string>
+	/** Distinct request key (`identityOf`) -> already-allocated node + wire. */
+	nodeByKey: Map<string, ExistingNode>
+	/** Running external `job(id)` -> cached placeholder wire so repeated `job(id)` hands out the same placeholders. */
+	runningJobWires: Map<string, unknown>
+	/** Serializes node allocation in guest call order without serializing quoting. */
+	registerChain: Promise<void>
 	/** Placeholder id -> synthetic sha256 + metadata. */
 	placeholderSha: Map<string, string>
 	placeholderInfo: Map<string, PlaceholderMeta>
@@ -189,6 +265,60 @@ type PlanTurn = {
 
 const syntheticSha = (id: string) =>
 	createHash('sha256').update(`pica:plan:placeholder:${id}`).digest('hex')
+
+/**
+ * Waits for any in-flight quotes started before an early stop (bounded by
+ * `quoteGraceMs`, default 5 s), then finalizes the trace recorded for a `plan`
+ * turn. If any quote did not finish, marks those nodes with that reason and
+ * leaves `fingerprint` null so the incomplete trace never matches.
+ */
+export async function finishPlanTrace(
+	state: PlanState,
+	error: ReplError | undefined,
+	options: { quoteGraceMs?: number } = {},
+): Promise<void> {
+	if (state.finished) return
+	state.finished = true
+	const graceMs = options.quoteGraceMs ?? 5_000
+	if (state.pendingQuotes && state.pendingQuotes.size > 0) {
+		let timer: ReturnType<typeof setTimeout> | undefined
+		await Promise.race([
+			Promise.allSettled([...state.pendingQuotes]),
+			new Promise<void>((resolve) => {
+				timer = setTimeout(resolve, graceMs)
+			}),
+		])
+		clearTimeout(timer)
+	}
+	state.sealed = true
+	const incomplete =
+		(state.unfinishedQuotes !== undefined && state.unfinishedQuotes.size > 0) ||
+		(state.pendingQuotes !== undefined && state.pendingQuotes.size > 0)
+	if (state.unfinishedQuotes) {
+		for (const markUnfinished of state.unfinishedQuotes.values()) {
+			markUnfinished()
+		}
+		state.unfinishedQuotes.clear()
+	}
+	if (!state.recorder) return
+	let endReason: EndReason = 'done'
+	let endCode: string | null = state.stopped ? 'PLAN_STOP' : null
+	if (error && state.stopped === null) {
+		endReason =
+			error.code === 'BUDGET_EXCEEDED'
+				? 'budget'
+				: error.code === 'INTERRUPTED'
+					? 'interrupted'
+					: 'error'
+		endCode = error.code
+	}
+	state.recorder.finish({
+		endReason,
+		endCode,
+		stoppedAt: state.stopped,
+		incomplete,
+	})
+}
 
 const isRunningAttempt = (attempt: Attempt): boolean => {
 	switch (attempt.state) {
@@ -212,39 +342,53 @@ const isRunningAttempt = (attempt: Attempt): boolean => {
 	}
 }
 
+function doneFileOf(
+	env: PlanEnv,
+	sha256: string,
+	pointer: string,
+	jobSource: JobSource,
+	extra?: unknown,
+) {
+	const facts = env.ledger.file(sha256)
+	const path = env.files.pathOf(sha256) ?? ''
+	const base = facts
+		? {
+				contentType: facts.contentType,
+				size: facts.size,
+				...(facts.width === undefined ? {} : { width: facts.width }),
+				...(facts.height === undefined ? {} : { height: facts.height }),
+				...(facts.durationSeconds === undefined
+					? {}
+					: { durationSeconds: facts.durationSeconds }),
+				...(facts.fps === undefined ? {} : { fps: facts.fps }),
+				path,
+			}
+		: { contentType: 'application/octet-stream', size: 0, path }
+	return {
+		...(extra as object | undefined),
+		...base,
+		$file: sha256,
+		$source: fileSourceOf(jobSource, pointer),
+	}
+}
+
 function doneViewOf(
 	env: PlanEnv,
 	jobId: string,
 	attempt: Attempt & { state: 'done' },
+	jobSource: JobSource,
 ) {
-	const fileOf = (sha256: string, extra?: unknown) => {
-		const facts = env.ledger.file(sha256)
-		const path = env.files.pathOf(sha256) ?? ''
-		const base = facts
-			? {
-					contentType: facts.contentType,
-					size: facts.size,
-					...(facts.width === undefined ? {} : { width: facts.width }),
-					...(facts.height === undefined ? {} : { height: facts.height }),
-					...(facts.durationSeconds === undefined
-						? {}
-						: { durationSeconds: facts.durationSeconds }),
-					...(facts.fps === undefined ? {} : { fps: facts.fps }),
-					path,
-				}
-			: { contentType: 'application/octet-stream', size: 0, path }
-		return { ...(extra as object | undefined), ...base, $file: sha256 }
-	}
-	const { result } = attempt
+	const { result, assets } = hydrateJobResult(
+		attempt.result,
+		(sha256, pointer, extra) =>
+			doneFileOf(env, sha256, pointer, jobSource, extra),
+	)
 	return {
 		$job: jobId,
+		$jobSource: jobSource,
 		id: jobId,
-		result: replaceValues(result, (value) =>
-			isFileRef(value)
-				? fileOf(value.$file, (value as { extra?: unknown }).extra)
-				: undefined,
-		),
-		assets: filesOf(result).map((sha256) => fileOf(sha256)),
+		result,
+		assets,
 		costUsd: usdOf(attempt.costNanoUsd),
 	}
 }
@@ -305,6 +449,7 @@ function makePlanJobWire(
 	input: Record<string, unknown>,
 	step: number,
 	jobId: string | null,
+	jobSource: JobSource,
 ) {
 	const built = buildPlaceholders(
 		described,
@@ -327,6 +472,7 @@ function makePlanJobWire(
 					step,
 					model: described.id,
 					jobId,
+					source: fileSourceOf(jobSource, node.pointer),
 				})
 				return
 			case 'object':
@@ -450,145 +596,490 @@ async function quoteNewJob(
 	return { quote, unpricedReason, dependsOnUpstream }
 }
 
+function recordDuplicateStep(
+	turn: PlanTurn,
+	callSeq: number,
+	existing: Extract<ExistingNode, { kind: 'ok' }>,
+): void {
+	if (existing.stepKind === 'hit') {
+		turn.state.steps.push({
+			seq: callSeq,
+			nodeSeq: existing.seq,
+			sources: [],
+			kind: 'hit',
+			jobId: existing.jobId!,
+			model: existing.model,
+			duplicate: true,
+		})
+	} else if (existing.stepKind === 'running') {
+		turn.state.steps.push({
+			seq: callSeq,
+			nodeSeq: existing.seq,
+			sources: [],
+			kind: 'running',
+			jobId: existing.jobId!,
+			model: existing.model,
+			state: existing.runningState ?? 'accepted',
+			duplicate: true,
+		})
+	} else {
+		turn.state.steps.push({
+			seq: callSeq,
+			nodeSeq: existing.seq,
+			sources: [],
+			kind: existing.stepKind,
+			jobId: existing.jobId,
+			model: existing.model,
+			ledgerState: existing.ledgerState,
+			quote: null,
+			unpricedReason: null,
+			allowedUnpriced: true,
+			dependsOnUpstream: false,
+			duplicate: true,
+		})
+	}
+}
+
 async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 	const turn = call.context
-	const seq = ++turn.seq
-	const taintedAtCall = turn.tainted
-	const { model, params, take } = parseGenerateArgs(args)
+	const pendingQuotes = (turn.state.pendingQuotes ??= new Set())
+	const unfinishedQuotes = (turn.state.unfinishedQuotes ??= new Map())
+	const runWork = async (): Promise<unknown> => {
+		const callSeq = ++turn.callSeq
+		const taintedAtCall = turn.tainted
+		const prevReg = turn.registerChain
+		const regDone = Promise.withResolvers<void>()
+		turn.registerChain = regDone.promise
 
-	const placeholderShas = new Set<string>()
-	const input = (await resolveParams(
-		turn.files,
-		params,
-		'params',
-		call.signal,
-		(id) => {
-			const sha = turn.placeholderSha.get(id)
-			if (!sha)
-				throw badArguments(
-					'Unknown placeholder file.',
-					'Pass a file returned by an earlier generate() call.',
+		type NewJobWork = {
+			nodeSeq: number
+			model: string
+			take: number
+			request: JobRequest
+			recordedParams: Record<string, unknown>
+			placeholderShas: Set<string>
+			described: CatalogModelRecord
+			visibleId: string | null
+			wire: unknown
+			stmt: StatementInfo | null
+			planKind: 'known' | 'estimated'
+			allowedUnpriced: boolean
+			step: Extract<PlanStep, { kind: 'known' | 'estimated' }>
+		}
+
+		let newJob: NewJobWork | null = null
+		try {
+			const { model, params, take } = parseGenerateArgs(args)
+			const placeholderShas = new Set<string>()
+			const resolved = await resolveParams(
+				turn.files,
+				params,
+				'params',
+				turn.quoteSignal,
+				(id) => {
+					const sha = turn.placeholderSha.get(id)
+					const info = turn.placeholderInfo.get(id)
+					if (!sha || !info)
+						throw badArguments(
+							'Unknown placeholder file.',
+							'Pass a file returned by an earlier generate() call.',
+						)
+					placeholderShas.add(sha)
+					return { $file: sha, source: info.source }
+				},
+			)
+
+			const hasPlaceholder = placeholderShas.size > 0
+			const request: JobRequest = { model, input: resolved.input, take }
+			const { id } = await identityOf(request)
+
+			await prevReg
+
+			const existing = turn.nodeByKey.get(id)
+			if (existing) {
+				if (existing.kind === 'failed') {
+					turn.state.steps.push({
+						seq: callSeq,
+						nodeSeq: existing.seq,
+						sources: [],
+						kind: 'failed',
+						jobId: existing.jobId,
+						model: existing.model,
+						message: existing.message,
+					})
+					throw jobFailedError({
+						model: existing.model,
+						jobId: existing.jobId,
+						attemptId: existing.attemptId,
+						message: existing.message,
+					})
+				}
+				if (!hasPlaceholder && !turn.state.stopped) {
+					call.notice(
+						`${id} was asked for twice and is one job. For another draw: generate(model, params, { take: ${request.take + 1} }).`,
+					)
+				}
+				recordDuplicateStep(turn, callSeq, existing)
+				return existing.wire
+			}
+
+			const stmt = turn.statements[call.statement] ?? null
+			const allowedUnpriced =
+				turn.env.config.budget.allowUnpriced.includes(model)
+			const attempt = hasPlaceholder ? null : turn.env.ledger.current(id)
+
+			if (attempt?.state === 'done') {
+				const nodeSeq = ++turn.nodeSeq
+				const sources = extractEdges(nodeSeq, resolved.recorded).map(
+					(edge) => edge.from,
 				)
-			placeholderShas.add(sha)
-			return { $file: sha }
-		},
-	)) as Record<string, unknown>
+				const planKind = taintedAtCall ? 'estimated' : 'hit'
+				const wire = doneViewOf(turn.env, id, attempt, {
+					kind: 'step',
+					step: nodeSeq,
+				})
+				turn.nodeByKey.set(id, {
+					seq: nodeSeq,
+					kind: 'ok',
+					stepKind: planKind,
+					jobId: id,
+					model,
+					ledgerState: taintedAtCall ? 'hit' : null,
+					wire,
+				})
+				turn.state.steps.push(
+					taintedAtCall
+						? {
+								seq: callSeq,
+								nodeSeq,
+								sources,
+								kind: 'estimated',
+								jobId: id,
+								model,
+								ledgerState: 'hit',
+								quote: null,
+								unpricedReason: null,
+								allowedUnpriced: true,
+								dependsOnUpstream: false,
+								duplicate: false,
+							}
+						: {
+								seq: callSeq,
+								nodeSeq,
+								sources,
+								kind: 'hit',
+								jobId: id,
+								model,
+								duplicate: false,
+							},
+				)
+				turn.recorder?.recordNode({
+					seq: nodeSeq,
+					model,
+					take,
+					params: resolved.recorded,
+					statement: Number.isInteger(call.statement) ? call.statement : null,
+					line: stmt?.line ?? null,
+					variable: stmt?.variable ?? null,
+					title: titleOf(stmt, resolved.input),
+					planKind: 'hit',
+					quoteNanoUsd: null,
+					quoteBound: null,
+					unpricedReason: null,
+					allowedUnpriced,
+					dependsOnUpstream: false,
+					jobId: id,
+					attemptId: attempt.id,
+				})
+				return wire
+			}
 
-	const hasPlaceholder = placeholderShas.size > 0
-	const request: JobRequest = { model, input, take }
-	const { id } = await identityOf(request)
-	const duplicate = turn.asked.has(id)
-	if (duplicate && !hasPlaceholder)
-		call.notice(
-			`${id} was asked for twice and is one job. For another draw: generate(model, params, { take: ${request.take + 1} }).`,
+			if (
+				attempt?.state === 'failed' &&
+				(attempt.failure.kind === 'rejected' ||
+					attempt.failure.kind === 'failed')
+			) {
+				const nodeSeq = ++turn.nodeSeq
+				const sources = extractEdges(nodeSeq, resolved.recorded).map(
+					(edge) => edge.from,
+				)
+				turn.nodeByKey.set(id, {
+					seq: nodeSeq,
+					kind: 'failed',
+					jobId: id,
+					model,
+					attemptId: attempt.id,
+					message: attempt.failure.message,
+				})
+				turn.state.steps.push({
+					seq: callSeq,
+					nodeSeq,
+					sources,
+					kind: 'failed',
+					jobId: id,
+					model,
+					message: attempt.failure.message,
+				})
+				turn.recorder?.recordNode({
+					seq: nodeSeq,
+					model,
+					take,
+					params: resolved.recorded,
+					statement: Number.isInteger(call.statement) ? call.statement : null,
+					line: stmt?.line ?? null,
+					variable: stmt?.variable ?? null,
+					title: titleOf(stmt, resolved.input),
+					planKind: 'failed',
+					quoteNanoUsd: null,
+					quoteBound: null,
+					unpricedReason: null,
+					allowedUnpriced,
+					dependsOnUpstream: false,
+					jobId: id,
+					attemptId: attempt.id,
+				})
+				throw jobFailedError({
+					model,
+					jobId: id,
+					attemptId: attempt.id,
+					message: attempt.failure.message,
+				})
+			}
+
+			const described = turn.env.describe
+				? await turn.env.describe(model)
+				: await describeModel(turn.env.providers, model)
+
+			if (attempt && isRunningAttempt(attempt)) {
+				const nodeSeq = ++turn.nodeSeq
+				const sources = extractEdges(nodeSeq, resolved.recorded).map(
+					(edge) => edge.from,
+				)
+				const planKind = taintedAtCall ? 'estimated' : 'running'
+				const wire = makePlanJobWire(
+					turn,
+					described.model,
+					resolved.input,
+					nodeSeq,
+					id,
+					{ kind: 'step', step: nodeSeq },
+				)
+				turn.nodeByKey.set(id, {
+					seq: nodeSeq,
+					kind: 'ok',
+					stepKind: planKind,
+					jobId: id,
+					model,
+					ledgerState: taintedAtCall ? 'running' : null,
+					runningState: attempt.state,
+					wire,
+				})
+				turn.state.steps.push(
+					taintedAtCall
+						? {
+								seq: callSeq,
+								nodeSeq,
+								sources,
+								kind: 'estimated',
+								jobId: id,
+								model,
+								ledgerState: 'running',
+								quote: null,
+								unpricedReason: null,
+								allowedUnpriced: true,
+								dependsOnUpstream: false,
+								duplicate: false,
+							}
+						: {
+								seq: callSeq,
+								nodeSeq,
+								sources,
+								kind: 'running',
+								jobId: id,
+								model,
+								state: attempt.state,
+								duplicate: false,
+							},
+				)
+				turn.recorder?.recordNode({
+					seq: nodeSeq,
+					model,
+					take,
+					params: resolved.recorded,
+					statement: Number.isInteger(call.statement) ? call.statement : null,
+					line: stmt?.line ?? null,
+					variable: stmt?.variable ?? null,
+					title: titleOf(stmt, resolved.input),
+					planKind: 'running',
+					quoteNanoUsd: attempt.price?.quote.nanoUsd ?? null,
+					quoteBound: attempt.price?.quote.bound ?? null,
+					unpricedReason: null,
+					allowedUnpriced,
+					dependsOnUpstream: false,
+					jobId: id,
+					attemptId: attempt.id,
+				})
+				return wire
+			}
+
+			// New job: validate params just as `run` would before claiming.
+			validateInput(described.model, resolved.input)
+			turn.quoteSignal.throwIfAborted()
+
+			const nodeSeq = ++turn.nodeSeq
+			const sources = extractEdges(nodeSeq, resolved.recorded).map(
+				(edge) => edge.from,
+			)
+			const visibleId = hasPlaceholder ? null : id
+			const planKind = taintedAtCall ? 'estimated' : 'known'
+			const wire = makePlanJobWire(
+				turn,
+				described.model,
+				resolved.input,
+				nodeSeq,
+				visibleId,
+				{ kind: 'step', step: nodeSeq },
+			)
+			turn.nodeByKey.set(id, {
+				seq: nodeSeq,
+				kind: 'ok',
+				stepKind: planKind,
+				jobId: visibleId,
+				model,
+				ledgerState: null,
+				wire,
+			})
+
+			// Record the node and step immediately before quoting so an early stop
+			// whose quote cap elapses never drops the step from the trace or report.
+			const step: Extract<PlanStep, { kind: 'known' | 'estimated' }> = {
+				seq: callSeq,
+				nodeSeq,
+				sources,
+				kind: planKind,
+				jobId: visibleId,
+				model,
+				ledgerState: null,
+				quote: null,
+				unpricedReason: UNFINISHED_QUOTE_REASON,
+				allowedUnpriced,
+				dependsOnUpstream: false,
+				duplicate: false,
+				quotePending: true,
+			}
+			turn.state.steps.push(step)
+			const recordSnapshot = (args: {
+				quoteNanoUsd: number | null
+				quoteBound: 'exact' | 'upper' | 'estimate' | null
+				unpricedReason: string | null
+				dependsOnUpstream: boolean
+			}) => {
+				turn.recorder?.recordNode({
+					seq: nodeSeq,
+					model,
+					take,
+					params: resolved.recorded,
+					statement: Number.isInteger(call.statement) ? call.statement : null,
+					line: stmt?.line ?? null,
+					variable: stmt?.variable ?? null,
+					title: titleOf(stmt, resolved.input),
+					planKind,
+					quoteNanoUsd: args.quoteNanoUsd,
+					quoteBound: args.quoteBound,
+					unpricedReason: args.unpricedReason,
+					allowedUnpriced,
+					dependsOnUpstream: args.dependsOnUpstream,
+					jobId: visibleId,
+					attemptId: null,
+				})
+			}
+			recordSnapshot({
+				quoteNanoUsd: null,
+				quoteBound: null,
+				unpricedReason: null,
+				dependsOnUpstream: false,
+			})
+			unfinishedQuotes.set(nodeSeq, () => {
+				step.quotePending = true
+				step.unpricedReason = UNFINISHED_QUOTE_REASON
+				recordSnapshot({
+					quoteNanoUsd: null,
+					quoteBound: null,
+					unpricedReason: UNFINISHED_QUOTE_REASON,
+					dependsOnUpstream: false,
+				})
+			})
+
+			newJob = {
+				nodeSeq,
+				model,
+				take,
+				request,
+				recordedParams: resolved.recorded,
+				placeholderShas,
+				described,
+				visibleId,
+				wire,
+				stmt,
+				planKind,
+				allowedUnpriced,
+				step,
+			}
+		} finally {
+			regDone.resolve()
+		}
+
+		const accounts = turn.env.providers.filter((each) =>
+			newJob.model.startsWith(`${each.prefix}:`),
 		)
-	turn.asked.add(id)
-
-	const attempt = hasPlaceholder ? null : turn.env.ledger.current(id)
-
-	if (attempt?.state === 'done') {
-		turn.state.steps.push(
-			taintedAtCall
-				? {
-						seq,
-						kind: 'estimated',
-						jobId: id,
-						model,
-						ledgerState: 'hit',
-						quote: null,
-						unpricedReason: null,
-						allowedUnpriced: true,
-						dependsOnUpstream: false,
-						duplicate,
-					}
-				: { seq, kind: 'hit', jobId: id, model, duplicate },
+		const endpoint = newJob.model.slice(newJob.model.indexOf(':') + 1)
+		const { quote, unpricedReason, dependsOnUpstream } = await quoteNewJob(
+			turn,
+			accounts,
+			endpoint,
+			newJob.described,
+			newJob.request,
+			newJob.placeholderShas,
+			turn.quoteSignal,
 		)
-		return doneViewOf(turn.env, id, attempt)
+
+		if (!turn.state.sealed) {
+			unfinishedQuotes.delete(newJob.nodeSeq)
+			newJob.step.quote = quote
+			newJob.step.unpricedReason = unpricedReason
+			newJob.step.dependsOnUpstream = dependsOnUpstream
+			newJob.step.quotePending = false
+			turn.recorder?.recordNode({
+				seq: newJob.nodeSeq,
+				model: newJob.model,
+				take: newJob.take,
+				params: newJob.recordedParams,
+				statement: Number.isInteger(call.statement) ? call.statement : null,
+				line: newJob.stmt?.line ?? null,
+				variable: newJob.stmt?.variable ?? null,
+				title: titleOf(newJob.stmt, newJob.request.input),
+				planKind: newJob.planKind,
+				quoteNanoUsd: quote?.nanoUsd ?? null,
+				quoteBound: quote?.bound ?? null,
+				unpricedReason,
+				allowedUnpriced: newJob.allowedUnpriced,
+				dependsOnUpstream,
+				jobId: newJob.visibleId,
+				attemptId: null,
+			})
+		}
+
+		return newJob.wire
 	}
 
-	if (
-		attempt?.state === 'failed' &&
-		(attempt.failure.kind === 'rejected' || attempt.failure.kind === 'failed')
-	) {
-		turn.state.steps.push({
-			seq,
-			kind: 'failed',
-			jobId: id,
-			model,
-			message: attempt.failure.message,
-		})
-		throw jobFailedError({
-			model,
-			jobId: id,
-			attemptId: attempt.id,
-			message: attempt.failure.message,
-		})
-	}
-
-	const described = await describeModel(turn.env.providers, model)
-
-	if (attempt && isRunningAttempt(attempt)) {
-		turn.state.steps.push(
-			taintedAtCall
-				? {
-						seq,
-						kind: 'estimated',
-						jobId: id,
-						model,
-						ledgerState: 'running',
-						quote: null,
-						unpricedReason: null,
-						allowedUnpriced: true,
-						dependsOnUpstream: false,
-						duplicate,
-					}
-				: {
-						seq,
-						kind: 'running',
-						jobId: id,
-						model,
-						state: attempt.state,
-						duplicate,
-					},
-		)
-		return makePlanJobWire(turn, described.model, input, seq, id)
-	}
-
-	// New job: validate params just as `run` would before claiming.
-	validateInput(described.model, input)
-	call.check()
-
-	const accounts = turn.env.providers.filter((each) =>
-		model.startsWith(`${each.prefix}:`),
+	const promise = runWork()
+	const tracked = promise.then(
+		() => undefined,
+		() => undefined,
 	)
-	const endpoint = model.slice(model.indexOf(':') + 1)
-	const { quote, unpricedReason, dependsOnUpstream } = await quoteNewJob(
-		turn,
-		accounts,
-		endpoint,
-		described,
-		request,
-		placeholderShas,
-		call.signal,
-	)
-
-	const allowedUnpriced = turn.env.config.budget.allowUnpriced.includes(model)
-	const visibleId = hasPlaceholder ? null : id
-
-	turn.state.steps.push({
-		seq,
-		kind: taintedAtCall ? 'estimated' : 'known',
-		jobId: visibleId,
-		model,
-		ledgerState: null,
-		quote,
-		unpricedReason,
-		allowedUnpriced,
-		dependsOnUpstream,
-		duplicate,
-	})
-
-	return makePlanJobWire(turn, described.model, input, seq, visibleId)
+	pendingQuotes.add(tracked)
+	void tracked.finally(() => pendingQuotes.delete(tracked))
+	return await promise
 }
 
 async function planDispatch(
@@ -604,10 +1095,23 @@ async function planDispatch(
 			return await planGenerate(call, args)
 		case 'job': {
 			const id = String(args[0])
+			const planned = turn.nodeByKey.get(id)
+			if (planned) {
+				if (planned.kind === 'failed')
+					throw jobFailedError({
+						model: planned.model,
+						jobId: planned.jobId,
+						attemptId: planned.attemptId,
+						message: planned.message,
+					})
+				return planned.wire
+			}
 			const req = turn.env.ledger.request(id)
 			if (!req) throw jobNotFoundError(id)
 			const attempt = turn.env.ledger.current(id)
-			if (attempt?.state === 'done') return doneViewOf(turn.env, id, attempt)
+			const jobSource: JobSource = { kind: 'job', jobId: id }
+			if (attempt?.state === 'done')
+				return doneViewOf(turn.env, id, attempt, jobSource)
 			if (
 				attempt?.state === 'failed' &&
 				(attempt.failure.kind === 'rejected' ||
@@ -620,15 +1124,28 @@ async function planDispatch(
 					message: attempt.failure.message,
 				})
 			if (attempt && isRunningAttempt(attempt)) {
-				const described = await describeModel(turn.env.providers, req.model)
-				return makePlanJobWire(turn, described.model, req.input, 0, id)
+				const cached = turn.runningJobWires.get(id)
+				if (cached) return cached
+				const described = turn.env.describe
+					? await turn.env.describe(req.model)
+					: await describeModel(turn.env.providers, req.model)
+				const wire = makePlanJobWire(
+					turn,
+					described.model,
+					req.input,
+					0,
+					id,
+					jobSource,
+				)
+				turn.runningJobWires.set(id, wire)
+				return wire
 			}
 			throw domainError('NOT_SENT', 'Nothing was sent for it.', {
 				hint: 'Run the script that asks for it.',
 			})
 		}
 		case 'job.pull': {
-			const [idOrToken, dir] = args as [string, unknown]
+			const [idOrToken, dir, rawJobSource] = args as [string, unknown, unknown]
 			if (dir !== undefined && (typeof dir !== 'string' || !dir))
 				throw badArguments(
 					'job.pull(dir?) takes a folder path when given.',
@@ -646,10 +1163,17 @@ async function planDispatch(
 			const attempt = turn.env.ledger.current(idOrToken)
 			if (attempt?.state !== 'done')
 				throw new Error(`${idOrToken} is not finished.`)
-			return doneViewOf(turn.env, idOrToken, attempt).assets
+			const jobSource = parseJobSource(rawJobSource) ?? {
+				kind: 'job' as const,
+				jobId: idOrToken,
+			}
+			// Return one file per place in the result, matching `exportJob` in `run`.
+			return filesAt(attempt.result).map(({ pointer, file }) =>
+				doneFileOf(turn.env, file.$file, pointer, jobSource, file.extra),
+			)
 		}
 		case 'file.pull': {
-			const [ref, to] = args as [Record<string, string>, unknown]
+			const [ref, to] = args as [Record<string, unknown>, unknown]
 			if (typeof to !== 'string' || !to)
 				throw badArguments(
 					'file.pull(path) takes the path to write.',
@@ -666,7 +1190,14 @@ async function planDispatch(
 				}
 			}
 			const hash =
-				ref.$file ?? (await turn.files.hashOf(ref.$from!, call.signal))
+				typeof ref.$file === 'string'
+					? ref.$file
+					: await turn.files.hashOf(String(ref.$from), call.signal)
+			const source =
+				parseFileSource(ref.$source) ??
+				(typeof ref.$from === 'string'
+					? { kind: 'file' as const, from: ref.$from }
+					: { kind: 'file' as const, from: `sha256:${hash}` })
 			const facts = turn.files.factsOf(hash)
 			return {
 				...(facts
@@ -683,6 +1214,7 @@ async function planDispatch(
 					: { contentType: 'application/octet-stream', size: 0 }),
 				path: to,
 				$file: hash,
+				$source: source,
 			}
 		}
 		default:
@@ -693,11 +1225,30 @@ async function planDispatch(
 export function createPlanHost(
 	cwd: string,
 	state: PlanState,
+	options: PlanHostOptions,
 ): ReplHost<PlanTurn> {
+	let statements: StatementInfo[] = []
 	return {
 		async context() {
-			const env = await openPlanEnv(cwd)
+			const env = await (options.openEnv ?? openPlanEnv)(cwd)
 			state.env = env
+			let recorder: TraceRecorder | null = null
+			if (options.record !== false) {
+				recorder = new TraceRecorder({
+					command: 'plan',
+					code: options.code,
+					cwd,
+					projectConfigPath: env.projectConfig,
+					perRunNanoUsd: nano(env.config.budget.perRunUsd),
+					boardName: options.board,
+					runId: null,
+					...(options.boardsDbPath ? { dbPath: options.boardsDbPath } : {}),
+					...(options.boardStoreOptions
+						? { storeOptions: options.boardStoreOptions }
+						: {}),
+				})
+			}
+			state.recorder = recorder
 			const fileStore: FileStoreView = {
 				ledger: env.ledger,
 				files: env.files,
@@ -706,10 +1257,16 @@ export function createPlanHost(
 				env,
 				files: new ScriptFiles(fileStore, { readOnly: true }),
 				state,
-				seq: 0,
+				recorder,
+				statements,
+				quoteSignal: options.quoteSignal ?? new AbortController().signal,
+				callSeq: 0,
+				nodeSeq: 0,
 				placeholderSeq: 0,
 				tainted: false,
-				asked: new Set(),
+				nodeByKey: new Map(),
+				runningJobWires: new Map(),
+				registerChain: Promise.resolve(),
 				placeholderSha: new Map(),
 				placeholderInfo: new Map(),
 				planJobs: new Map(),
@@ -718,6 +1275,11 @@ export function createPlanHost(
 		mask,
 		lint(input) {
 			lintScript(input.ast)
+			try {
+				statements = extractStatements(input.code, input.ast)
+			} catch {
+				statements = []
+			}
 		},
 		get limits() {
 			const ms = turnMs()
@@ -731,13 +1293,22 @@ export function createPlanHost(
 			view: VIEW,
 			sync(name, args) {
 				if (name === 'stop') {
-					const [step, model, jobId, field] = args as [
+					const [step, model, jobId, field, rawStatement] = args as [
 						number,
 						string,
 						string | null,
 						string,
+						unknown,
 					]
-					state.stopped ??= { step, model, jobId, field }
+					const statement =
+						typeof rawStatement === 'number' &&
+						Number.isInteger(rawStatement) &&
+						rawStatement >= 0
+							? rawStatement
+							: null
+					const line =
+						statement !== null ? (statements[statement]?.line ?? null) : null
+					state.stopped ??= { step, model, jobId, field, statement, line }
 					state.stopController.abort()
 					throw new ReplError(
 						'PLAN_STOP',
@@ -773,6 +1344,8 @@ function detailOf(step: PlanStep): string {
 			if (step.duplicate) return '$0 (same job as above)'
 			if (step.ledgerState === 'hit') return '$0 (hit if reached)'
 			if (step.ledgerState === 'running') return '$0 (running if reached)'
+			if (step.quotePending)
+				return `no price: ${step.unpricedReason ?? UNFINISHED_QUOTE_REASON}`
 			if (step.quote) {
 				const notes = [
 					step.quote.bound,
@@ -793,6 +1366,20 @@ function detailOf(step: PlanStep): string {
 	}
 }
 
+function sourcesOf(step: PlanStep): string {
+	if (step.sources.length === 0) return ''
+	const seen = new Set<string>()
+	const labels: string[] = []
+	for (const source of step.sources) {
+		const label = formatSourceLabel(source)
+		if (!seen.has(label)) {
+			seen.add(label)
+			labels.push(label)
+		}
+	}
+	return labels.length > 0 ? `from ${labels.join(', ')}` : ''
+}
+
 export function formatPlanReport(state: PlanState): string {
 	const steps = [...state.steps].sort((a, b) => a.seq - b.seq)
 	const lines: string[] = []
@@ -801,17 +1388,24 @@ export function formatPlanReport(state: PlanState): string {
 		lines.push('No generations.')
 	} else {
 		const rows = steps.map((step) => ({
+			num: `#${step.nodeSeq}`,
 			id: step.jobId ?? '(pending)',
 			model: step.model,
 			status: step.kind,
 			detail: detailOf(step),
+			from: sourcesOf(step),
 		}))
+		const numWidth = Math.max(...rows.map((r) => r.num.length))
 		const idWidth = Math.max(...rows.map((r) => r.id.length))
 		const modelWidth = Math.max(...rows.map((r) => r.model.length))
 		const statusWidth = Math.max(...rows.map((r) => r.status.length))
+		const detailWidth = Math.max(...rows.map((r) => r.detail.length))
 		for (const row of rows) {
+			const prefix = `${row.num.padEnd(numWidth)}  ${row.id.padEnd(idWidth)}  ${row.model.padEnd(modelWidth)}  ${row.status.padEnd(statusWidth)}  `
 			lines.push(
-				`${row.id.padEnd(idWidth)}  ${row.model.padEnd(modelWidth)}  ${row.status.padEnd(statusWidth)}  ${row.detail}`,
+				row.from
+					? `${prefix}${row.detail.padEnd(detailWidth)}  ${row.from}`
+					: `${prefix}${row.detail}`,
 			)
 		}
 	}
@@ -835,7 +1429,8 @@ export function formatPlanReport(state: PlanState): string {
 		if (step.quote) totalNano += step.quote.nanoUsd
 		else {
 			unpricedCount += 1
-			if (!step.allowedUnpriced) blockedModels.add(step.model)
+			if (!step.allowedUnpriced && !step.quotePending)
+				blockedModels.add(step.model)
 		}
 	}
 

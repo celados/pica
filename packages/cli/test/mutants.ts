@@ -16,6 +16,20 @@ type Mutant = {
 }
 
 const SIMULATION = 'cli/test/run.oracle.test.ts'
+const GRAPH_ORACLE = 'cli/test/graph.oracle.test.ts'
+
+const graph = (
+	breaks: string,
+	file: string,
+	find: string,
+	put: string,
+): Mutant => ({
+	breaks: `graph: ${breaks}`,
+	file,
+	test: GRAPH_ORACLE,
+	find,
+	put,
+})
 
 const ledger = (breaks: string, find: string, put: string): Mutant => ({
 	breaks,
@@ -265,6 +279,132 @@ const MUTANTS: Mutant[] = [
 		'turn.send(wire)\n',
 		'turn.send(wire)\n		await null\n',
 	),
+	graph(
+		'provenance enters the job id',
+		'cli/src/script/host.ts',
+		'const request: JobRequest = { model, input: resolved.input, take }',
+		'const request: JobRequest = { model, input: resolved.recorded, take }',
+	),
+	graph(
+		'provenance leaks onto resolved input file refs',
+		'cli/src/script/common.ts',
+		'input: { $file: value.$file },\n\t\t\trecorded: recordedFile(source, value.$file),',
+		'input: { $file: value.$file, $source: source },\n\t\t\trecorded: recordedFile(source, value.$file),',
+	),
+	graph(
+		'a failing boards.db stops a run',
+		'cli/src/boards/recorder.ts',
+		'\t\t\tthis.#traceId = trace.id\n\t\t} catch (error) {\n\t\t\tthis.#fail(error)\n\t\t}',
+		'\t\t\tthis.#traceId = trace.id\n\t\t} catch (error) {\n\t\t\tthrow error\n\t\t}',
+	),
+	graph(
+		'guest drops file provenance on returned files',
+		'cli/src/script/guest.ts',
+		'if(x.$source)__sources.set(f,x.$source)',
+		'if(false)__sources.set(f,x.$source)',
+	),
+	graph(
+		'a script sees where its files came from',
+		'cli/src/script/guest.ts',
+		'if(x.$source)__sources.set(f,x.$source)',
+		'if(x.$source){__sources.set(f,x.$source);f.$source=x.$source}',
+	),
+	graph(
+		'a quote that arrives late is thrown away',
+		'cli/src/script/plan-host.ts',
+		'if (!turn.state.sealed) {',
+		'if (!turn.state.finished) {',
+	),
+	graph(
+		'duplicate requests create duplicate nodes',
+		'cli/src/script/host.ts',
+		'const duplicate = existing !== undefined',
+		'const duplicate = false && existing !== undefined',
+	),
+	graph(
+		'job.assets repeats duplicate files instead of matching 3.1.0 filesOf',
+		'cli/src/script/common.ts',
+		'if (!seen.has(value.$file)) {',
+		'if (true) {',
+	),
+	graph(
+		'locked boards.db consumes the run wait deadline',
+		'cli/src/script/host.ts',
+		`\t\t\tconst recorder =
+				options.record !== false
+					? new TraceRecorder({
+							command: 'run',
+							code,
+							cwd,
+							projectConfigPath: bench.projectConfig,
+							perRunNanoUsd: nano(bench.budget.perRunUsd),
+							boardName: options.board,
+							runId,
+							...(options.boardsDbPath ? { dbPath: options.boardsDbPath } : {}),
+							...(options.boardStoreOptions
+								? { storeOptions: options.boardStoreOptions }
+								: {}),
+						})
+					: null
+			const run = bench.run({
+				runId,
+				onAttempt: (attempt) => {
+					const slot = nodeByJobId.get(attempt.jobId)
+					if (!slot || !recorder) return
+					attemptBySeq.set(slot.seq, attempt)
+					recorder.updateNodeAttempt({
+						seq: slot.seq,
+						jobId: attempt.jobId,
+						attemptId: attempt.id,
+						quoteNanoUsd: attempt.price?.quote.nanoUsd ?? null,
+						quoteBound: attempt.price?.quote.bound ?? null,
+					})
+				},
+			})`,
+		`\t\t\tlet recorder: TraceRecorder | null = null
+			const run = bench.run({
+				runId,
+				onAttempt: (attempt) => {
+					const slot = nodeByJobId.get(attempt.jobId)
+					if (!slot || !recorder) return
+					attemptBySeq.set(slot.seq, attempt)
+					recorder.updateNodeAttempt({
+						seq: slot.seq,
+						jobId: attempt.jobId,
+						attemptId: attempt.id,
+						quoteNanoUsd: attempt.price?.quote.nanoUsd ?? null,
+						quoteBound: attempt.price?.quote.bound ?? null,
+					})
+				},
+			})
+			if (options.record !== false) {
+				recorder = new TraceRecorder({
+					command: 'run',
+					code,
+					cwd,
+					projectConfigPath: bench.projectConfig,
+					perRunNanoUsd: nano(bench.budget.perRunUsd),
+					boardName: options.board,
+					runId,
+					...(options.boardsDbPath ? { dbPath: options.boardsDbPath } : {}),
+					...(options.boardStoreOptions
+						? { storeOptions: options.boardStoreOptions }
+						: {}),
+				})
+			}`,
+	),
+	graph(
+		'swapped inputs across top-level statements keep the same fingerprint',
+		'cli/src/boards/fingerprint.ts',
+		'statement: node.statement,',
+		'statement: null,',
+	),
+	graph(
+		'an unfinished plan quote still seals a non-null fingerprint',
+		'cli/src/script/plan-host.ts',
+		'incomplete,',
+		'incomplete: false,',
+	),
 ]
 
 const packages = join(import.meta.dir, '../..')
@@ -282,7 +422,15 @@ async function tryNext(): Promise<void> {
 		trouble.push(`stale: "${breaks}" must match ${file} once; update it`)
 	} else {
 		const run = Bun.spawn(
-			['bun', 'test', '--preload', join(import.meta.dir, 'mutate.ts'), test],
+			[
+				'bun',
+				'test',
+				'--preload',
+				join(import.meta.dir, '../../testkit/test/own-home.ts'),
+				'--preload',
+				join(import.meta.dir, 'mutate.ts'),
+				test,
+			],
 			{
 				cwd: packages,
 				env: { ...process.env, PICA_MUTANT: JSON.stringify(mutant) },

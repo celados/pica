@@ -25,6 +25,8 @@ export type LoadedConfig = {
 	layers: { path: string; layer: ConfigLayer }[]
 	/** Where `outDir` starts: the project's config, or else the current folder. */
 	root: string
+	/** The project's own `pica.config.ts`, or null when only shared/defaults apply. */
+	projectConfig: string | null
 }
 
 function find(from: string): string | null {
@@ -96,5 +98,6 @@ export async function loadConfig(cwd: string): Promise<LoadedConfig> {
 		paths: layers.map((each) => each.path),
 		layers,
 		root: project === null ? from : dirname(project),
+		projectConfig: project,
 	}
 }

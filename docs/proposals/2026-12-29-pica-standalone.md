@@ -246,8 +246,8 @@ export default definePica({
 
 ```text
 pica query --sql "…"           只读 SQL，看一切：模型与签名 spec(id)、任务、历史、文件、花费、账号、配置
-pica plan --code - < clip.js   试运行：复用哪些、新建哪些、大约多少钱
-pica run --code - < clip.js    执行；短片段用 heredoc
+pica plan [--board <name>] --code - < clip.js   试运行：复用哪些、新建哪些、每步文件来源、大约多少钱
+pica run [--board <name>] --code - < clip.js    执行；短片段用 heredoc
 pica job.wait --jobs [job]…    等完并存好；不写 job 则收尾本机全部在途任务
 pica job.pull --jobs <job>…    等完，再把整个任务的文件导出到项目
 pica job.retry --attempt <attempt>  作废这次尝试，允许再付一次
@@ -357,7 +357,7 @@ type Job<Response> = {
 
 **`plan` 与 `run` 共用脚本引擎**（`argc-repl/durable`），换一个宿主。它可以下载素材、查实时价格，不提交、不上传、不写文件。规则只有两条：
 
-1. **遇到第一个没做过的任务之前**，每一步标 `hit`（复用）或 `known`（报价即提交时的报价）；**它的结果一旦交还给脚本，之后的都标 `estimated`**。不追踪哪个值来自哪里，JS 里也追踪不了。
+1. **遇到第一个没做过的任务之前**，每一步标 `hit`（复用）或 `known`（报价即提交时的报价）；**它的结果一旦交还给脚本，之后的都标 `estimated`**。文件对象携带自己的来源（哪一步的哪个位置，或 `file()` / `job()`），供 `plan` 报告来源与 `boards.db` 记录依赖图，不进入参数和任务身份；非文件的 JS 值（文字、数字）不追踪来源。
 2. **没做过的任务，结果里只有文件给占位**：可以传给下一步，个数取自参数或默认值。下游计价要用到它的时长、尺寸时，标为“取决于上游”。脚本去读其他还不存在的值（文字、坐标）时，`plan` 就停在那里，报出已经算清的步骤和停下的字段。
 
 不编造假的文字和数字：假值会让循环次数算错、让 `JSON.parse` 报假错误。最常见的“图生视频”只传文件，能一路报到底。

@@ -1,6 +1,6 @@
 import type { RuntimeIO } from '@celados/argc'
 import type { ReplHost } from '@celados/argc-repl'
-import type { ReplyContext } from '@celados/argc-repl/durable'
+import type { ReplyContext, TurnFacts } from '@celados/argc-repl/durable'
 
 import { ArgcError, defineBase } from '@celados/argc'
 import { ReplError } from '@celados/argc-repl'
@@ -11,13 +11,27 @@ import { join } from 'node:path'
 import * as v from 'valibot'
 
 import { cacheDir } from '../paths.ts'
-import { createRunHost } from '../script/host.ts'
+import {
+	createRunHost,
+	finishRunTrace,
+	type RunTraceState,
+} from '../script/host.ts'
 
 const base = defineBase({ jsonSchema: toStandardJsonSchema })
 
 const codeField = ref(v.string(), [fileScheme], {
 	description: 'JavaScript to run; `-` reads it from stdin (use a heredoc).',
 })
+
+const boardField = v.optional(
+	v.pipe(
+		v.string(),
+		v.nonEmpty(),
+		v.description(
+			'Board name to group runs under; defaults to the project folder name.',
+		),
+	),
+)
 
 /** Where per-run audit records (`exec_<n>.yaml`, latest 64) are stored. */
 export function runRecordDir(): string {
@@ -48,7 +62,10 @@ export async function executeRunTurn<C>(
 	code: string,
 	io: RuntimeIO,
 	host: ReplHost<C>,
-	options: { outDir?: () => string } = {},
+	options: {
+		outDir?: () => string
+		onFinished?: (facts: TurnFacts) => void
+	} = {},
 ): Promise<unknown> {
 	const envReplDir = process.env.ARGC_REPL_DIR
 	io.setOutputContext?.({
@@ -78,6 +95,7 @@ export async function executeRunTurn<C>(
 		throw asFailure(cause, reply)
 	}
 
+	options.onFinished?.(facts)
 	return settle(facts, io, reply)
 }
 
@@ -89,9 +107,51 @@ export default base.command(
 			'pica run --code - < clip.js',
 			"pica run --code - <<'EOF'\nconst hero = await generate('fal:fal-ai/flux/schnell', { prompt: 'a red bicycle' })\nawait hero.pull('./public/hero')\nhero\nEOF",
 		],
-		input: v.object({ code: codeField }),
+		input: v.object({ code: codeField, board: boardField }),
 		stdin: 'code',
 	},
-	async ({ input, io }) =>
-		await executeRunTurn(input.code, io, createRunHost(input.code)),
+	async (ctx) => {
+		const { input, io } = ctx
+		const state: RunTraceState = {
+			recorder: null,
+			bench: null,
+			finished: false,
+		}
+		let noticed = false
+		const emitNotice = () => {
+			if (!noticed && state.recorder?.notice) {
+				noticed = true
+				io.notice(state.recorder.notice)
+			}
+		}
+		try {
+			return await executeRunTurn(
+				input.code,
+				io,
+				createRunHost(input.code, { board: input.board, state }),
+				{
+					onFinished: (facts) => {
+						finishRunTrace(state, facts.error)
+						emitNotice()
+					},
+				},
+			)
+		} catch (cause) {
+			if (!state.finished && state.recorder) {
+				finishRunTrace(
+					state,
+					cause instanceof ReplError
+						? cause
+						: new ReplError(
+								'FAILED',
+								cause instanceof Error ? cause.message : String(cause),
+							),
+				)
+			}
+			emitNotice()
+			throw cause
+		} finally {
+			state.recorder?.close()
+		}
+	},
 )

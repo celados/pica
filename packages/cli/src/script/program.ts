@@ -11,11 +11,12 @@ const quoted = (path: string) =>
  * The command that runs this very script again, from a copy of it: written out
  * again, one other space in a prompt is another job.
  */
-export function rerunOf(code: string): string {
+export function rerunOf(code: string, board?: string): string {
 	const folder = join(dataDir(), 'programs')
 	const name = createHash('sha256').update(code).digest('hex').slice(0, 12)
 	const path = join(folder, `${name}.js`)
 	mkdirSync(folder, { recursive: true })
 	writeFileSync(path, code)
-	return `pica run --code - < ${quoted(path)}`
+	const boardPart = board ? ` --board ${quoted(board)}` : ''
+	return `pica run${boardPart} --code - < ${quoted(path)}`
 }
