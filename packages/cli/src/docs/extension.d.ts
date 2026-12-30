@@ -1,151 +1,6 @@
 /**
- * @file Write a custom provider extension for `pica.config.ts`:
- *
- * ```ts
- * import { defineProvider, output } from '@celados/pica/extension'
- *
- * export const acme = defineProvider({
- * 	prefix: 'acme',
- * 	name: 'Acme Studio',
- * 	settings: { apiKey: 'secret' },
- * 	baseUrl: 'https://api.acme.example/v1',
- * 	headers: ({ apiKey }) => ({ authorization: `Bearer ${apiKey}` }),
- * 	models: [
- * 		{
- * 			id: 'draw',
- * 			name: 'Acme Draw',
- * 			description: 'Generates an image from a prompt and optional reference.',
- * 			task: 'text-to-image',
- * 			input: {
- * 				type: 'object',
- * 				required: ['prompt'],
- * 				properties: {
- * 					prompt: { type: 'string', description: 'Prompt text.' },
- * 					image_url: { type: 'string', format: 'file' },
- * 				},
- * 			},
- * 			output: {
- * 				type: 'object',
- * 				properties: {
- * 					image_url: { type: 'string', format: 'file' },
- * 				},
- * 			},
- * 			example: { prompt: 'a ceramic lantern' },
- * 			price: () => ({ credits: 10, bound: 'exact' }),
- * 		},
- * 	],
- * 	upload: async (file, { http }) => {
- * 		const res = (await http.postForm('/files', { file })) as {
- * 			data: { file_token: string }
- * 		}
- * 		return res.data.file_token
- * 	},
- * 	submit: ({ model, input }) => ({
- * 		path: `/generations/${model}`,
- * 		json: input,
- * 	}),
- * 	label: 'external_task_id',
- * 	answer: ({ status, body }) => {
- * 		const b = body as {
- * 			code?: number
- * 			message?: string
- * 			data?: { task_id?: string }
- * 		}
- * 		if (status === 200 && b.code === 0 && b.data?.task_id) {
- * 			return { kind: 'accepted', id: b.data.task_id }
- * 		}
- * 		if (b.code === 4001) {
- * 			return { kind: 'rejected', message: b.message ?? 'invalid input' }
- * 		}
- * 		if (b.code === 4002) {
- * 			return { kind: 'busy', message: b.message ?? 'busy' }
- * 		}
- * 		if (b.code === 4003) {
- * 			return { kind: 'account', message: b.message ?? 'account refused' }
- * 		}
- * 		return undefined
- * 	},
- * 	poll: async ({ id }, { http }) => {
- * 		const res = (await http.get(`/tasks/${id}`)) as {
- * 			data: {
- * 				status: string
- * 				message?: string
- * 				credits_consumed?: number
- * 				output?: { image_url: string }
- * 			}
- * 		}
- * 		const { data } = res
- * 		if (data.status === 'queued' || data.status === 'running') {
- * 			return { kind: 'waiting' }
- * 		}
- * 		if (data.status === 'failed' || data.status === 'expired') {
- * 			return { kind: 'failed', message: data.message ?? data.status }
- * 		}
- * 		if (data.status === 'success' && data.output?.image_url) {
- * 			return {
- * 				kind: 'done',
- * 				data: { image_url: output(data.output.image_url) },
- * 				credits: data.credits_consumed,
- * 			}
- * 		}
- * 		return undefined
- * 	},
- * 	find: async ({ sentAt }, { http }) => {
- * 		const res = (await http.get('/tasks/history', {
- * 			query: { since: sentAt.toISOString() },
- * 		})) as { data: { items: { task_id: string; external_task_id?: string }[] } }
- * 		return res.data.items.map((item) => ({
- * 			id: item.task_id,
- * 			label: item.external_task_id,
- * 		}))
- * 	},
- * 	balance: async ({ http }) => {
- * 		const res = (await http.get('/account/balance')) as {
- * 			data: { credits: number; plan?: string }
- * 		}
- * 		return { credits: res.data.credits, plan: res.data.plan }
- * 	},
- * 	samples: {
- * 		upload: { code: 0, data: { file_token: 'tok_sample_1' } },
- * 		answer: {
- * 			accepted: { status: 200, body: { code: 0, data: { task_id: 't_1' } } },
- * 			rejected: { status: 200, body: { code: 4001, message: 'bad prompt' } },
- * 			busy: { status: 200, body: { code: 4002, message: 'rate limited' } },
- * 			account: { status: 200, body: { code: 4003, message: 'no credits' } },
- * 		},
- * 		poll: {
- * 			waiting: { code: 0, data: { status: 'running' } },
- * 			failed: { code: 0, data: { status: 'failed', message: 'blocked' } },
- * 			expired: { code: 0, data: { status: 'expired', message: 'file expired' } },
- * 			done: {
- * 				code: 0,
- * 				data: {
- * 					status: 'success',
- * 					credits_consumed: 10,
- * 					output: {
- * 						image_url: 'https://cdn.acme.example/t_1.png?Signature=abc&Expires=9999',
- * 					},
- * 				},
- * 			},
- * 		},
- * 		find: {
- * 			body: {
- * 				code: 0,
- * 				data: {
- * 					items: [{ task_id: 't_1', external_task_id: 'sample-attempt-1' }],
- * 				},
- * 			},
- * 			label: 'sample-attempt-1',
- * 			id: 't_1',
- * 		},
- * 		balance: { code: 0, data: { credits: 250, plan: 'pro' } },
- * 	},
- * })
- * ```
- *
- * Then use it in `pica.config.ts`:
- * `providers: [acme({ apiKey: 'env:ACME_KEY', usdPerCredit: 0.01 })]`
- * Run `pica config.check` to run the offline self-check against `samples`.
+ * @file Write a provider for a vendor Pica does not have: one TypeScript file,
+ * used in `pica.config.ts`. Start from the example in `extension.md`.
  */
 
 /**
@@ -204,6 +59,7 @@ export type ExtensionHttp = {
 			headers?: Record<string, string>
 		},
 	): Promise<unknown>
+	/** A value may be the `ExtensionUploadFile` itself: name and type go with it. */
 	postForm(
 		path: string,
 		fields: Record<string, unknown>,
@@ -226,6 +82,11 @@ export type ExtensionAnswer =
 	| { kind: 'accepted'; id: string }
 	| { kind: 'rejected'; message: string }
 	| { kind: 'busy'; message: string }
+	/**
+	 * This account cannot serve it; the next one is asked. By default it is set
+	 * aside for the rest of the run (a refused key). `scope: 'request'`: it only
+	 * has too little left for this request, and is still asked for cheaper ones.
+	 */
 	| { kind: 'account'; message: string; scope?: 'request' }
 
 /**
@@ -324,7 +185,8 @@ export type ExtensionModel = {
 	 */
 	output?: Record<string, unknown>
 	/**
-	 * Valid example call. When it sets only `required` fields, Pica computes
+	 * Valid example call; for a file input any URL will do, it is never fetched.
+	 * When it sets only `required` fields, Pica computes
 	 * `models.default_usd` from it.
 	 */
 	example?: Record<string, unknown>
@@ -376,7 +238,12 @@ export type ExtensionDefinition = {
 		args: { id: string },
 		ctx: { http: ExtensionHttp },
 	) => Promise<ExtensionPollResult | null | undefined>
-	/** Lists recent vendor tasks with their labels so the base can recover a lost submit answer. */
+	/**
+	 * Lists vendor tasks with their labels so the base can recover a lost submit
+	 * answer. `sentAt` is when that request was sent: ask for a window around it,
+	 * not up to now (the self-check passes 1970). Throw when the vendor's answer
+	 * is not a list: an empty one says the task was not found.
+	 */
 	find?: (
 		args: { sentAt: Date },
 		ctx: { http: ExtensionHttp },
@@ -392,7 +259,8 @@ export type ExtensionDefinition = {
 type OutputMark = { readonly url: string }
 
 /**
- * Marks a delivered file URL inside `poll()`'s `done.data` so Pica downloads,
+ * Marks a delivered file URL anywhere inside `poll()`'s `done.data`, lists
+ * included (`urls.map((url) => output(url))`), so Pica downloads,
  * probes and stores it as a `File` (and refreshes it on 401/403/404/410).
  */
 export declare function output(
@@ -402,7 +270,7 @@ export declare function output(
 
 /**
  * Defines a provider extension and returns the account factory used in
- * `pica.config.ts` (`providers: [myVendor({ apiKey: 'env:...', usdPerCredit: 0.01 })]`).
+ * `pica.config.ts`. A whole one, and how to check it: `pica @doc.peek extension.md`.
  */
 export declare function defineProvider(
 	definition: ExtensionDefinition,

@@ -336,10 +336,42 @@ export default group(
 			{
 				description:
 					'Test every configured provider account and storage using free reads (plus one tiny probe object on R2). Exits 1 when nothing can generate.',
-				input: v.object({}),
+				input: v.object({
+					offline: v.optional(
+						v.pipe(
+							v.boolean(),
+							v.description(
+								'Only load the config and test each extension against its own samples: no key, no network. Exits 1 when one fails',
+							),
+						),
+						false,
+					),
+				}),
 			},
-			async () => {
+			async ({ input }) => {
 				const loaded = await readConfig(process.cwd())
+				if (input.offline) {
+					const extensions = await checkExtensions(
+						loaded.config.providers,
+						loaded.vendors,
+					)
+					const failed = extensions.filter((each) => each.status === 'error')
+					if (failed.length > 0)
+						throw domainError(
+							'EXTENSION_FAILED',
+							`Failed the offline self-check: ${failed.map((each) => each.prefix).join(', ')}.`,
+							{
+								hint: 'Fix what `failed` names, then run it again.',
+								config: loaded.paths,
+								extensions,
+							},
+						)
+					return {
+						config: loaded.paths,
+						extensions,
+						next: 'pica config.check (reads each account, free)',
+					}
+				}
 
 				const signal = AbortSignal.timeout(CHECK_TIMEOUT_MS)
 				const { config } = loaded

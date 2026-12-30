@@ -5,37 +5,6 @@
  * whole field, a budget limit only that limit. Run `pica config.init` to create
  * one and `pica config.check` to see which files apply and verify them.
  * Optional: with `FAL_KEY` in the environment the defaults below apply.
- *
- * ```ts
- * import { definePica, fal, r2 } from '@celados/pica/config'
- *
- * export default definePica({
- * 	providers: [fal({ apiKey: 'env:FAL_KEY' })],
- * 	outDir: './public/generated',
- * 	storage: r2({
- * 		accountId: '<cloudflare-account-id>',
- * 		bucket: '<bucket>',
- * 		accessKeyId: 'env:R2_ACCESS_KEY_ID',
- * 		secretAccessKey: 'env:R2_SECRET_ACCESS_KEY',
- * 		prefix: 'pica',
- * 	}),
- * 	budget: { perRunUsd: 2, perDayUsd: 10 },
- * })
- * ```
- *
- * A key may also be the value itself, for example from a file Git ignores:
- * `import { k } from './.secret.ts'`. Pica never prints it.
- * Add your own vendor extension: `pica @doc.peek extension.d.ts`.
- *
- * With Higgsfield, two accounts of it here:
- *
- * ```ts
- * providers: [
- * 	fal({ apiKey: 'env:FAL_KEY' }),
- * 	higgsfield({ account: 'work', usdPerCredit: 0.05 }),
- * 	higgsfield({ account: 'spare', usdPerCredit: 0.05 }),
- * ]
- * ```
  */
 
 /** A fal account, with your own key. */
@@ -83,6 +52,40 @@ export declare function r2(storage: {
 type Provider = { kind: string; account: string }
 type StorageConfig = { kind: 'r2'; accountId: string; bucket: string }
 
+/**
+ * The default export of `pica.config.ts`:
+ *
+ * ```ts
+ * import { definePica, fal, r2 } from '@celados/pica/config'
+ *
+ * export default definePica({
+ * 	providers: [fal({ apiKey: 'env:FAL_KEY' })],
+ * 	outDir: './public/generated',
+ * 	storage: r2({
+ * 		accountId: '<cloudflare-account-id>',
+ * 		bucket: '<bucket>',
+ * 		accessKeyId: 'env:PICA_R2_KEY_ID',
+ * 		secretAccessKey: 'env:PICA_R2_SECRET',
+ * 		prefix: 'pica',
+ * 	}),
+ * 	budget: { perRunUsd: 2, perDayUsd: 10 },
+ * })
+ * ```
+ *
+ * A key may also be the value itself, for example from a file Git ignores:
+ * `import { k } from './.secret.ts'`. Pica never prints it.
+ * Add your own vendor extension: `pica @doc.peek extension.md`.
+ *
+ * With Higgsfield, two accounts of it here:
+ *
+ * ```ts
+ * providers: [
+ * 	fal({ apiKey: 'env:FAL_KEY' }),
+ * 	higgsfield({ account: 'work', usdPerCredit: 0.05 }),
+ * 	higgsfield({ account: 'spare', usdPerCredit: 0.05 }),
+ * ]
+ * ```
+ */
 export declare function definePica(config: {
 	/**
 	 * The model id's prefix picks the vendor. Several accounts of one vendor are

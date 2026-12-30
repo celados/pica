@@ -201,7 +201,7 @@ export const tripo = defineProvider({
 - `pica config.check` 会跑它；**每个进程第一次用某个扩展付费前也自动跑一次**，放在真正发送的路径上，重试和换账号都绕不过。毫秒级，不缓存结果。
 - 自检证明不了 `samples` 与厂商真实行为一致，所以第一次接入仍需一次真实的最便宜调用。
 
-作者（通常是 agent）靠 `pica @doc.peek extension.d.ts` 得到类型和一个可运行的例子。冷考试加一题：给一份虚构厂商的 API 文档，写出能过自检的扩展。
+作者（通常是 agent）从 `pica @doc.peek extension.md` 得到一个可运行的例子和步骤，类型在 `extension.d.ts`；`pica config.check "{ offline: true }"` 只跑自检，不要 key、不联网。冷考试加一题：给一份虚构厂商的 API 文档，写出能过自检的扩展。
 
 ## 8. Tripo
 

@@ -21,8 +21,10 @@ import {
 	type PicaConfig,
 } from './define.ts'
 
-const CONFIG_MODULE = '@celados/pica/config'
-const EXTENSION_MODULE = '@celados/pica/extension'
+const OWN_MODULES: Record<string, Record<string, unknown>> = {
+	'@celados/pica/config': { definePica, fal, higgsfield, r2 },
+	'@celados/pica/extension': { defineProvider, output },
+}
 
 const OWN_FILE = realpathSync(fileURLToPath(import.meta.url))
 const OWN_SRC_DIR = OWN_FILE.endsWith('/config/load.ts')
@@ -52,14 +54,8 @@ function serveModules() {
 	Bun.plugin({
 		name: 'pica-config',
 		setup(builder) {
-			builder.module(CONFIG_MODULE, () => ({
-				loader: 'object',
-				exports: { definePica, fal, higgsfield, r2 },
-			}))
-			builder.module(EXTENSION_MODULE, () => ({
-				loader: 'object',
-				exports: { defineProvider, output },
-			}))
+			for (const [name, exports] of Object.entries(OWN_MODULES))
+				builder.module(name, () => ({ loader: 'object', exports }))
 		},
 	})
 }
@@ -199,6 +195,20 @@ function formatLoadError(entryPath: string, error: unknown): ConfigError {
 	const at = frame ? `${frame.file}:${frame.line}` : entryPath
 	if (error instanceof ConfigError) {
 		return new ConfigError(`${at}: ${error.message}`)
+	}
+	const missing =
+		error instanceof SyntaxError
+			? /^Export named '([^']+)' not found in module '([^']+)'/u.exec(
+					error.message,
+				)
+			: null
+	if (missing) {
+		// Bun gives no position, and the import may be in a file this one imports.
+		const [, name, module] = missing as unknown as [string, string, string]
+		const own = OWN_MODULES[module]
+		return new ConfigError(
+			`${entryPath}: it, or a file it imports, imports '${name}' from '${module}', which has no such export${own ? ` (it has ${Object.keys(own).join(', ')})` : ''}.`,
+		)
 	}
 	const kind = error instanceof Error ? error.name : 'error'
 	return new ConfigError(`${at}: it cannot be loaded (${kind})`)
