@@ -32,7 +32,7 @@ await hero.pull('./public/hero')
 hero
 \`\`\`
 
-The same request is never paid for twice: run the same file again until it finishes. Add \`--review\` to plan or run to wait for feedback.
+The same request is never paid for twice: run the same file again until it finishes. A rewritten prompt is another job. Add \`--review\` to plan or run to wait for a person's marks.
 
 Tables: \`models\`, \`model_fields\`, \`examples\`, \`models_fts\` (what can be made); \`jobs\`, \`attempts\`, \`files\`, \`job_files\`, \`spend\`, \`jobs_fts\` (past work); \`reviews\`; \`accounts\`, \`config\`. Columns: \`pica query --help\`, or one table with \`SELECT sql FROM sqlite_schema WHERE name = 'jobs'\`.
 

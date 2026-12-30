@@ -151,9 +151,10 @@ export default base.command(
 				},
 			)
 			if (input.review)
+				// First, or a long result cuts off what the person said.
 				return {
-					result: output,
 					review: await waitForReview(state.recorder, io, output),
+					result: output,
 				}
 			remind(state.recorder, io)
 			return result

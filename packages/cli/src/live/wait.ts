@@ -108,11 +108,13 @@ function summary(
 				' was shown.',
 		)
 	lines.push(
-		'Next: ' +
-			(marks.length ? 'edit the script, then ' : '') +
-			'pica run --code - < clip.js (plan first when it adds paid steps)',
+		page.command === 'run' && !marks.length
+			? 'Next: these results are accepted, there is nothing to run again'
+			: 'Next: ' +
+					(marks.length ? 'edit the script, then ' : '') +
+					'pica run --code - < clip.js (plan first when it adds paid steps)',
 	)
-	return lines.join('\n')
+	return lines.join('\n') + '\n'
 }
 
 // A resumed wait receives only an id. There is no script host on this path.
@@ -169,8 +171,15 @@ export async function waitForReview(
 			if (io.signal.aborted || performance.now() >= deadline)
 				throw domainError(
 					'REVIEW_PENDING',
-					'Waiting for the person on the page.',
-					{ result, live: url, hint: resume(id) },
+					// In the message: a long result cuts off the fields beside it.
+					'No answer on the page yet: ' + url,
+					{
+						result,
+						hint:
+							'Give the person that link, then ask again: ' +
+							resume(id) +
+							' (never runs the script)',
+					},
 				)
 			if (performance.now() >= nextPing) {
 				const current = await link(receipt, () => {})

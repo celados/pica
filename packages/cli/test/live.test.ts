@@ -398,3 +398,16 @@ test('a stopped plan reports the approval boundary. A failed run never waits unl
 	const caught = await review('run', 'try {' + draw('refuse me') + '} catch {}')
 	expect(caught.out + caught.err).toContain('REVIEW_PENDING')
 }, 10000)
+
+test('a long result hides neither the link nor what the person said', async () => {
+	const script = "Array.from({length:4000},(_,i)=>'row '+i)"
+	const pending = await review('run', script)
+	const url = urlOf(pending.out)
+	expect(url).toStartWith('http://127.0.0.1:')
+	expect(pending.out).toContain('pica live --review rev_')
+	await edit(url, { kind: 'hand', revision: 0 })
+	const answer = await review('run', script)
+	expect(answer.out).toContain(': approved')
+	expect(answer.out).toContain('nothing to run again')
+	expect(answer.out).toContain('row 1')
+}, 10000)
