@@ -76,6 +76,13 @@ const MUTANTS: Mutant[] = [
 		put: 'readwrite: true',
 	},
 	{
+		breaks: 'live: a process id alone passes for a running server',
+		file: 'cli/src/live/registry.ts',
+		test: 'cli/test/live-access.test.ts',
+		find: "return { state: ours ? 'ready' : 'gone', instance }",
+		put: "return { state: 'ready', instance }",
+	},
+	{
 		breaks: 'live: any file hash can be read without a board reference',
 		file: 'cli/src/live/file.ts',
 		test: 'cli/test/live-access.test.ts',

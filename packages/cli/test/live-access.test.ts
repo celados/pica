@@ -9,6 +9,7 @@ import { BoardStore } from '../src/boards/store.ts'
 import { SCHEMA } from '../src/ledger/schema.ts'
 import { serveFile } from '../src/live/file.ts'
 import { Reader } from '../src/live/read.ts'
+import { find, recordPath } from '../src/live/registry.ts'
 
 test('the live server cannot write the ledger, including when it first appears after a plan', () => {
 	const dir = mkdtempSync(join(tmpdir(), 'pica-viewer-'))
@@ -152,5 +153,27 @@ test('a dismissed attempt stays on its own trace. Ledger changes update card sta
 		reader.close()
 		store.close()
 		db.close()
+	}
+})
+
+test('a port that answers without the key is not our server, even when the process id is alive', async () => {
+	const home = mkdtempSync(join(tmpdir(), 'pica-viewer-'))
+	const other = Bun.serve({
+		hostname: '127.0.0.1',
+		port: 0,
+		fetch: () => new Response('hello'),
+	})
+	try {
+		writeFileSync(
+			recordPath(home),
+			JSON.stringify({
+				pid: process.pid,
+				port: other.port,
+				key: 'a'.repeat(64),
+			}),
+		)
+		expect((await find(home)).state).toBe('gone')
+	} finally {
+		await other.stop(true)
 	}
 })

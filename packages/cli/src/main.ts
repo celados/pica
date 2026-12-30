@@ -3,7 +3,7 @@
 declare const __LIVE_ASSETS__: Record<string, string>
 if (process.argv[2] === '--live-server') {
 	const { startServer } = await import('./live/server.ts')
-	startServer(__LIVE_ASSETS__)
+	await startServer(__LIVE_ASSETS__)
 } else {
 	if (process.argv[2] === '--catalog-refresh') {
 		const { runRefreshWorker } = await import('./catalog/cache.ts')

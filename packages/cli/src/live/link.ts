@@ -1,9 +1,8 @@
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 
 import { dataDir } from '../paths.ts'
-import { current, origin, proof } from './registry.ts'
+import { find, origin, proof } from './registry.ts'
 
 export const enabled = () =>
 	process.env.PICA_LIVE !== undefined
@@ -11,17 +10,8 @@ export const enabled = () =>
 		: !process.env.CI && process.env.NODE_ENV !== 'test'
 
 async function connect(home: string) {
-	const instance = current(home)
-	if (!instance) return null
-	// A stale port may now belong to someone else. Never send it a board key.
-	const nonce = randomUUID()
-	const res = await fetch(origin(instance.port) + '/ping/' + nonce, {
-		signal: AbortSignal.timeout(120),
-		redirect: 'error',
-	})
-	return res.ok && (await res.text()) === proof(instance.key, nonce)
-		? instance
-		: null
+	const { state, instance } = await find(home)
+	return state === 'ready' ? instance : null
 }
 
 export async function link(

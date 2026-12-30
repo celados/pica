@@ -12,7 +12,7 @@ import { join } from 'node:path'
 
 import type { Snapshot } from '../../live/src/protocol.ts'
 
-import { current } from '../src/live/registry.ts'
+import { recorded, recordPath } from '../src/live/registry.ts'
 import { FakeFal } from './fake-fal.ts'
 
 const bin = join(import.meta.dir, '../dist/pica')
@@ -27,7 +27,7 @@ beforeEach(() => {
 })
 afterEach(() => {
 	fake.stop()
-	const instance = current(home)
+	const instance = recorded(home)
 	if (instance) process.kill(instance.pid, 'SIGTERM')
 	rmSync(dir, { recursive: true, force: true })
 })
@@ -104,7 +104,7 @@ test('ten simultaneous starts elect one listener even when the preferred port is
 		const urls = answers.map((a) => urlOf(a.out))
 		expect(new Set(urls.map((u) => new URL(u).origin)).size).toBe(1)
 		expect(new Set(urls).size).toBe(10)
-		expect(current(home)?.port).not.toBe(43179)
+		expect(recorded(home)?.port).not.toBe(43179)
 		const snapshots = await Promise.all(urls.map(state))
 		expect(snapshots.map((s) => s.code)).toEqual(
 			answers.map((_, i) => String(i)),
@@ -177,8 +177,30 @@ test('pica live reopens the latest trace without loading project configuration',
 	expect(readFileSync(join(dir, 'opened'), 'utf8') === a).toBe(true)
 })
 
+test('a record left behind by a dead server does not block the next one, whoever has its process id now', async () => {
+	mkdirSync(home, { recursive: true })
+	const other = Bun.spawn(['sleep', '30'])
+	const closed = Bun.serve({ port: 0, fetch: () => new Response() })
+	const port = closed.port!
+	await closed.stop(true)
+	try {
+		writeFileSync(
+			recordPath(home),
+			JSON.stringify({ pid: other.pid, port, key: 'a'.repeat(64) }),
+		)
+		const answers = await Promise.all(
+			Array.from({ length: 4 }, (_, i) => start('plan', String(i)).done),
+		)
+		const origins = answers.map((a) => new URL(urlOf(a.out)).origin)
+		expect(new Set(origins).size).toBe(1)
+		expect(recorded(home)?.pid).not.toBe(other.pid)
+	} finally {
+		other.kill()
+	}
+}, 15000)
+
 test('disabled or unable to publish: no link, same result, no extra submission', async () => {
-	mkdirSync(join(home, 'live-v1.json'), { recursive: true })
+	mkdirSync(recordPath(home), { recursive: true })
 	for (const verb of ['plan', 'run']) {
 		const off = await start(verb, '42', 'film', '0').done
 		const failed = await start(verb, '42').done

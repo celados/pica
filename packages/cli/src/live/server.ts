@@ -5,7 +5,14 @@ import { isAlive } from '../boards/store.ts'
 import { dataDir } from '../paths.ts'
 import { serveFile } from './file.ts'
 import { Reader } from './read.ts'
-import { origin, proof, publish, type Instance } from './registry.ts'
+import {
+	find,
+	origin,
+	proof,
+	publish,
+	retire,
+	type Instance,
+} from './registry.ts'
 
 const idle = 30 * 60 * 1000
 const missing = () => new Response(null, { status: 404 })
@@ -30,7 +37,12 @@ function send(client: Client, reader: Reader) {
 	client.pid = state.status === 'running' ? page.pid : null
 }
 
-export function startServer(assets: Record<string, string>, home = dataDir()) {
+export async function startServer(
+	assets: Record<string, string>,
+	home = dataDir(),
+) {
+	const last = await find(home)
+	if (last.state !== 'gone') return
 	const reader = new Reader(home)
 	const clients = new Set<Client>()
 	let touched = Date.now()
@@ -145,7 +157,9 @@ export function startServer(assets: Record<string, string>, home = dataDir()) {
 		try {
 			election.run('PRAGMA busy_timeout = 250')
 			const port = server.port!
-			instance = election.transaction(() => publish(home, port)).immediate()
+			instance = election
+				.transaction(() => publish(home, port, last.instance))
+				.immediate()
 		} finally {
 			election.close()
 		}
@@ -176,6 +190,7 @@ export function startServer(assets: Record<string, string>, home = dataDir()) {
 			clearInterval(tick)
 			void server.stop(true)
 			reader.close()
+			if (instance) retire(home, instance)
 			return
 		}
 		try {
