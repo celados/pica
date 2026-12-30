@@ -5,7 +5,7 @@ description: >
   在 pica.config.ts 里 import 一个扩展文件，就多一家厂商：模型进同一张 SQL 表，generate、预算、去重、取回都一样。
   作者只写厂商知识，付费请求由基座发出，所以扩展写错也难以重复付费。第一个扩展是 Tripo。
 status: draft # draft | accepted | superseded
-version: 0.1
+version: 0.2
 generated: { by: claude-code/claude-opus-5-6, at: '2026-12-30T00:00:00+08:00' }
 stale_after: 2027-03-31
 tags: [pica, provider, extension, tripo]
@@ -13,13 +13,14 @@ tags: [pica, provider, extension, tripo]
 
 # 自定义 provider 扩展
 
-> 前置：[Pica 独立立项](2026-12-29-pica-standalone.md)。任务身份、尝试状态机、发送闸门和对账规则都沿用，本文只写新增和改动。
+> 前置：[Pica 独立立项](2026-12-29-pica-standalone.md)。任务身份、尝试状态机、发送闸门和对账规则都沿用，本文只写新增和改动。v0.2 按 GPT Astra 的评审修订，裁决见[评审记录](2026-12-30-provider-extensions.review.md)。
 
 ## 1. 结论
 
 - **一个文件就是一家厂商**，在 `pica.config.ts` 里显式 import，不扫描目录。
 - **对使用者没有区别**：`tripo:` 的模型和 fal、hf 在同一张 `models` 表里，`spec(id)`、`generate`、`plan`、预算、去重、`job.pull` 都照常。
-- **付费请求由基座发，不由扩展发。** 扩展只描述“发什么”和“怎么读懂回答”。断线、超时、5xx 不会交给扩展判断，一律是 `unknown`。
+- **付费请求由基座发，不由扩展发。** 扩展只描述“发什么”和“怎么读懂回答”。断线、超时、5xx 不交给扩展判断；扩展认不出的回答，也一律是 `unknown`，不会自动重发。
+- **第一版只接一种厂商**：提交一个 JSON 请求，拿到任务 id，之后轮询。同步返回、multipart 等真有厂商需要再加。
 - **“无限”额度就是 `usdPerCredit: 0`**，不加专门的概念。
 - **基座要先补四处**：写死的厂商判断、目录合并、下载地址过期后重新取、扩展出错时的提示（§6）。
 - 不做：沙箱、扩展市场、npm 分发、远程安装。
@@ -52,7 +53,7 @@ WHERE makes LIKE '%3d%' ORDER BY default_usd;
 
 ## 3. 作者写的
 
-完整示意（字段名待实现时对照 Tripo 文档核实）：
+示意（Tripo，省略号处按厂商文档补全）：
 
 ```ts
 import { defineProvider, output } from '@celados/pica/extension'
@@ -60,10 +61,9 @@ import { defineProvider, output } from '@celados/pica/extension'
 export const tripo = defineProvider({
 	prefix: 'tripo',
 	name: 'Tripo',
-	settings: { apiKey: 'secret', usdPerCredit: 'number' },
-
+	settings: { apiKey: 'secret' },
 	baseUrl: 'https://openapi.tripo3d.ai/v3',
-	headers: ({ settings }) => ({ authorization: `Bearer ${settings.apiKey}` }),
+	headers: ({ apiKey }) => ({ authorization: `Bearer ${apiKey}` }),
 
 	models: [
 		{
@@ -71,74 +71,77 @@ export const tripo = defineProvider({
 			name: 'Tripo image to 3D',
 			description: '…',
 			task: 'image-to-3d',
-			input: { type: 'object', properties: { input: { type: 'string', format: 'file' }, … } },
+			// 厂商原生的 JSON Schema，文件字段写 format: 'file'
+			input: { type: 'object', required: ['model', 'input'], properties: { … } },
 			output: { … },
 			example: { … },
-			price: ({ input, settings }) => ({ usd: creditsOf(input) * settings.usdPerCredit, bound: 'exact' }),
+			price: ({ input }) => ({ credits: creditsOf(input), bound: 'exact' }),
 		},
 	],
 
-	// 发送之前：把字节交给厂商，返回请求里该写的值
+	// 发送之前：把字节交给厂商，返回请求里该写的引用
 	upload: async (file, { http }) =>
 		(await http.postForm('/files', { file })).data.file_token,
 
 	// 付费请求长什么样；由基座发，且只发一次
-	submit: ({ model, input, attemptId }) => ({
-		path: `/generation/${model}`,
-		body: { ...input, external_task_id: attemptId },
-	}),
-	// 只在 2xx 时被问；读不懂就抛出，基座记为 unknown
-	accepted: (body) => ({ id: body.data.task_id }),
+	submit: ({ model, input }) => ({ path: `/generation/${model}`, json: input }),
+	// 基座把尝试 id 写进这个字段，作者和使用者都不能写它
+	label: 'external_task_id',
 
-	poll: async (ticket, { http, settings }) => {
-		const { data } = await http.get(`/tasks/${ticket.id}`)
+	// 只在 2xx 和 4xx 时被问；认不出就什么都不返回，基座记为 unknown
+	answer: ({ status, body }) => {
+		if (status === 200 && body.code === 0)
+			return { kind: 'accepted', id: body.data.task_id }
+		if (body.code === …) return { kind: 'account', message: body.message }
+	},
+
+	poll: async ({ id }, { http }) => {
+		const { data } = await http.get(`/tasks/${id}`)
 		if (data.status === 'success')
 			return {
 				kind: 'done',
-				data: { ...data.output, model_url: output(data.output.model_url) },
-				usd: data.credits_consumed * settings.usdPerCredit,
+				data: { ...data.output, model_url: output(data.output.model_url), … },
+				credits: data.credits_consumed,
 			}
 		…
 	},
 
-	recover: { kind: 'find', find: async ({ attemptId, sentAt }, { http }) => … },
-	balance: async ({ http }) => ({ credits: (await http.get('/account/balance')).data.balance }),
+	// 应答丢了：列出这段时间的任务，带上厂商记录里的标签，由基座比对
+	find: async ({ sentAt }, { http }) => [{ id: …, label: … }, …],
+	balance: async ({ http }) => ({ credits: … }),
 
 	// 厂商文档里的真实回答，供离线自检
-	samples: { accepted: { … }, done: { … }, failed: { … } },
+	samples: { … },
 })
 ```
 
-| 作者决定                      | 基座保证                                                          |
-| ----------------------------- | ----------------------------------------------------------------- |
-| 模型、参数与返回 schema、价格 | 任务身份、预算、并发进程只发一次                                  |
-| 文件怎么上传                  | 上传在闸门之前；同一文件在一次提交里只传一遍                      |
-| 付费请求的路径和内容          | 过闸门、落账、发一次、超时                                        |
-| 2xx 的回答里哪个是任务 id     | 断线、超时、408、425、5xx、读不懂的 2xx → `unknown`               |
-| 可选：4xx 分别是什么意思      | 默认 401 / 402 / 403 → `account`，429 → `busy`，其余 → `rejected` |
-| 进度、结果、哪些字段是文件    | 重试读取、下载、探测、存储、本地与 R2 副本                        |
-| 应答丢了怎么找回              | 什么时候找，能否认领                                              |
+| 作者决定                      | 基座保证                                         |
+| ----------------------------- | ------------------------------------------------ |
+| 模型、参数与返回 schema、价格 | 任务身份、预算、并发进程只发一次                 |
+| 文件怎么上传                  | 上传在闸门之前；同一文件在一次提交里只传一遍     |
+| 付费请求的路径和内容          | 过闸门、落账、发一次、超时、不跟随重定向         |
+| 2xx、4xx 的回答是什么意思     | 断线、超时、5xx、认不出的回答 → `unknown`        |
+| 进度、结果、哪些字段是文件    | 校验返回值、重试读取、下载、探测、本地与 R2 副本 |
+| 一次用了多少积分              | 按提交时冻结的费率折成美元                       |
+| 列出厂商收到的任务和标签      | 写标签、比对标签、决定能否认领                   |
 
 理由：
 
-- **基座发请求，是这份设计里唯一不让步的一点。** 若让扩展自己 `fetch`，“只发一次”和“不明就是不明”就要靠每个作者小心。现在作者没有机会把 502 判成“繁忙，再发一次”。代价是第一版只支持**一次 HTTP 请求、JSON 请求体**的提交；收 base64 的厂商由 `upload` 返回编码后的值。multipart 提交、签名请求、MCP 等到真有厂商需要再加。
-- **参数原样透传。** 基座只替换请求里的 `{ $file }`；`submit` 可以加标签，不应改名、合并或补默认值，与内置厂商同一条规矩。
-- **只公开这个简化接口**，内核的 `Provider` 不公开。它有 8 个成员和隐含的时序约束，公开后就不能随意改。基座内部有一个适配器，把 `defineProvider` 的产物变成 `Provider`，执行器不知道区别。
-- **类型用厂商原生的 JSON Schema**，文件字段写 `format: 'file'`。`models` 表里的 `takes`、`makes`、`quotable`、`default_usd` 都由基座从 schema、`example` 和 `price` 推出，不让作者重复填。
+- **基座发请求，是这份设计里唯一不让步的一点。** 若让扩展自己 `fetch`，“只发一次”和“不明就是不明”就要靠每个作者小心。
+- **认不出就是不明，状态码不够作证。** 代理也会返回 429、403；厂商可能已经收下任务。所以除了 401（认证先于受理）归为 `account`，4xx 没有默认结论：作者要认出厂商自己的错误码，才能说“没受理、没收费”。代价是新扩展初期会多几个需要人看的 `unknown`，换来的是不会误付第二次。
+- **积分是积分，美元是美元。** `price` 和 `poll` 报厂商自己的单位（`credits` 或 `usd`），`usdPerCredit` 是每个账号都有的通用设置，由基座相乘并在提交时冻结。改配置不会改写在途任务的花费；`credits_consumed` 缺失时按报价计，不算零。
+- **参数原样透传。** 基座只替换 `{ $file }` 和写入标签。使用者自己传了标签字段会被拒绝，否则只有标签不同的两次请求会变成两个付费任务。厂商必填的参数（如 Tripo 的 `model`）在 schema 里就是必填，不替使用者补。
+- **只公开这个简化接口**，内核的 `Provider` 不公开。基座内部有一个适配器把它变成 `Provider`，执行器不知道区别。
+- `models` 表里的 `takes`、`makes`、`quotable`、`default_usd` 由基座从 schema、`example` 和 `price` 推出，不让作者重复填。
 
-### `recover`：应答丢了怎么办
+### 应答丢了怎么办
 
-必填，三选一，对应内核现有的三种语义：
+- **有 `label` 和 `find`**：基座在提交时写入尝试 id，之后拿 `find` 列出的标签逐条比对。恰好一条相同才认领；没有、多条、标签缺失，都保持 `unknown`。
+- **没有**：停下，请人看。
 
-| 写法                     | 前提                         | 基座的行为               |
-| ------------------------ | ---------------------------- | ------------------------ |
-| `{ kind: 'none' }`       | 厂商什么都查不到             | 停下，请人看             |
-| `{ kind: 'idempotent' }` | 厂商承诺同一个键只执行一次   | 用同一个尝试 id 再发     |
-| `{ kind: 'find', find }` | 能按标签或内容列出收到的请求 | 查到就认领，查不到继续等 |
+比对由基座做，扩展不能声称“这条就是它”。标签相同即是这次尝试本身，所以**失败的任务也可以认领**，之后正常读出失败；内置 fal 按内容找回的规则不变（不认领失败的）。
 
-**不加第四种“丢了就重发”。** 之前考虑过：额度无限时，重发不花钱。放弃的理由有三：Tripo 能用标签查回，用不上；它让“付费请求只发一次”有了例外，而额度是否无限写在配置里，配置一改，例外就变成重复付费；真要重发，已有 `pica job.retry`。
-
-**按标签找和按内容找，对失败任务的处理不同。** 现有规则是“不认领已失败的请求”，因为按内容相等认领可能认到别人的失败。标签就是尝试 id，认到的必然是自己，所以**按标签找时，失败的也要返回**，否则一个已失败的任务会一直停在 `unknown`。`find` 返回 `{ ticket, exact: boolean }`，契约按 `exact` 分别要求。
+**不提供“同一个键重发是安全的”这种声明**，也不提供“丢了就重发”。前者一旦写错就是重复付费，而 Tripo 的 `external_task_id` 正好长得像幂等键却不是；后者以“额度无限”为前提，但那只是配置里的一个数字。真要重发，用 `pica job.retry`。
 
 ## 4. 数据形状
 
@@ -146,6 +149,7 @@ export const tripo = defineProvider({
 
 - `jobs.model` 是 `tripo:<id>`，`attempts.provider` 是 `tripo:<account>`，都是现有写法。
 - **前缀**：`[a-z][a-z0-9-]*`，不能用 `fal`、`hf`、`pica`；同一份配置里两个不同的扩展用同一个前缀，直接报错。它会永久写进账本，所以用厂商名，不用“我的扩展”之类。
+- **在途的尝试记住自己发到了哪里。** 整机共用一本账，两个项目可能各有一个前缀和账号名都相同的扩展。`wire` 里存服务地址和标签（不含密钥）；恢复时地址不同就停下并说明，不拿另一个服务的回答来下结论。
 - **扩展改了，旧结果仍然有效。** 身份只含模型、参数和 `take`，与改 fal 适配器时一样。所以：修 bug 不会触发重新付费；**同一组参数的含义变了，就换一个模型 id**。不加扩展版本号进身份，否则改一行注释就可能重新付费。
 - **从配置里移除扩展**：已有结果、花费、文件照样能查能取；在途的任务报缺哪个账号，与移除 fal 账号相同。
 
@@ -153,25 +157,32 @@ export const tripo = defineProvider({
 
 扩展的模型不进 R2 快照，也不写进会被每小时更新的缓存。
 
-**做法**：由“快照 + 当前配置里的扩展模型”生成一份派生库，文件名含两者的哈希；`query`、`spec`、`generate`、`plan` 都只打开这一份。没有扩展时直接用快照。
+**做法**：有扩展时，每条命令复制一份快照、插入扩展的模型，用完即删；`query`、`spec`、`generate`、`plan` 都只打开这一份。没有扩展时直接用快照。
 
+- 实测复制加插入 20 个模型共 1–4 毫秒（20 MB，APFS 写时复制）。这么便宜，就不做跨进程缓存：没有同名替换（macOS 上会让正在读的连接永久报错），没有清理规则，也不会被别的项目误当成基础快照。
 - 不用临时视图合并。全文检索无法跨两张 FTS 表统一排序，而且 `spec`、校验、相似名提示各自按路径读库，每处都要改成读两份。
-- 快照现在约 20 MB，复制加插入预计几十毫秒，只在快照或扩展变化时发生一次。并发时各写各的临时文件再改名，沿用现有“建新文件、不覆盖正在读的、被接替满 1 小时才清理”的规则。
-- 不同项目可以有不同扩展，哈希不同，互不影响。
-- **价格不进派生库的哈希**：`default_usd` 依赖 `usdPerCredit`，与 hf 一样在查询时算，否则改一个数字就要重建。扩展的 `price` 是函数，查询时对每个模型的 `example` 算一次即可。
+- 命令中途刷新了基础快照（遇到没见过的模型时），重新派生一次。
+- **价格在派生时一次算好**，按模型 id 写入，用该厂商第一个账号的费率；`models` 表和 `spec` 读同一份。hf 现在的特例一并改走这条路。真正提交时仍按选中的账号重新报价。
+- `default_usd` 只在 `example` 就是默认调用（只填必填参数）时填写，否则留空。
 
 ## 6. 基座的改动
 
 1. **去掉写死的厂商判断。** `bench.ts`、`accounts.ts`、`commands/config.ts`、`commands/query.ts`、`plan-host.ts`、`catalog/{schema,cache}.ts`、`similar.ts` 里按 `fal` / `hf` 分支的地方，改为问厂商自己。CLI 内部新增一个 `Vendor`：前缀、账号怎么变成 `Provider`、不联网能否确认密钥可用、报不出价的理由、一个积分多少美元、自带的模型。fal、hf、扩展各是一个 `Vendor`。它留在 `packages/cli`，不进 `core`：云端用不到配置和密钥。
-2. **下载地址过期后重新取。** 现在结果一到手就把地址存进 `draft`，下载失败只会重试同一个地址。Tripo 的地址很快过期，但任务可以再查一次拿到新地址，文件保留约 7 天。改为：厂商明确说地址失效（401 / 403 / 404 / 410）时，用原回执重新 `poll`，更新 `draft` 里的地址。这是免费读取，对 fal 也成立。云端的同步结果没有回执，保持原样。
+2. **下载地址过期后重新取。** 现在结果一到手就把地址存进 `draft`，下载失败只会重试同一个地址。Tripo 的地址很快过期，但任务可以再查一次拿到新地址，文件保留约 7 天。改为：
+   - 对方明确说地址失效（401 / 403 / 404 / 410）时，用原回执再读一次。这是免费读取，对 fal 也成立；没有回执的同步结果保持原样。
+   - **只换地址，不重新裁决。** 首次成功时的结果结构、文件清单和花费就此冻结；新地址按字段在结果里的位置对应。再读到失败、等待、少了文件或结构不同，只记 `trouble`。
+   - 更新时核对旧草稿没变过，两个进程同时刷新不会互相覆盖。
+   - 厂商确认文件已删除时，按现有的 `BYTES_LOST` 处理，只能人工 `job.retry`。
 3. **配置加载。** `providers` 接受 `defineProvider` 产物的返回值；虚拟模块新增 `@celados/pica/extension`。
-4. **密钥不外流。** 扩展声明的密钥读出后登记到现有的打码名单；写进账本前，若请求、回执或结果里含密钥原文，拒绝写入。发生在闸门之前就不发送，发生在之后则打码再存。
+4. **密钥不外流。** 扩展声明的密钥读出后登记到现有的打码名单；写进账本前，若请求、回执或结果里含密钥原文，在闸门之前就不发送，在之后则打码再存。
 
 ### 扩展坏了怎么办
 
 - 静态 import 没法只坏一部分：扩展有语法错误，整份配置就加载不了。`generate`、`plan`、`config.check` 报 `INVALID_CONFIG`，并**给出文件和行号，不引用那一行的内容**（可能有密钥）。Bun 对语法错误给出结构化位置，运行时错误要从堆栈里取，两者都已试过可行。
 - `query` 仍能查模型和账本，与现在配置坏了时一致，但要明说：配置无法加载，结果不含扩展的模型。否则 agent 会以为没有 Tripo。
-- 单个模型的 `price` 抛错，只算这个模型报不出价；其他函数在运行中抛错，闸门前是 `rejected` 之外的普通报错、不花钱，闸门后是 `unknown`，读取时是 `no_answer`。
+- 单个模型的 `price` 抛错，只算这个模型报不出价。
+- 闸门前，扩展的函数抛错或返回值不合形状：本轮停下并指出是哪个函数，任务不留失败记录，改好重跑即可。现有执行器会把闸门前的异常当作“繁忙”反复重试，对写错的代码等于反复上传，所以要区分开。网络错误仍按繁忙重试。
+- 闸门后是 `unknown`，读取时是 `no_answer`。认不出的任务状态也是 `no_answer`，不猜成失败：失败会让脚本转去付费调用备用模型。
 
 ### 依赖
 
@@ -182,13 +193,13 @@ export const tripo = defineProvider({
 规矩不变：新 provider 先过 `providerContract` 才能付费。改动在于谁来跑。
 
 - **基座的适配器**：在仓库里用一个假扩展跑完整契约、模拟世界和变异测试，新增的保护各加一条变异。一次做好，所有扩展受益。
-- **每个扩展**：`pica config.check` 离线自检，免费、不联网、不需要测试框架。基座扮演厂商，用扩展自带的 `samples` 应答，检查：
-  - 请求可以算两遍且相同；用了每一个文件；不含密钥。
-  - 被拒、繁忙、断线、5xx、乱码各自得到正确结论。
-  - 三种样例分别读成已接受、完成、失败；文件都被识别。
-  - 每个模型的 `example` 符合自己的 schema，能报出价。
-- 自检没过的扩展不能付费：`generate` 前按扩展内容的哈希查上次自检结果，没有就先跑，毫秒级。
-- 自检证明不了 `samples` 与厂商真实行为一致。所以第一次接入仍需一次真实的最便宜调用。
+- **每个扩展**：离线自检，免费、不联网、不需要测试框架。基座扮演厂商，用扩展自带的 `samples` 应答，只查扩展自己负责的部分：
+  - 提交内容算两遍相同，用了每一个文件，不含密钥。
+  - 样例里的受理、业务错误、完成、失败、文件已过期，各自读成正确结论；每个文件都被标出，没有漏下的签名地址。
+  - 两次不同尝试的标签不会认错；列表里没有标签或标签不同的不会被认领。
+  - 每个模型的 `example` 符合自己的 schema。
+- `pica config.check` 会跑它；**每个进程第一次用某个扩展付费前也自动跑一次**，放在真正发送的路径上，重试和换账号都绕不过。毫秒级，不缓存结果。
+- 自检证明不了 `samples` 与厂商真实行为一致，所以第一次接入仍需一次真实的最便宜调用。
 
 作者（通常是 agent）靠 `pica @doc.peek extension.d.ts` 得到类型和一个可运行的例子。冷考试加一题：给一份虚构厂商的 API 文档，写出能过自检的扩展。
 
@@ -198,13 +209,16 @@ export const tripo = defineProvider({
 
 | 事实                                                                                          | 用法                                             |
 | --------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| 每次创建任务都计费；`external_task_id` **只是标签，不去重**                                   | 不能用 `idempotent`                              |
-| 标签原样返回在任务查询和 `/account/usage/history` 里；后者按时间窗查，**只列成功任务**        | `find`：按标签精确认领                           |
+| 每次创建任务都计费；`external_task_id` **只是标签，不去重**                                   | 不能靠它重发，只能靠它找回                       |
+| 标签原样返回在任务查询和 `/account/usage/history` 里；后者按时间窗查，**只列成功任务**        | `find` 的来源；时间窗最多 31 天，要翻页          |
 | `/account/usage` 按时间倒序列出任务，带状态但不带标签；`/tasks/list` 可按 id 批量查，返回标签 | 可能找回进行中和失败的任务，待实测               |
 | 查询按 API key 隔离                                                                           | 换 key 后在途任务可能查不到；文档要写明          |
-| 状态有 queued、running、success、failed、cancelled、banned、expired、unknown                  | 前两种和 `unknown` 继续等，其余按结果处理        |
+| 状态有 queued、running、success、failed、cancelled、banned、expired、unknown                  | 前两种继续等；`unknown` 算没读到；其余按结果处理 |
 | 下载地址短期有效，文件约 7 天后删除                                                           | §6 第 2 点                                       |
-| 任务返回 `credits_consumed`（两位小数）                                                       | 实际花费                                         |
+| 任务返回 `credits_consumed`（两位小数，可能缺失）                                             | 实际花费；缺失按报价计                           |
+| `model`（版本）服务端必填，SDK 会替你补，接口不会                                             | schema 里必填                                    |
+| 3D 输出有 `model_url`、`pbr_model`、`base_model`、`model_urls`、参考图等多个字段              | 逐个标成文件；一个模型文件都没有就不算完成       |
+| HTTP 200 里也可能带非零的业务 `code`                                                          | `answer` 先看 `code`                             |
 | 国内（`.com`）与海外（`.ai`）是两个地址                                                       | 先只做海外；key 属于国内时改为一个 `region` 设置 |
 
 第一批只做文生 3D 和图生 3D。贴图、绑骨、动画的输入是先前任务的 id，不是文件，等用到再加。
@@ -217,24 +231,23 @@ export const tripo = defineProvider({
 
 ## 10. 落地顺序
 
-每步可单独合并，前两步对现有用户没有可见变化。
+排在 `repl` 改名 `run` 合并之后，两者改同一批文件。每步可单独合并，前两步对现有用户没有可见变化。
 
 1. **去掉写死的厂商判断**（`Vendor`）。纯重构。
 2. **下载地址失效后重新取**。对 fal 也有益，可与第 1 步并行。
-3. **`defineProvider`、适配器、配置加载**，用假扩展过契约、模拟、变异。
+3. **`defineProvider`、适配器、配置加载、关闭自动装包**，用假扩展过契约、模拟、变异。
 4. **目录合并**，可与第 3 步并行。
-5. **`config.check` 自检、`extension.d.ts`、冷考试**。
+5. **离线自检、`extension.d.ts`、冷考试**。
 6. **Tripo**：写扩展、过自检，用一次最便宜的真实调用核对 §11。
 
 ## 11. 待验证
 
-需要 key 的，在第 6 步用一次真实调用核对：
+第 6 步用一次真实调用核对：成功路径、按标签找回、“无限”套餐下的 `credits_consumed` 与余额、文件下载。
 
-- “无限”套餐的 `credits_consumed` 和余额是什么，并发上限多少，超出时是 429 还是别的。
-- `/account/usage` 是否包含进行中和失败的任务，多久能看到。
-- 文件输入除 `file_token` 外的写法，图片与多视角是否一致。
+一次成功的调用证明不了的，单独列着，遇到再补；在那之前相应情况保持 `unknown` 或报错，不据此重发：
 
-不需要 key 的，在对应步骤里先试：
+- 并发上限，超出时的错误码。
+- `/account/usage` 是否包含进行中和失败的任务。
+- 余额不足、参数错误、内容审核的错误码。
 
-- 随包发布的 CLI 里怎样关闭 Bun 自动装包，同时不影响扩展的相对 import。
-- 派生库的生成耗时。
+不需要 key 的，在第 3 步先试：随包发布的 CLI 里怎样关闭 Bun 自动装包，同时不影响扩展的相对 import。
