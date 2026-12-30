@@ -1,3 +1,4 @@
+import type { CatalogModel } from '@celados/pica-core/catalog'
 import type { JobRequest } from '@celados/pica-core/identity'
 import type { FileFacts, Provider } from '@celados/pica-core/provider'
 import type { Storage } from '@celados/pica-core/storage'
@@ -33,7 +34,6 @@ import { Run } from './run/executor.ts'
 import { machine } from './run/machine.ts'
 import { mask, readSecret } from './secrets.ts'
 import { modelNotFound, specCommand } from './similar.ts'
-import { BUILTIN_VENDORS } from './vendors/builtins.ts'
 import { requireVendor, vendorOf } from './vendors/vendor.ts'
 
 /** How long one command waits for results, below the two minutes agents allow. */
@@ -54,7 +54,7 @@ export const startOfToday = () => new Date().setHours(0, 0, 0, 0)
 /** In the order of the config: the first account of a vendor is asked first. */
 export const providersOf = (
 	config: { readonly providers: readonly VendorAccount[] },
-	vendors: readonly Vendor[] = BUILTIN_VENDORS,
+	vendors: readonly Vendor[],
 ): Provider[] =>
 	config.providers.map((account) =>
 		requireVendor(vendors, account.kind).provider(account),
@@ -90,7 +90,7 @@ function storageOf(config: PicaConfig): R2Storage | null {
 export async function requireCredentials(
 	accounts: readonly VendorAccount[],
 	prefix: string,
-	vendors: readonly Vendor[] = BUILTIN_VENDORS,
+	vendors: readonly Vendor[],
 ): Promise<void> {
 	const vendor = vendorOf(vendors, prefix)
 	if (!vendor || vendor.offlineCredentials.kind === 'none') return
@@ -143,11 +143,36 @@ export const listPriceOf = (
 		? { unitPrice: record.unitPrice, unit: record.unit }
 		: null
 
-export async function openBench(
-	cwd: string,
-	vendors: readonly Vendor[] = BUILTIN_VENDORS,
-): Promise<Bench> {
-	const { config, root, projectConfig } = await loadConfig(cwd)
+function vendorModelRecord(
+	vendors: readonly Vendor[],
+	id: string,
+): CatalogModelRecord | null {
+	const colon = id.indexOf(':')
+	if (colon <= 0) return null
+	const vendor = vendorOf(vendors, id.slice(0, colon))
+	const own: CatalogModel | undefined = vendor?.models.find(
+		(each) => each.id === id,
+	)
+	if (!own?.inputSchema) return null
+	return {
+		model: {
+			id: own.id,
+			description: own.description,
+			task: own.task,
+			status: 'active',
+			inputSchema: own.inputSchema,
+			...(own.outputSchema ? { outputSchema: own.outputSchema } : {}),
+		},
+		category: own.category,
+		unitPrice: own.unitPrice,
+		unit: own.unit,
+		defaultCredits: own.defaultCredits,
+		generatedAt: null,
+	}
+}
+
+export async function openBench(cwd: string): Promise<Bench> {
+	const { config, vendors, root, projectConfig } = await loadConfig(cwd)
 	const ledger = openLedger()
 	const files = openFiles()
 	const storage = storageOf(config)
@@ -156,9 +181,12 @@ export async function openBench(
 	const catalogSchema = (id: string) => {
 		let record = schemaCache.get(id) ?? null
 		if (!record) {
-			const dbPath = catalogDbPath(cacheDir())
-			if (dbPath === null) return null
-			record = lookupCatalogModel(dbPath, id)
+			record = vendorModelRecord(vendors, id)
+			if (!record) {
+				const dbPath = catalogDbPath(cacheDir())
+				if (dbPath === null) return null
+				record = lookupCatalogModel(dbPath, id)
+			}
 			if (!record) return null
 			schemaCache.set(id, record)
 		}
@@ -234,13 +262,16 @@ export async function askInOrder<T>(
 export async function describeModel(
 	providers: readonly Provider[],
 	id: string,
-	vendors: readonly Vendor[] = BUILTIN_VENDORS,
+	vendors: readonly Vendor[],
 ): Promise<CatalogModelRecord> {
 	const accounts = providers.filter((each) => id.startsWith(`${each.prefix}:`))
 	if (accounts.length === 0)
 		throw domainError('PROVIDER_MISSING', `No provider serves ${id}.`, {
 			hint: `A model id starts with its provider: ${[...new Set(providers.map((each) => `${each.prefix}:…`))].join(', ')}. Add others in pica.config.ts (config.d.ts).`,
 		})
+
+	const own = vendorModelRecord(vendors, id)
+	if (own) return own
 
 	const ensured = await ensureCatalogDb({ vendors })
 	let record = lookupCatalogModel(ensured.dbPath, id)
@@ -309,6 +340,8 @@ export function adviceOf(stop: Stop, next: string): string {
 			return `To generate it again, and pay again: pica job.retry --attempt ${stop.attemptId}`
 		case 'NOT_SENT':
 			return 'Run the script that asks for it.'
+		case 'EXTENSION_ERROR':
+			return `Fix the extension function named above, then run the same again: ${next}`
 		default: {
 			const _exhaustive: never = stop.code
 			return _exhaustive

@@ -186,7 +186,7 @@ export const tripo = defineProvider({
 
 ### 依赖
 
-**实测：配置旁没有 `node_modules` 时，Bun 会在 import 时自动从 npm 下载最新版。** 即扩展写一句 `import 'x'`，跑 `pica query` 就会联网装包。必须关掉。第一版的扩展只能 import 相对路径和 `@celados/pica/*`，其余报错并说明原因。Tripo 用不到依赖：它的 SDK 自带重试，本来也不该用于付费请求。
+**实测：配置旁没有 `node_modules` 时，Bun 会在 import 时自动从 npm 下载最新版。** 即扩展写一句 `import 'x'`，跑 `pica query` 就会联网装包。随包发布的 CLI 通过 `#!/usr/bin/env -S bun --install=disable` 关闭自动装包：相对路径、内置模块和已安装的包都照常加载，找不到的包报 `INVALID_CONFIG`（给出文件与行号，并说明不会自动安装，由使用者在配置旁自行安装）。Tripo 用不到依赖：它的 SDK 自带重试，本来也不该用于付费请求。
 
 ## 7. 怎么证明一个扩展可靠
 

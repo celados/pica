@@ -18,7 +18,6 @@ import { findSharedConfig } from '../config/load.ts'
 import { R2Storage } from '../files/r2.ts'
 import { dataDir } from '../paths.ts'
 import { mask, placeOf, readSecret } from '../secrets.ts'
-import { BUILTIN_VENDORS } from '../vendors/builtins.ts'
 import { requireVendor } from '../vendors/vendor.ts'
 
 const base = defineBase({ jsonSchema: toStandardJsonSchema })
@@ -158,7 +157,7 @@ function writeStarter(target: string, content: string) {
 export async function checkVendorAccounts(
 	accounts: readonly VendorAccount[],
 	signal: AbortSignal,
-	vendors: readonly Vendor[] = BUILTIN_VENDORS,
+	vendors: readonly Vendor[],
 ): Promise<CheckEntry[]> {
 	return await Promise.all(
 		accounts.map(
@@ -318,7 +317,7 @@ export default group(
 						: 'default (no pica.config.ts; using env:FAL_KEY)'
 
 				const [providers, remoteStorage] = await Promise.all([
-					checkVendorAccounts(config.providers, signal),
+					checkVendorAccounts(config.providers, signal, loaded.vendors),
 					config.storage
 						? checkR2Storage(config.storage, signal)
 						: Promise.resolve(null),

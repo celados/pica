@@ -5,7 +5,6 @@ import { Database } from 'bun:sqlite'
 import type { Vendor } from './vendors/vendor.ts'
 
 import { formatCatalogAge } from './catalog/cache.ts'
-import { BUILTIN_VENDORS } from './vendors/builtins.ts'
 
 /** The command that prints a model's parameters and response. */
 export const specCommand = (id: string) =>
@@ -35,15 +34,14 @@ export function modelNotFound(
 	catalog: { dbPath: string; generatedAt: string | null },
 	id: string,
 	options: {
+		vendors: readonly Vendor[]
 		now?: number
 		checkFailed?: string
-		vendors?: readonly Vendor[]
-	} = {},
+	},
 ) {
 	const now = options.now ?? Date.now()
 	const checkFailed = options.checkFailed
-	const vendors = options.vendors ?? BUILTIN_VENDORS
-	const near = similarModelsInCatalog(catalog.dbPath, id, vendors)
+	const near = similarModelsInCatalog(catalog.dbPath, id, options.vendors)
 	const age = `Catalog snapshot: ${catalog.generatedAt ?? 'unknown'} (${formatCatalogAge(catalog.generatedAt, now)}).${checkFailed ? ` Looking for a newer one failed (${checkFailed}), so a model added since is not known here.` : ''}`
 	return domainError('MODEL_NOT_FOUND', `There is no model ${id}.`, {
 		hint: near.length

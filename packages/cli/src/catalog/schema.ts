@@ -3,7 +3,6 @@ import { closestName } from '@celados/pica-core/schema'
 import type { Vendor } from '../vendors/vendor.ts'
 
 import { tableColumns } from '../tables.ts'
-import { BUILTIN_VENDORS } from '../vendors/builtins.ts'
 import { vendorOf } from '../vendors/vendor.ts'
 
 /**
@@ -202,7 +201,7 @@ function isNamedModelId(literal: string, vendors: readonly Vendor[]): boolean {
  */
 export function inspectSqlTables(
 	sql: string,
-	vendors: readonly Vendor[] = BUILTIN_VENDORS,
+	vendors: readonly Vendor[],
 ): SqlTableUsage {
 	const tokens: string[] = []
 	const namedModelIds: string[] = []
@@ -394,7 +393,7 @@ export function isReadOnlyStatement(firstKeyword: string): boolean {
 export function queryErrorHint(
 	sql: string,
 	message: string,
-	vendors: readonly Vendor[] = BUILTIN_VENDORS,
+	vendors: readonly Vendor[],
 ): { hint: string; did_you_mean?: string[] } {
 	const usage = inspectSqlTables(sql, vendors)
 	const hasMatch = /\bMATCH\b/iu.test(sql)

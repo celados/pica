@@ -18,6 +18,20 @@ type Mutant = {
 const SIMULATION = 'cli/test/run.oracle.test.ts'
 const REFETCH = 'cli/test/refetch.test.ts'
 const GRAPH_ORACLE = 'cli/test/graph.oracle.test.ts'
+const EXTENSION_TEST = 'cli/test/extension.test.ts'
+
+const extension = (
+	breaks: string,
+	find: string,
+	put: string,
+	file = 'cli/src/extension/adapter.ts',
+): Mutant => ({
+	breaks: `extension: ${breaks}`,
+	file,
+	test: EXTENSION_TEST,
+	find,
+	put,
+})
 
 const graph = (
 	breaks: string,
@@ -543,6 +557,62 @@ const MUTANTS: Mutant[] = [
 		'cli/src/script/plan-host.ts',
 		'incomplete,',
 		'incomplete: false,',
+	),
+	extension(
+		'a 5xx after the gate is retried as busy',
+		"return { kind: 'unknown', reason: `HTTP ${status}` }",
+		"return { kind: 'busy', message: `HTTP ${status}` }",
+	),
+	extension(
+		'a broken connection after the gate is retried as busy',
+		"return { kind: 'unknown', reason: sanitize(error, secrets) }\n\t\t\t}\n\n\t\t\tconst status = response.status",
+		"return { kind: 'busy', message: sanitize(error, secrets) }\n\t\t\t}\n\n\t\t\tconst status = response.status",
+	),
+	extension(
+		'something is awaited after the gate',
+		'turn.send(wire)\n\t\t\tconst responsePromise',
+		'turn.send(wire)\n\t\t\tawait null\n\t\t\tconst responsePromise',
+	),
+	extension(
+		'the end of a turn cuts off what was sent',
+		'const submitSignal = AbortSignal.timeout(SUBMIT_TIMEOUT_MS)',
+		'const submitSignal = turn.signal',
+	),
+	extension(
+		'an unrecognised answer is treated as rejected',
+		"return { kind: 'unknown', reason: `Unrecognised response (HTTP ${status})` }",
+		"return { kind: 'rejected', message: `Unrecognised response (HTTP ${status})` }",
+	),
+	extension(
+		'label is not compared by the base',
+		"if (\n\t\t\t\t\t\t\t\ttypeof item.label !== 'string' ||\n\t\t\t\t\t\t\t\titem.label !== expectedLabel\n\t\t\t\t\t\t\t)\n\t\t\t\t\t\t\t\tcontinue",
+		'void expectedLabel',
+	),
+	extension(
+		'ambiguous duplicate labels are claimed',
+		'return matches.length === 1 ? matches : []',
+		'return matches',
+	),
+	extension(
+		'caller-supplied label field is not refused',
+		'// Caller must never set the attempt label field.\n\t\t\tif (',
+		'// Caller must never set the attempt label field.\n\t\t\tif (false && ',
+	),
+	extension(
+		'service address is not compared on recovery',
+		"typeof wire.baseUrl === 'string' &&\n\t\t\t\t\t\t\twire.baseUrl !== def.baseUrl",
+		"false && typeof wire.baseUrl === 'string' && wire.baseUrl !== def.baseUrl",
+	),
+	extension(
+		'pre-gate author error is retried as busy',
+		'if (!sent && isAuthorError(error)) {',
+		'if (false && !sent && isAuthorError(error)) {',
+		'cli/src/run/executor.ts',
+	),
+	extension(
+		'refused upload 4xx is retried as busy',
+		'error.status !== undefined &&\n\t\t\t\t\t\t\t\terror.status >= 400 &&\n\t\t\t\t\t\t\t\terror.status < 500 &&',
+		'false && error.status !== undefined && error.status >= 400 && error.status < 500 &&',
 	),
 ]
 

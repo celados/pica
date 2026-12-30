@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --install=disable
 
 declare const __LIVE_ASSETS__: Record<string, string>
 if (process.argv[2] === '--live-server') {

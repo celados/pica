@@ -10,6 +10,7 @@ import { falModelToCatalog } from '../../catalog/src/fal.ts'
 import falFixtures from '../../fal/test/fixtures/openapi-samples.json' with { type: 'json' }
 import { buildCatalogDbFile, writeCacheState } from '../src/catalog/cache.ts'
 import { executeQuery } from '../src/catalog/db.ts'
+import { BUILTIN_VENDORS } from '../src/vendors/builtins.ts'
 import { catalogTestOptions } from './query-options.ts'
 
 // The bundle users install: `bun run test` builds it first.
@@ -66,7 +67,7 @@ describe('spec(id) (catalog-only, no key or vendor calls)', () => {
 		models: [vectorize, router],
 	}
 	const sha = 'a'.repeat(64)
-	buildCatalogDbFile(snapshot, sha, cacheDir)
+	buildCatalogDbFile(snapshot, sha, cacheDir, BUILTIN_VENDORS)
 	writeCacheState(cacheDir, {
 		sha256: sha,
 		generatedAt: snapshot.generatedAt,

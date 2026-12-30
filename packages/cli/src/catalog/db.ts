@@ -14,7 +14,6 @@ import type { Vendor } from '../vendors/vendor.ts'
 import { openViews } from '../ledger/views.ts'
 import { modelNotFound } from '../similar.ts'
 import { isIndexInternal, openStructure } from '../tables.ts'
-import { BUILTIN_VENDORS } from '../vendors/builtins.ts'
 import {
 	checkCatalogForMissing,
 	ensureCatalogDb,
@@ -339,9 +338,11 @@ type ExecuteQueryOptions = {
 	/** What one credit costs in USD per vendor prefix; asked for every question about models. */
 	usdPerCredit?: () => Promise<ReadonlyMap<string, number>>
 	/** Active vendors for SQL model-id recognition, suggestions and indexing. */
-	vendors?: readonly Vendor[]
+	vendors: readonly Vendor[]
+	/** Extra notice shown on catalog queries (e.g. when pica.config.ts could not be loaded). */
+	catalogNotice?: string
 	/** Optional cache overrides (for tests). */
-	catalog?: EnsureCatalogOptions & {
+	catalog?: Omit<EnsureCatalogOptions, 'vendors'> & {
 		checkIntervalMs?: number
 		missingCooldownMs?: number
 		/** Skip spawning detached background refresh in unit tests. */
@@ -439,7 +440,7 @@ async function runQuery(
 	options: ExecuteQueryOptions,
 	loaded: ReadonlySet<CostlyTable>,
 ): Promise<QueryResult> {
-	const vendors = options.vendors ?? BUILTIN_VENDORS
+	const { vendors } = options
 	const usage = inspectSqlTables(sql, vendors)
 	if (!usage.firstKeyword) {
 		throw domainError('SQL_ERROR', 'SQL query is empty.', {
@@ -485,6 +486,7 @@ async function runQuery(
 	let ensuredCacheDir: string | undefined
 
 	if (usage.usesCatalog) {
+		if (options.catalogNotice) notice = options.catalogNotice
 		const ensured = await ensureCatalogDb({
 			...options.catalog,
 			vendors,
@@ -508,7 +510,8 @@ async function runQuery(
 				cooldownMs: options.catalog?.missingCooldownMs,
 			})
 			if (check.error) {
-				notice = `Catalog check for ${missing.join(', ')} failed (${check.error}); queried local catalog instead.`
+				const errNote = `Catalog check for ${missing.join(', ')} failed (${check.error}); queried local catalog instead.`
+				notice = notice ? `${notice} ${errNote}` : errNote
 			}
 			if (check.updated) dbPath = check.dbPath
 			const catalog = {

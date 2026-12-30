@@ -1,21 +1,14 @@
 // What `pica.config.ts` imports from `@celados/pica/config`.
 import * as v from 'valibot'
 
-import { acceptSecret, isUnknownRef } from '../secrets.ts'
+import type { ExtensionAccount } from '../extension/define.ts'
+import type { Vendor } from '../vendors/vendor.ts'
 
-const Usd = v.pipe(v.number(), v.finite(), v.minValue(0))
+import { extensionVendorOf, isExtensionAccount } from '../extension/define.ts'
+import { ConfigError } from './error.ts'
+import { Secret, Usd } from './secret.ts'
 
-/** `env:`, `file:` or `latch://`, or the key itself. */
-const Secret = v.pipe(
-	v.string(),
-	v.trim(),
-	v.check((value) => value !== '', 'is empty'),
-	v.check(
-		(value) => !isUnknownRef(value),
-		'can be read from env:, file: or latch://, or be the key itself',
-	),
-	v.transform(acceptSecret),
-)
+export { ConfigError } from './error.ts'
 
 const FalAccount = v.strictObject({
 	/** Names the account in the ledger; changing the key does not change it. */
@@ -61,10 +54,31 @@ export const HiggsfieldProviderSchema = v.strictObject({
 	...HiggsfieldAccount.entries,
 })
 
-const ProviderConfig = v.variant('kind', [
+const BuiltinProviderConfig = v.variant('kind', [
 	FalProviderSchema,
 	HiggsfieldProviderSchema,
 ])
+
+const ExtensionProviderSchema = v.custom<ExtensionAccount>(
+	isExtensionAccount,
+	'a provider account from fal(), higgsfield(), or defineProvider()',
+)
+
+const ProviderConfig = v.union([BuiltinProviderConfig, ExtensionProviderSchema])
+
+function hasDistinctExtensionPrefix(
+	all: v.InferOutput<typeof ProviderConfig>[],
+): boolean {
+	const seen = new Map<string, Vendor>()
+	for (const each of all) {
+		const vendor = extensionVendorOf(each)
+		if (!vendor) continue
+		const existing = seen.get(vendor.prefix)
+		if (existing && existing !== vendor) return false
+		seen.set(vendor.prefix, vendor)
+	}
+	return true
+}
 
 /** One `pica.config.ts` as written: what it leaves out, the next one says. */
 const Layer = v.strictObject({
@@ -77,6 +91,10 @@ const Layer = v.strictObject({
 					new Set(all.map((each) => `${each.kind}:${each.account}`)).size ===
 					all.length,
 				'two accounts of one provider need different names (account)',
+			),
+			v.check(
+				hasDistinctExtensionPrefix,
+				'two different provider extensions cannot share the same prefix',
 			),
 		),
 	),
@@ -99,9 +117,6 @@ export type PicaConfig = {
 	storage: ConfigLayer['storage']
 	budget: { perRunUsd: number; perDayUsd: number; allowUnpriced: string[] }
 }
-
-/** Never repeats a value: it may be a key pasted by mistake. */
-export class ConfigError extends Error {}
 
 function parse<S extends v.GenericSchema>(
 	schema: S,
@@ -167,4 +182,20 @@ export function resolveConfig(
 			allowUnpriced: limit('allowUnpriced', []),
 		},
 	}
+}
+
+/** Built-in vendors plus any unique extension vendors configured in `config.providers`. */
+export function vendorsOfConfig(
+	config: Pick<PicaConfig, 'providers'>,
+	builtins: readonly Vendor[],
+): readonly Vendor[] {
+	const out: Vendor[] = [...builtins]
+	const seen = new Set(builtins.map((each) => each.prefix))
+	for (const account of config.providers) {
+		const vendor = extensionVendorOf(account)
+		if (!vendor || seen.has(vendor.prefix)) continue
+		seen.add(vendor.prefix)
+		out.push(vendor)
+	}
+	return out
 }

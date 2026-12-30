@@ -480,6 +480,18 @@ export class Ledger {
 	}
 
 	/**
+	 * Gives up a `claimed` attempt that failed before the send gate (e.g. an
+	 * extension author error), costing nothing and leaving no failed attempt.
+	 */
+	abandon(id: string, now: number) {
+		this.#db.run(
+			`UPDATE attempts SET dismissed_at = ?, cost_nano_usd = 0
+			 WHERE id = ? AND state = 'claimed' AND dismissed_at IS NULL`,
+			[now, id],
+		)
+	}
+
+	/**
 	 * It was certainly not accepted, and cost nothing: turned away before the
 	 * gate (`sending` is null), or by the answer to its latest send.
 	 */

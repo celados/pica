@@ -268,7 +268,7 @@ describe('Vendor abstraction with a third runtime vendor', () => {
 			models: [ACME_MODEL, ACME_USD_MODEL, HF_MODEL],
 		}
 		const sha = 'c'.repeat(64)
-		const dbPath = buildCatalogDbFile(snapshot, sha, cacheDir, 4, ALL_VENDORS)
+		const dbPath = buildCatalogDbFile(snapshot, sha, cacheDir, ALL_VENDORS)
 		writeCacheState(cacheDir, {
 			sha256: sha,
 			generatedAt: snapshot.generatedAt,

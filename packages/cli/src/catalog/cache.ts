@@ -255,8 +255,8 @@ export function buildCatalogDbFile(
 	snapshot: CatalogSnapshot,
 	sha256: string,
 	dir: string,
+	vendors: readonly Vendor[],
 	tableVersion = CATALOG_TABLE_VERSION,
-	vendors: readonly Vendor[] = BUILTIN_VENDORS,
 ): string {
 	const destPath = join(
 		dir,
@@ -518,13 +518,12 @@ function readDbMeta(dbPath: string): {
 }
 
 export type EnsureCatalogOptions = {
+	vendors: readonly Vendor[]
 	cacheDir?: string
 	baseUrl?: string
 	tableVersion?: number
 	fetch?: FetchLike
 	now?: () => number
-	/** Vendors used when computing default single-call prices while indexing. */
-	vendors?: readonly Vendor[]
 	/** Suppress the one-line stderr notice on first download (for internal callers). */
 	silent?: boolean
 	/** Custom writer for the one-line first-download stderr message. */
@@ -551,7 +550,7 @@ type EnsureCatalogResult = {
  *    one line to stderr, and fails clearly when offline or unreachable.
  */
 export async function ensureCatalogDb(
-	options: EnsureCatalogOptions = {},
+	options: EnsureCatalogOptions,
 ): Promise<EnsureCatalogResult> {
 	const dir = options.cacheDir ?? cacheDir()
 	const tableVersion = options.tableVersion ?? CATALOG_TABLE_VERSION
@@ -585,8 +584,8 @@ export async function ensureCatalogDb(
 				snapshot,
 				sha256,
 				dir,
-				tableVersion,
 				options.vendors,
+				tableVersion,
 			)
 			const updatedState: CatalogCacheState = {
 				...state,
@@ -642,8 +641,8 @@ export async function ensureCatalogDb(
 			snapshot,
 			sha256,
 			dir,
-			tableVersion,
 			options.vendors,
+			tableVersion,
 		)
 		const ts = now()
 		const nextState: CatalogCacheState = {
@@ -695,20 +694,18 @@ type RefreshCatalogResult =
  * builds a new database, and records backoff on any error or damaged package
  * (leaving the existing local catalog untouched).
  */
-export async function refreshCatalogNow(
-	options: {
-		cacheDir?: string
-		baseUrl?: string
-		tableVersion?: number
-		vendors?: readonly Vendor[]
-		fetch?: FetchLike
-		signal?: AbortSignal
-		now?: () => number
-		manifestTimeoutMs?: number
-		packageTimeoutMs?: number
-		recordMissingCheck?: boolean
-	} = {},
-): Promise<RefreshCatalogResult> {
+export async function refreshCatalogNow(options: {
+	vendors: readonly Vendor[]
+	cacheDir?: string
+	baseUrl?: string
+	tableVersion?: number
+	fetch?: FetchLike
+	signal?: AbortSignal
+	now?: () => number
+	manifestTimeoutMs?: number
+	packageTimeoutMs?: number
+	recordMissingCheck?: boolean
+}): Promise<RefreshCatalogResult> {
 	const dir = options.cacheDir ?? cacheDir()
 	const tableVersion = options.tableVersion ?? CATALOG_TABLE_VERSION
 	const pkgPath = join(dir, PACKAGE_FILE)
@@ -765,8 +762,8 @@ export async function refreshCatalogNow(
 			snapshot,
 			sha256,
 			dir,
-			tableVersion,
 			options.vendors,
+			tableVersion,
 		)
 
 		writeCacheState(dir, {
@@ -806,17 +803,15 @@ export async function refreshCatalogNow(
  * Checks `latest.json` synchronously with a short limit when a command asks for
  * a model id not in the local catalog, rate-limited to at most once a minute.
  */
-export async function checkCatalogForMissing(
-	options: {
-		cacheDir?: string
-		baseUrl?: string
-		tableVersion?: number
-		vendors?: readonly Vendor[]
-		fetch?: FetchLike
-		now?: () => number
-		cooldownMs?: number
-	} = {},
-): Promise<
+export async function checkCatalogForMissing(options: {
+	vendors: readonly Vendor[]
+	cacheDir?: string
+	baseUrl?: string
+	tableVersion?: number
+	fetch?: FetchLike
+	now?: () => number
+	cooldownMs?: number
+}): Promise<
 	| { checked: boolean; updated: false; error?: string }
 	| { checked: true; updated: true; dbPath: string; error?: undefined }
 > {
@@ -1063,6 +1058,7 @@ export async function runRefreshWorker(): Promise<number> {
 
 	try {
 		await refreshCatalogNow({
+			vendors: BUILTIN_VENDORS,
 			cacheDir: dir,
 			signal,
 			manifestTimeoutMs: 15_000,

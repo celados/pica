@@ -5,7 +5,6 @@ import type { Vendor, VendorAccount } from './vendors/vendor.ts'
 import { providersOf } from './bench.ts'
 import { mask } from './secrets.ts'
 import { ACCOUNTS_TABLE_SQL } from './tables.ts'
-import { BUILTIN_VENDORS } from './vendors/builtins.ts'
 import { requireVendor } from './vendors/vendor.ts'
 
 const READ_TIMEOUT_MS = 20_000
@@ -26,7 +25,7 @@ type AccountRow = {
 /** Asks every account at once. One that cannot answer is a row that says why. */
 export async function readAccounts(
 	config: { readonly providers: readonly VendorAccount[] },
-	vendors: readonly Vendor[] = BUILTIN_VENDORS,
+	vendors: readonly Vendor[],
 ): Promise<AccountRow[]> {
 	const signal = AbortSignal.timeout(READ_TIMEOUT_MS)
 	const seen = new Map<string, number>()

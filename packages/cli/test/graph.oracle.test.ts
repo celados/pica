@@ -55,6 +55,7 @@ import {
 	type PlanEnv,
 	type PlanState,
 } from '../src/script/plan-host.ts'
+import { BUILTIN_VENDORS } from '../src/vendors/builtins.ts'
 
 const UNIT = 10_000_000 // $0.01
 
@@ -349,6 +350,7 @@ function makeWorld(seed: number, rootDir: string, seededJobId: string) {
 		ledger,
 		files,
 		providers: [provider],
+		vendors: BUILTIN_VENDORS,
 		describe: async (id) => catalogRecordOf(id.slice('sim:'.length)),
 	}
 
