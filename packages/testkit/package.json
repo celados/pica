@@ -1,0 +1,15 @@
+{
+	"name": "@celados/pica-testkit",
+	"version": "0.1.0",
+	"private": true,
+	"description": "A made-up vendor and the contract every provider must keep, for tests.",
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		"./contract": "./src/contract.ts",
+		"./vendor": "./src/vendor.ts"
+	},
+	"dependencies": {
+		"@celados/pica-core": "workspace:*"
+	}
+}

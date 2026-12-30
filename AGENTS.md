@@ -13,6 +13,10 @@
 - **Tests never call a paid endpoint.** A live check is run by hand, with a budget.
 - Secrets are references (`env:`, `file:`, `latch://`), never values, in config,
   output or logs.
-- `bun run check` is the whole gate.
+- `bun run check` is the whole gate. After changing the executor, the ledger, a
+  provider or their tests, also run `bun run mutants`: it breaks one safeguard at
+  a time and every one must be noticed. A new safeguard gets a line there.
+- **A new provider passes `providerContract`** (`packages/testkit`) before anything
+  is paid through it. A failing simulated world replays with `PICA_SEED=<n>`.
 - Team TypeScript rules → `~/workspace/docs/guide/typescript.md`; argc CLIs →
   `~/workspace/.agents/skills/argc-celados/SKILL.md`.

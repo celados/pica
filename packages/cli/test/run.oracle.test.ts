@@ -5,69 +5,110 @@
 // really sent and charged.
 
 import type { JobRequest } from '@celados/pica-core/identity'
-import type { Quote, RateCard } from '@celados/pica-core/pricing'
-import type {
-	Delivered,
-	Polled,
-	Provider,
-	Submitted,
-	Ticket,
-	Wire,
-} from '@celados/pica-core/provider'
+import type { Provider } from '@celados/pica-core/provider'
 import type { Storage } from '@celados/pica-core/storage'
+import type {
+	FakeModel,
+	Link,
+	Received,
+	Troubles,
+} from '@celados/pica-testkit/vendor'
 
 import { canonical } from '@celados/pica-core/canonical'
 import { filesOf } from '@celados/pica-core/file'
 import { identityOf } from '@celados/pica-core/identity'
+import { FakeVendor } from '@celados/pica-testkit/vendor'
 import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 
 import type { FileStore } from '../src/files/local.ts'
-import type { Outcome } from '../src/run/executor.ts'
+import type { Attempt, Budget } from '../src/ledger/ledger.ts'
+import type { Outcome, Stop } from '../src/run/executor.ts'
 
 import { Ledger } from '../src/ledger/ledger.ts'
 import { Run } from '../src/run/executor.ts'
 
 const UNIT = 1_000_000_000
-const RATE_CARD: RateCard = {
-	version: 'fake',
-	source: { provider: 'fal', url: 'https://example.com', verifiedAt: '' },
-	baseUsd: 0,
-	rates: [{ meter: 'request', unitUsd: 1 }],
+const model = (about: Partial<FakeModel> = {}): FakeModel => ({
+	fileNanoUsd: UNIT,
+	files: 1,
+	quote: 'exact',
+	bill: 'measured',
+	answers: 'later',
+	...about,
+})
+const MODELS: Record<string, FakeModel> = {
+	one: model(),
+	set: model({ files: 2, quote: 'ceiling', bill: 'reported' }),
+	fewer: model({ files: 2, quote: 'ceiling' }),
+	now: model({ answers: 'at once', bill: 'reported' }),
+	agreed: model({ quote: 'none', bill: 'reported' }),
+	unasked: model({ quote: 'none' }),
+	huge: model({ files: 3 }),
 }
-const QUOTE: Quote = {
-	nanoUsd: UNIT,
-	rateVersion: 'fake',
-	usage: [{ meter: 'request', quantity: 1 }],
-	bound: 'exact',
-}
+/** The first account has too little for two files, and none has enough for three. */
+const LIMITS = { main: UNIT, second: 2 * UNIT }
+const ACCOUNTS = ['main', 'second']
+/** One vendor for each way a lost answer can be settled. */
+const VENDORS = {
+	list: 'lookup',
+	key: 'resubmit',
+	mute: 'none',
+} as const
+const ALLOWED = new Set(['list:agreed', 'key:agreed', 'mute:agreed'])
 
+const job = (name: string, prompt: string, take = 0): JobRequest => ({
+	model: name,
+	input: { prompt },
+	take,
+})
 /** Two draws of one input send the same body; the others differ. */
-const JOBS: JobRequest[] = [
-	{ model: 'fake:async', input: { prompt: 'cat' }, take: 0 },
-	{ model: 'fake:async', input: { prompt: 'cat' }, take: 1 },
-	{ model: 'fake:sync', input: { prompt: 'dog' }, take: 0 },
+const SCENARIOS: JobRequest[][] = [
+	[
+		job('list:one', 'cat'),
+		job('list:one', 'cat', 1),
+		job('list:set', 'dog'),
+		job('list:huge', 'owl'),
+	],
+	[job('key:one', 'cat'), job('key:now', 'dog'), job('key:fewer', 'owl')],
+	[job('mute:one', 'cat'), job('mute:now', 'dog'), job('mute:set', 'owl')],
+	[
+		job('list:agreed', 'cat'),
+		job('key:unasked', 'dog'),
+		job('mute:one', 'owl'),
+	],
 ]
-const IDS = await Promise.all(
-	JOBS.map(async (job) => (await identityOf(job)).id),
+const IDS = new Map(
+	await Promise.all(
+		SCENARIOS.flat().map(
+			async (each) => [each, (await identityOf(each)).id] as const,
+		),
+	),
 )
+const idOf = (request: JobRequest) => IDS.get(request)!
 
-type Sent = {
-	id: string
-	account: string
-	attemptId: string
-	body: string
-	fails: boolean
-	readyAt: number
-	listedAt: number
-}
+const sha256Of = (text: string) =>
+	createHash('sha256').update(text).digest('hex')
+
+/** Uploads that take longer may be taken over by another process. */
+const LONGEST_UPLOAD_MS = 5 * 60_000
+/** No vendor takes longer to answer a submit; the executor may count on it. */
+const LONGEST_SUBMIT_MS = 60_000
+
+/** The longest it takes here to read a storage and a provider for one file. */
+const LOOKING_MS = 1000
 
 type Proc = {
 	pid: number
 	alive: boolean
 	closed: boolean
+	/** Nothing went wrong from its start on. */
+	calm: boolean
+	/** Another process was once told that this one is dead. */
+	doubted: boolean
 	run: Run
-	left: number
+	/** What turned this process away: an account for all, or for one job. */
+	refusals: Set<string>
 }
 
 type Parked = { proc: Proc; at: number; go: () => void }
@@ -82,7 +123,9 @@ class World {
 	now = 1_000_000
 	/** Faults stop for the ending, so that every job can be brought to one. */
 	calm = false
-	readonly sent: Sent[] = []
+	readonly vendors: FakeVendor[]
+	/** Who holds the receipt of a request, as the ledger first had it. */
+	readonly #holders = new Map<string, string>()
 	readonly grants = new Map<string, number>()
 	readonly seen: Record<string, number> = {}
 	readonly wrong: string[] = []
@@ -92,6 +135,10 @@ class World {
 	readonly #remote = new Map<string, Uint8Array>()
 	/** What it ever held, also after it is lost there. */
 	readonly #copied = new Set<string>()
+	/** When each was last used there: what is in use does not vanish. */
+	readonly #usedAt = new Map<string, number>()
+	/** What was deleted there, and nobody has been told. */
+	readonly #vanished = new Set<string>()
 	/** What each file held, also after its bytes are lost. */
 	readonly #names = new Map<string, string>()
 	/** Files the provider has deleted. */
@@ -104,13 +151,42 @@ class World {
 
 	constructor(
 		seed: number,
-		readonly dayLimit: number,
+		readonly jobs: readonly JobRequest[],
+		readonly budget: Budget,
 		broken?: Broken,
 		options: { withStorage?: boolean } = {},
 	) {
 		this.#state = seed >>> 0
 		this.#withStorage = options.withStorage === true
 		broken?.(this.ledger)
+		const accepted = this.ledger.accepted.bind(this.ledger)
+		this.ledger.accepted = (id, ticket) => {
+			const taken = accepted(id, ticket)
+			const attempt = this.ledger.attempt(id)
+			if (attempt?.state === 'accepted' && attempt.ticket.id === ticket.id)
+				this.#holders.set(ticket.id, id)
+			return taken
+		}
+		this.vendors = Object.entries(VENDORS).map(
+			([prefix, recovery]) =>
+				new FakeVendor({
+					prefix,
+					recovery,
+					models: MODELS,
+					limits: LIMITS,
+					now: () => this.now,
+					fate: () => ({
+						fails: this.rnd(5) === 0,
+						readyAt: this.now + this.rnd(60_000),
+						listedAt: this.now + this.rnd(40_000),
+					}),
+					onReceived: (received) => this.#arrived(prefix, received),
+				}),
+		)
+	}
+
+	get received() {
+		return this.vendors.flatMap((vendor) => vendor.received)
 	}
 
 	rnd(n: number) {
@@ -138,131 +214,127 @@ class World {
 		this.#parked = this.#parked.filter((each) => each.proc !== proc)
 	}
 
-	#arrive(proc: Proc, account: string, attemptId: string, body: string): Sent {
-		const attempt = this.ledger.attempt(attemptId)
-		if (attempt?.provider !== `fake:${account}`)
+	#arrived(prefix: string, received: Received) {
+		const { account, quotedNanoUsd } = received
+		const attempt = this.ledger.attempt(received.attemptId)
+		if (attempt?.provider !== `${prefix}:${account}`)
 			this.wrong.push('a request was sent with an account not recorded')
 		if (account === 'second') this.saw('sent with the second account')
 		if (!attempt || attempt.state === 'claimed')
 			this.wrong.push('a request was sent before it was recorded')
 		if (attempt?.dismissed)
 			this.wrong.push('a dismissed attempt sent a request')
-		if (proc.closed) this.wrong.push('a run that ended sent a request')
-		const sent = {
-			id: `req_${this.sent.length}`,
-			account,
-			attemptId,
-			body,
-			fails: this.rnd(5) === 0,
-			readyAt: this.now + this.rnd(60_000),
-			listedAt: this.now + this.rnd(40_000),
-		}
-		this.sent.push(sent)
-		return sent
-	}
-
-	#deliver(sent: Sent, bytes: boolean): Delivered {
-		return {
-			data: { out: { $output: 0 }, seed: 1 },
-			files: [
-				bytes
-					? { bytes: new TextEncoder().encode(sent.id), contentType: 'x/y' }
-					: { url: `https://files.example/${sent.id}` },
-			],
+		if (quotedNanoUsd === null) {
+			this.saw('sent without a price')
+			if (!ALLOWED.has(`${prefix}:${received.model}`))
+				this.wrong.push('a price nobody could tell was not agreed to')
 		}
 	}
 
-	provider(proc: Proc, account: string): Provider {
+	#link(proc: Proc): Link {
 		return {
-			id: `fake:${account}`,
-			prefix: 'fake',
-			prepare: async (request) => {
-				await this.park(proc, this.rnd(50))
-				if (this.fault(20)) throw new Error('no price today')
-				return {
-					request: { model: request.model, body: request.input },
-					price: { quote: QUOTE, rateCard: RATE_CARD },
-				}
+			wait: async (at) => {
+				const slow = this.rnd(8)
+				const ms = {
+					prepare: () => this.rnd(50),
+					upload: () => (slow === 0 ? 700_000 : this.rnd(3000)),
+					send: () => 0,
+					answer: () =>
+						slow === 0 ? 120_000 : slow === 1 ? 45_000 : this.rnd(3000),
+					poll: () => this.rnd(500),
+					lookup: () => this.rnd(500),
+					balance: () => 0,
+				}[at]()
+				await this.park(proc, ms)
 			},
-			measure: (price) => price.quote.nanoUsd,
-			submit: async (prepared, turn): Promise<Submitted> => {
-				await this.park(proc, this.rnd(8) === 0 ? 700_000 : this.rnd(3000))
-				for (const file of Object.values(turn.files)) {
-					if (file.sign) {
-						await file.sign(3600)
-						this.saw('signed from storage')
-					}
-				}
-				if (this.fault(12)) {
-					this.saw('upload failed')
-					throw new Error('upload failed')
-				}
-				const body = canonical(prepared)
-				turn.send(prepared)
+			trouble: (at) => {
+				const found = this.#trouble(proc)[at]()
+				if (found) this.saw(`${at}: ${found}`)
+				return found
+			},
+		}
+	}
+
+	#trouble(proc: Proc): { [At in keyof Troubles]: () => Troubles[At] | null } {
+		return {
+			prepare: () => (this.fault(20) ? 'fails' : null),
+			upload: () => (this.fault(12) ? 'fails' : null),
+			send: () => {
 				if (this.fault(10)) {
 					this.saw('killed between the gate and the request')
 					this.kill(proc)
-					return await this.park(proc, 0).then(() => ({
-						kind: 'unknown',
-						reason: '',
-					}))
+					return 'lost'
 				}
-				const slow = this.rnd(8) === 0 ? 120_000 : this.rnd(3000)
-				if (this.fault(8)) {
-					await this.park(proc, slow)
-					const kind = (['busy', 'account', 'rejected'] as const)[this.rnd(3)]!
-					this.saw(kind)
-					return { kind, message: kind }
-				}
-				if (this.fault(10)) {
-					await this.park(proc, slow)
-					this.saw('lost on the way')
-					return { kind: 'unknown', reason: 'reset' }
-				}
-				const sent = this.#arrive(proc, account, turn.attemptId, body)
-				const lost = this.fault(4)
-				await this.park(proc, slow)
-				if (this.ledger.attempt(turn.attemptId)?.state !== 'sending')
-					this.saw('late receipt')
-				if (lost) {
-					this.saw('answer lost')
-					return { kind: 'unknown', reason: 'reset' }
-				}
-				if (prepared.model === 'sync' && !sent.fails) {
-					this.saw('answered at once')
-					return { kind: 'done', ...this.#deliver(sent, true) }
-				}
-				return { kind: 'accepted', ticket: { id: sent.id } }
+				if (this.fault(8))
+					return (['busy', 'account', 'rejected'] as const)[this.rnd(3)]!
+				return this.fault(10) ? 'lost' : null
 			},
-			poll: async (_wire: Wire, ticket: Ticket): Promise<Polled> => {
-				await this.park(proc, this.rnd(500))
-				if (this.fault(6)) return { kind: 'no_answer', reason: 'HTTP 502' }
-				const sent = this.sent.find((each) => each.id === ticket.id)
-				if (sent && sent.account !== account)
-					this.wrong.push('a request was read back with another account')
-				if (!sent || this.now < sent.readyAt) return { kind: 'waiting' }
-				if (sent.fails) return { kind: 'failed', message: 'refused' }
-				return { kind: 'done', ...this.#deliver(sent, false) }
-			},
-			balance: async () => ({ kind: 'no_answer', reason: 'nobody asks' }),
-			recover: {
-				kind: 'lookup',
-				lookup: async (wire) => {
-					await this.park(proc, this.rnd(500))
-					if (this.fault(6)) throw new Error('HTTP 502')
-					const body = canonical(wire)
-					return this.sent
-						.filter(
-							(each) =>
-								each.account === account &&
-								each.body === body &&
-								this.now >= each.listedAt &&
-								!(each.fails && this.now >= each.readyAt),
+			answer: () =>
+				this.fault(4) ? (this.rnd(4) === 0 ? 'throws' : 'lost') : null,
+			poll: () => (this.fault(6) ? 'fails' : null),
+			lookup: () => (this.fault(6) ? 'fails' : null),
+			balance: () => null,
+		}
+	}
+
+	/** The vendor's provider, with an eye on what becomes of every answer. */
+	provider(proc: Proc, vendor: FakeVendor, account: string): Provider {
+		const provider = vendor.provider(account, this.#link(proc))
+		return {
+			...provider,
+			submit: async (prepared, turn) => {
+				let sentAt = 0
+				const answer = await provider.submit(prepared, {
+					...turn,
+					// Some adapters are slow to notice that the run is over.
+					signal:
+						this.rnd(2) === 0 ? turn.signal : new AbortController().signal,
+					send: (wire) => {
+						const before = this.ledger.attempt(turn.attemptId)!
+						if (
+							before.state === 'claimed' &&
+							before.dismissed &&
+							!proc.doubted &&
+							this.now - before.claimedAt < LONGEST_UPLOAD_MS
 						)
-						.map((each) => ({ id: each.id }))
-				},
+							this.wrong.push('an upload on its way was taken over')
+						turn.send(wire)
+						if (proc.closed) this.wrong.push('a run that ended sent a request')
+						sentAt = this.now
+					},
+				})
+				const attempt = this.ledger.attempt(turn.attemptId)!
+				if (answer.kind === 'account') {
+					const job = answer.scope === 'request' ? attempt.jobId : 'all'
+					if (job !== 'all') this.saw('too little for one job')
+					proc.refusals.add(`${provider.id} ${job}`)
+				}
+				if (answer.kind === 'accepted' || answer.kind === 'done')
+					this.#answered(proc, attempt, answer, this.now - sentAt)
+				return answer
 			},
 		}
+	}
+
+	#answered(
+		proc: Proc,
+		attempt: Attempt,
+		answer: { kind: 'accepted'; ticket: { id: string } } | { kind: 'done' },
+		took: number,
+	) {
+		if (attempt.state !== 'sending') {
+			this.saw('late receipt')
+			const givenUp =
+				attempt.state === 'unknown' ||
+				(attempt.state === 'failed' && attempt.failure.kind !== 'failed')
+			if (givenUp && took <= LONGEST_SUBMIT_MS && !proc.doubted)
+				this.wrong.push('an answer on its way was not waited for')
+			return
+		}
+		if (answer.kind !== 'accepted') return
+		const holder = this.#holders.get(answer.ticket.id)
+		if (holder !== undefined && holder !== attempt.id)
+			this.wrong.push('a request was taken from the attempt that sent it')
 	}
 
 	#files(): FileStore {
@@ -324,6 +396,7 @@ class World {
 					this.saw('storage has failed')
 					throw new Error('R2 HEAD 503')
 				}
+				if (!remote.has(sha256)) this.#vanished.delete(sha256)
 				return remote.has(sha256)
 			},
 			put: async (sha256, body, meta, signal) => {
@@ -342,6 +415,8 @@ class World {
 				const digest = createHash('sha256').update(whole).digest('hex')
 				if (digest !== sha256 || whole.length !== meta.size)
 					throw new Error(`These bytes are not ${sha256}.`)
+				this.#usedAt.set(sha256, this.now)
+				this.#vanished.delete(sha256)
 				if (!remote.has(sha256)) {
 					remote.set(sha256, whole)
 					this.#copied.add(sha256)
@@ -356,7 +431,11 @@ class World {
 					throw new Error('R2 GET 503')
 				}
 				const found = remote.get(sha256)
-				if (!found) return null
+				if (!found) {
+					this.#vanished.delete(sha256)
+					return null
+				}
+				this.#usedAt.set(sha256, this.now)
 				this.saw('restored from storage')
 				const copy = found.slice()
 				return new ReadableStream<Uint8Array>({
@@ -385,22 +464,30 @@ class World {
 			pid: ++this.#pid,
 			alive: true,
 			closed: false,
-			left: jobs.length,
+			calm: this.calm,
+			doubted: false,
+			refusals: new Set(),
 			run: undefined as never,
 		}
 		proc.run = new Run({
 			ledger: this.ledger,
 			files: this.#files(),
 			...(this.#withStorage ? { storage: this.#remoteStorage(proc) } : {}),
-			providers: ['main', 'second'].map((name) => this.provider(proc, name)),
+			providers: this.vendors.flatMap((vendor) =>
+				ACCOUNTS.map((name) => this.provider(proc, vendor, name)),
+			),
 			machine: {
 				now: () => this.now,
 				sleep: (wait) => this.park(proc, wait),
 				pid: proc.pid,
 				// A process that is alive may still look dead for a while.
-				isAlive: (pid) =>
-					this.#procs.some((each) => each.pid === pid && each.alive) &&
-					!this.fault(30),
+				isAlive: (pid) => {
+					const other = this.#procs.find((each) => each.pid === pid)
+					if (!other?.alive) return false
+					if (!this.fault(30)) return true
+					other.doubted = true
+					return false
+				},
 				download: async (url) => {
 					await this.park(proc, this.rnd(500))
 					if (this.fault(5)) throw new Error('HTTP 503')
@@ -417,12 +504,8 @@ class World {
 				},
 			},
 			runId: `run_${proc.pid}`,
-			budget: {
-				perRunNanoUsd: 100 * UNIT,
-				perDayNanoUsd: this.dayLimit,
-				dayStart: 0,
-			},
-			allowUnpriced: new Set(),
+			budget: this.budget,
+			allowUnpriced: ALLOWED,
 			deadline: this.now + ms,
 		})
 		this.#procs.push(proc)
@@ -430,6 +513,7 @@ class World {
 		return Promise.all(
 			jobs.map(async (job) => {
 				const outcome = await proc.run.generate(job)
+				if (outcome.kind === 'stopped') this.#checkStop(proc, outcome.stop)
 				if (outcome.kind === 'done' && this.#withStorage) {
 					const files = filesOf(outcome.result)
 					const missing = files.filter((each) => !this.#copied.has(each))
@@ -474,7 +558,8 @@ class World {
 		for (const sha256 of filesOf(attempt.result)) {
 			this.#bytes.delete(sha256)
 			if (this.rnd(3) === 0) this.#expired.add(this.#names.get(sha256)!)
-			if (this.#withStorage && this.rnd(5) === 0) this.#remote.delete(sha256)
+			if (this.rnd(5) === 0 && this.#usedAt.get(sha256) !== this.now)
+				if (this.#remote.delete(sha256)) this.#vanished.add(sha256)
 		}
 		this.saw('bytes lost')
 	}
@@ -486,16 +571,33 @@ class World {
 		if (this.ledger.retry(attempt.id, !lost, this.now).kind !== 'dismissed')
 			return
 		this.saw('retried')
+		const { state } = attempt
+		if (state === 'sending' || state === 'claimed')
+			this.wrong.push('a request on its way was given up')
+		if ((state === 'accepted' || state === 'delivering') && !attempt.trouble)
+			this.wrong.push('a healthy request was given up')
+		if (state === 'done' && !lost)
+			this.wrong.push('a finished job was given up')
 		this.grants.set(jobId, (this.grants.get(jobId) ?? 0) + 1)
 	}
 
 	check() {
+		const { received } = this
+		const { perDayNanoUsd } = this.budget
 		const spent = this.ledger.spentSince(0)
-		if (spent < this.sent.length * UNIT)
-			this.wrong.push('the ledger lost money that was spent')
-		if (spent > this.dayLimit) this.wrong.push('over the daily budget')
-		for (const jobId of IDS) {
-			const paid = this.sent.filter(
+		// Without a price only the result tells what it cost.
+		const charged = received
+			.filter((each) => each.quotedNanoUsd !== null)
+			.reduce((sum, each) => sum + each.costNanoUsd, 0)
+		if (spent < charged) this.wrong.push('the ledger lost money that was spent')
+		const guessed = received.some((each) => each.quotedNanoUsd === null)
+		if (spent > perDayNanoUsd && !guessed)
+			this.wrong.push('over the daily budget')
+		for (const vendor of this.vendors)
+			this.wrong.push(...vendor.misuse.splice(0))
+		for (const request of this.jobs) {
+			const jobId = idOf(request)
+			const paid = received.filter(
 				(each) => this.ledger.attempt(each.attemptId)?.jobId === jobId,
 			).length
 			if (paid > 1 + (this.grants.get(jobId) ?? 0))
@@ -503,30 +605,93 @@ class World {
 		}
 	}
 
-	checkOutcome(jobId: string, body: string, outcome: Outcome) {
-		if (outcome.kind === 'stopped' && outcome.stop.code === 'BYTES_LOST') {
-			// Read from the ledger: a matched receipt may be another attempt's.
-			const attempt = this.ledger.attempt(outcome.stop.attemptId ?? '')
+	/** No run paid more than it was allowed. */
+	checkRuns() {
+		const runs = new Map(
+			this.ledger.tables().attempts.map((row) => [row.id, row.run_id]),
+		)
+		const paid = new Map<unknown, number>()
+		for (const each of this.received) {
+			const run = runs.get(each.attemptId)
+			if (each.quotedNanoUsd !== null)
+				paid.set(run, (paid.get(run) ?? 0) + each.costNanoUsd)
+		}
+		if ([...paid.values()].some((sum) => sum > this.budget.perRunNanoUsd))
+			this.wrong.push('over the budget of a run')
+	}
+
+	#checkStop(proc: Proc, { code, jobId, attemptId }: Stop) {
+		const attempt = this.ledger.attempt(attemptId ?? '')
+		const says = (id: string, job: string) => proc.refusals.has(`${id} ${job}`)
+		// What was sent already stays with its account.
+		const free =
+			!attempt ||
+			(attempt.state === 'failed' && attempt.failure.kind !== 'failed')
+		if (code === 'ACCOUNT_REFUSED' && free) {
+			const refused = this.vendors.some(({ prefix }) =>
+				ACCOUNTS.map((name) => `${prefix}:${name}`).every(
+					(id) => says(id, 'all') || says(id, jobId),
+				),
+			)
+			if (!refused)
+				this.wrong.push('stopped for its accounts while one was open')
+		}
+		if (code === 'BYTES_LOST') {
 			const gone =
 				attempt?.state === 'done' &&
-				filesOf(attempt.result).some(
-					(sha256) =>
-						(!this.#withStorage || !this.#remote.has(sha256)) &&
-						(this.ledger.sourceOf(sha256) === null ||
-							this.#expired.has(this.#names.get(sha256)!)),
-				)
+				filesOf(attempt.result).some((sha256) => {
+					const source = this.ledger.sourceOf(sha256)
+					if (source && !this.#expired.has(this.#names.get(sha256)!))
+						return false
+					// A copy that arrived while it was looking may have been missed.
+					const used = this.#usedAt.get(sha256) ?? -Infinity
+					return (
+						this.now - used <= LOOKING_MS ||
+						(!this.#bytes.has(sha256) && !this.#remote.has(sha256))
+					)
+				})
 			if (!gone)
 				this.wrong.push('a file that can be fetched again was called lost')
 		}
-		if (outcome.kind !== 'done') return
-		const names = filesOf(outcome.result).map((sha256) =>
-			this.#names.get(sha256),
+		if (!proc.calm || attempt?.state !== 'unknown') return
+		if (code !== 'UNKNOWN_SUBMIT' && code !== 'CHECK_BY_HAND') return
+		// Nothing goes wrong any more, so whoever can be asked was asked.
+		const [prefix, account] = attempt.provider.split(':') as [string, string]
+		const vendor = this.vendors.find((each) => each.prefix === prefix)!
+		const recovery = VENDORS[prefix as keyof typeof VENDORS]
+		if (
+			recovery === 'resubmit' ||
+			(recovery === 'lookup' &&
+				vendor
+					.listed(account, attempt.wire)
+					.some((each) => !this.#holders.has(each.id)))
 		)
-		const source = this.sent.find((each) => each.id === names[0])
-		if (names.length !== 1 || !source || source.fails)
-			this.wrong.push(`${jobId} is done without a delivered file`)
-		else if (source.body !== body)
-			this.wrong.push(`${jobId} got the result of another request`)
+			this.wrong.push('a person was asked what the vendor could tell')
+		if ((recovery === 'none') !== (code === 'CHECK_BY_HAND'))
+			this.wrong.push('a person was told the wrong way out')
+	}
+
+	checkOutcome(body: string, outcome: Outcome) {
+		if (outcome.kind !== 'done') return
+		const [first] = filesOf(outcome.result)
+		const name = this.#names.get(first ?? '')
+		const source = this.received.find((each) => each.files[0] === name)
+		if (!source || source.fate.fails) {
+			this.wrong.push('a job is done without a delivered file')
+			return
+		}
+		if (source.body !== body)
+			this.wrong.push('a job got the result of another request')
+		const delivered = source.files.map((file, at) => ({
+			$file: sha256Of(file),
+			extra: { at },
+		}))
+		if (canonical(outcome.result) !== canonical({ out: delivered, seed: 1 }))
+			this.wrong.push('a result is not what was delivered')
+		const told =
+			source.quotedNanoUsd !== null || MODELS[source.model]!.bill === 'reported'
+		if (outcome.costNanoUsd !== (told ? source.costNanoUsd : null))
+			this.wrong.push('a job does not cost what was charged')
 	}
 
 	/** In calm weather with remote storage, every done job's files must be caught up in remote too. */
@@ -535,32 +700,36 @@ class World {
 		for (const end of ends) {
 			if (end.kind !== 'done') continue
 			for (const sha256 of filesOf(end.result)) {
-				if (!this.#remote.has(sha256))
-					this.wrong.push(`${end.jobId} was not caught up to remote storage`)
+				if (!this.#remote.has(sha256) && !this.#vanished.has(sha256))
+					this.wrong.push('a file was not caught up to remote storage')
 			}
 		}
 	}
 }
 
 const bodyOf = (job: JobRequest) =>
-	canonical({ model: job.model.slice('fake:'.length), body: job.input })
+	canonical({ model: job.model.split(':')[1], body: job.input })
 
 async function live(
 	seed: number,
 	broken?: Broken,
 	options: { withStorage?: boolean } = {},
 ) {
-	const tight = seed % 5 === 0
-	const world = new World(seed, (tight ? 2 : 100) * UNIT, broken, options)
+	// Every scenario meets every budget.
+	const jobs = SCENARIOS[seed % SCENARIOS.length]!
+	const tight = seed % 5 < 2
+	const budget = {
+		perRunNanoUsd: (seed % 5 === 1 ? 3 : 100) * UNIT,
+		perDayNanoUsd: (seed % 5 === 0 ? 4 : 100) * UNIT,
+		dayStart: 0,
+	}
+	const world = new World(seed, jobs, budget, broken, options)
+	const anyJob = () => idOf(jobs[world.rnd(jobs.length)]!)
 	const spawn = (ms: number, harvest: boolean) => {
-		const jobs = JOBS.filter(() => world.rnd(3) > 0)
-		void world.spawn(jobs, ms, harvest).then((outcomes) => {
+		const some = jobs.filter(() => world.rnd(3) > 0)
+		void world.spawn(some, ms, harvest).then((outcomes) => {
 			for (const [i, outcome] of outcomes.entries()) {
-				world.checkOutcome(
-					outcome.kind === 'stopped' ? '' : outcome.jobId,
-					bodyOf(jobs[i]!),
-					outcome,
-				)
+				world.checkOutcome(bodyOf(some[i]!), outcome)
 				if (outcome.kind === 'stopped') world.saw(outcome.stop.code)
 			}
 		})
@@ -568,8 +737,8 @@ async function live(
 	spawn(100_000, false)
 	for (let i = 0; i < 60 && world.wrong.length === 0; i++) {
 		if (world.rnd(12) === 0) spawn(100_000, world.rnd(2) === 0)
-		if (world.rnd(25) === 0) world.retry(IDS[world.rnd(IDS.length)]!)
-		if (world.rnd(12) === 0) world.lose(IDS[world.rnd(IDS.length)]!)
+		if (world.rnd(25) === 0) world.retry(anyJob())
+		if (world.rnd(12) === 0) world.lose(anyJob())
 		if (!(await world.step())) spawn(100_000, true)
 	}
 	// Calm weather: every job reaches an end, and whoever is in doubt asks a person.
@@ -577,91 +746,112 @@ async function live(
 	let ends: Outcome[] = []
 	for (let round = 0; round < 8 && world.wrong.length === 0; round++) {
 		let settled = false
-		void world.spawn(JOBS, 1_000_000, true).then((outcomes) => {
+		void world.spawn([...jobs], 1_000_000, true).then((outcomes) => {
 			ends = outcomes
 			settled = true
 		})
 		while (!settled && world.wrong.length === 0 && (await world.step()));
 		await flush()
 		for (const [i, end] of ends.entries())
-			world.checkOutcome(IDS[i]!, bodyOf(JOBS[i]!), end)
+			world.checkOutcome(bodyOf(jobs[i]!), end)
 		if (ends.every((end) => end.kind !== 'stopped')) break
 		for (const end of ends) {
 			if (end.kind !== 'stopped') continue
 			const { code, jobId } = end.stop
-			if (code === 'UNKNOWN_SUBMIT') world.retry(jobId)
+			if (code === 'UNKNOWN_SUBMIT' || code === 'CHECK_BY_HAND')
+				world.retry(jobId)
 			if (code === 'BYTES_LOST') world.retry(jobId, true)
 		}
 	}
 	if (world.wrong.length === 0) {
-		for (const end of ends)
-			if (
-				end.kind === 'stopped' &&
-				!(tight && end.stop.code === 'BUDGET_EXCEEDED')
+		for (const [i, end] of ends.entries()) {
+			if (end.kind !== 'stopped') continue
+			const { code, jobId } = end.stop
+			if (tight && code === 'BUDGET_EXCEEDED') continue
+			const { model: name } = jobs[i]!
+			if (code === 'PRICE_UNKNOWN' && !ALLOWED.has(name)) continue
+			if (code === 'ACCOUNT_REFUSED' && name === 'list:huge') continue
+			world.wrong.push(
+				`no way out: ${code}, ${world.ledger.current(jobId)?.state}`,
 			)
-				world.wrong.push(
-					`no way out: ${end.stop.code}, ${world.ledger.current(end.stop.jobId)?.state}`,
-				)
+		}
+		world.checkRuns()
 		world.checkMirrored(ends)
 	}
 	return world
 }
 
+/** Stops at the third world that goes wrong, and says how to live it again. */
 async function many(
-	count: number,
+	seeds: Iterable<number>,
 	broken?: Broken,
 	options: { withStorage?: boolean } = {},
 ) {
-	const wrong = new Map<string, number>()
+	const wrong: string[] = []
 	const seen: Record<string, number> = {}
-	for (let seed = 1; seed <= count; seed++) {
-		const world = await live(seed * 7919, broken, options)
-		for (const each of new Set(world.wrong))
-			wrong.set(each, (wrong.get(each) ?? 0) + 1)
+	for (const seed of seeds) {
+		if (wrong.length >= 3) break
+		const world = await live(seed, broken, options)
+		if (world.wrong.length > 0)
+			wrong.push(`PICA_SEED=${seed}: ${[...new Set(world.wrong)].join('; ')}`)
 		for (const [event, times] of Object.entries(world.seen))
 			seen[event] = (seen[event] ?? 0) + times
 	}
-	return { wrong: Object.fromEntries(wrong), seen }
+	return { wrong, seen }
 }
 
-const WORLDS = Number(process.env.PICA_WORLDS ?? 400)
+const REPLAY = process.env.PICA_SEED
+/** The same worlds every time, or the one that is being looked into. */
+const known = (count = Number(process.env.PICA_WORLDS ?? 400)) =>
+	REPLAY ? [Number(REPLAY)] : Array.from({ length: count }, (_, i) => i + 1)
+/** Worlds nobody has lived in yet. */
+const fresh = (count: number) =>
+	Array.from({ length: count }, () => Math.floor(Math.random() * 2 ** 32))
+
+const expectSeen = (seen: Record<string, number>, events: string[]) => {
+	if (REPLAY) return
+	expect(events.filter((event) => !seen[event])).toEqual([])
+}
 
 describe('a job is paid for once', () => {
 	test('whatever crashes, stalls, races or gets lost', async () => {
-		const { wrong, seen } = await many(WORLDS)
-		expect(wrong).toEqual({})
+		const { wrong, seen } = await many(known())
+		expect(wrong).toEqual([])
 		// The trouble really happened.
-		for (const event of [
+		expectSeen(seen, [
 			'killed',
 			'killed between the gate and the request',
 			'ended by its host',
-			'upload failed',
-			'busy',
-			'account',
+			'upload: fails',
+			'send: busy',
+			'send: account',
+			'send: rejected',
+			'send: lost',
+			'answer: lost',
+			'answer: throws',
 			'sent with the second account',
-			'rejected',
-			'lost on the way',
-			'answer lost',
+			'sent without a price',
+			'too little for one job',
 			'late receipt',
-			'answered at once',
 			'retried',
 			'bytes lost',
 			'BYTES_LOST',
 			'PROVIDER_UNREACHABLE',
 			'PENDING',
 			'UNKNOWN_SUBMIT',
+			'CHECK_BY_HAND',
+			'PRICE_UNKNOWN',
 			'ACCOUNT_REFUSED',
 			'BUDGET_EXCEEDED',
 		])
-			expect([event, seen[event] ?? 0]).not.toEqual([event, 0])
 	}, 60_000)
 
 	test('with a remote storage that fails at any moment', async () => {
-		const { wrong, seen } = await many(WORLDS, undefined, {
+		const { wrong, seen } = await many(known(), undefined, {
 			withStorage: true,
 		})
-		expect(wrong).toEqual({})
-		for (const event of [
+		expect(wrong).toEqual([])
+		expectSeen(seen, [
 			'copied to storage',
 			'storage put failed',
 			'storage get failed',
@@ -669,8 +859,19 @@ describe('a job is paid for once', () => {
 			'bytes lost',
 			'BYTES_LOST',
 		])
-			expect([event, seen[event] ?? 0]).not.toEqual([event, 0])
 	}, 60_000)
+
+	test.skipIf(REPLAY !== undefined)(
+		'in worlds nobody has seen before',
+		async () => {
+			const seeds = fresh(100)
+			expect((await many(seeds)).wrong).toEqual([])
+			expect(
+				(await many(seeds, undefined, { withStorage: true })).wrong,
+			).toEqual([])
+		},
+		60_000,
+	)
 
 	// The checker itself: each safeguard, taken out, must be missed.
 	test.each<[string, Broken]>([
@@ -688,15 +889,15 @@ describe('a job is paid for once', () => {
 		[
 			'a lost answer counts as never sent',
 			(ledger) => {
-				ledger.unknown = (id) =>
-					ledger.failed(id, { kind: 'busy', message: '' }, 0)
+				ledger.unknown = (id, sending) =>
+					ledger.refused(id, { kind: 'busy', message: '' }, sending, 0)
 			},
 		],
 	])(
 		'without a safeguard it is noticed: %s',
 		async (_name, broken) => {
-			const { wrong } = await many(150, broken)
-			expect(Object.keys(wrong)).not.toEqual([])
+			const { wrong } = await many(known(150), broken)
+			expect(wrong).not.toEqual([])
 		},
 		60_000,
 	)

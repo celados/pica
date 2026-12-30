@@ -15,7 +15,13 @@ import { filesOf, replaceValues } from '@celados/pica-core/file'
 import { identityOf } from '@celados/pica-core/identity'
 
 import type { FileStore } from '../files/local.ts'
-import type { Attempt, Budget, Draft, Ledger } from '../ledger/ledger.ts'
+import type {
+	Attempt,
+	Budget,
+	Draft,
+	Ledger,
+	Sending,
+} from '../ledger/ledger.ts'
 
 import { GateClosed } from '../ledger/ledger.ts'
 
@@ -240,7 +246,7 @@ export class Run {
 			case 'sending':
 				if (!this.#gone(attempt, attempt.sentAt, SEND_LEASE_MS))
 					return await this.#wait(attempt, POLL_MS)
-				ledger.unknown(attempt.id)
+				ledger.unknown(attempt.id, attempt)
 				return null
 			case 'unknown':
 				return await this.#recover(attempt)
@@ -400,7 +406,7 @@ export class Run {
 		again: boolean,
 	): Promise<Outcome | null> {
 		const { ledger, machine } = this.#o
-		let sent = false
+		let sent: Sending | null = null
 		let answer: Submitted
 		try {
 			const files = await this.#inputFilesOf(input)
@@ -411,19 +417,21 @@ export class Run {
 				send: (wire) => {
 					if (this.#closed || this.#sealed)
 						throw new GateClosed('This run sends no more.')
-					ledger.send(attempt.id, wire, machine.now(), again)
-					sent = true
+					const sending = { owner: machine.pid, sentAt: machine.now() }
+					ledger.send(attempt.id, wire, sending, again)
+					sent = sending
 				},
 			})
 			if (!sent && (answer.kind === 'accepted' || answer.kind === 'done'))
 				throw new Error(`${provider.id} sent a request without the gate.`)
 		} catch (error) {
 			// Before the gate nothing was sent, so nothing was paid.
-			if (sent) ledger.unknown(attempt.id)
+			if (sent) ledger.unknown(attempt.id, sent)
 			else if (!again)
-				ledger.failed(
+				ledger.refused(
 					attempt.id,
 					{ kind: 'busy', message: messageOf(error) },
+					null,
 					machine.now(),
 				)
 			this.#countBusy(attempt)
@@ -432,21 +440,21 @@ export class Run {
 		switch (answer.kind) {
 			case 'accepted':
 				if (!ledger.accepted(attempt.id, answer.ticket))
-					ledger.unknown(attempt.id)
+					this.#lost(attempt, sent)
 				return null
 			case 'done':
 				await this.#receive(attempt.id, answer)
 				return null
 			case 'unknown':
-				ledger.unknown(attempt.id)
+				this.#lost(attempt, sent)
 				return null
 			case 'busy':
 			case 'rejected':
 			case 'account': {
 				const { kind, message } = answer
 				// Turning this resend away says nothing of the first one.
-				if (again && kind !== 'rejected') ledger.unknown(attempt.id)
-				else ledger.failed(attempt.id, { kind, message }, machine.now())
+				if (again && kind !== 'rejected') this.#lost(attempt, sent)
+				else ledger.refused(attempt.id, { kind, message }, sent, machine.now())
 				if (kind === 'busy') this.#countBusy(attempt)
 				if (kind !== 'account') return null
 				const { jobId } = attempt
@@ -473,6 +481,11 @@ export class Run {
 				return _exhaustive
 			}
 		}
+	}
+
+	/** No clear answer to this send; before the gate there was none to lose. */
+	#lost(attempt: Attempt, sent: Sending | null) {
+		if (sent) this.#o.ledger.unknown(attempt.id, sent)
 	}
 
 	#countBusy(attempt: Attempt) {
@@ -586,11 +599,7 @@ export class Run {
 					await this.#receive(attempt.id, answer)
 					return null
 				case 'failed':
-					ledger.failed(
-						attempt.id,
-						{ kind: 'failed', message: answer.message },
-						machine.now(),
-					)
+					ledger.failed(attempt.id, answer.message, machine.now())
 					return null
 				case 'waiting':
 					ledger.trouble(attempt.id, null, machine.now())
