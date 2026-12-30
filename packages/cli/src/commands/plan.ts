@@ -118,6 +118,7 @@ export default base.command(
 				)
 			}
 			emitNotice()
+			state.env?.close?.()
 			state.recorder?.close()
 			if (cause instanceof ReplError)
 				throw replFailure(cause, reply, undefined, undefined, 'admission')

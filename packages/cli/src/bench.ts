@@ -1,4 +1,3 @@
-import type { CatalogModel } from '@celados/pica-core/catalog'
 import type { JobRequest } from '@celados/pica-core/identity'
 import type { FileFacts, Provider } from '@celados/pica-core/provider'
 import type { Storage } from '@celados/pica-core/storage'
@@ -12,18 +11,15 @@ import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import type { CatalogModelRecord } from './catalog/db.ts'
+import type { CatalogSession } from './catalog/merged.ts'
 import type { PicaConfig } from './config/define.ts'
 import type { Attempt } from './ledger/ledger.ts'
 import type { Outcome, Stop } from './run/executor.ts'
 import type { Vendor, VendorAccount } from './vendors/vendor.ts'
 
-import {
-	catalogDbPath,
-	checkCatalogForMissing,
-	ensureCatalogDb,
-	maybeSpawnBackgroundRefresh,
-} from './catalog/cache.ts'
+import { catalogDbPath, maybeSpawnBackgroundRefresh } from './catalog/cache.ts'
 import { lookupCatalogModel } from './catalog/db.ts'
+import { hasExtensionModels, openCatalog } from './catalog/merged.ts'
 import { ConfigError } from './config/define.ts'
 import { loadConfig } from './config/load.ts'
 import { LocalFiles } from './files/local.ts'
@@ -34,7 +30,11 @@ import { Run } from './run/executor.ts'
 import { machine } from './run/machine.ts'
 import { mask, readSecret } from './secrets.ts'
 import { modelNotFound, specCommand } from './similar.ts'
-import { requireVendor, vendorOf } from './vendors/vendor.ts'
+import {
+	requireVendor,
+	usdPerCreditByVendor,
+	vendorOf,
+} from './vendors/vendor.ts'
 import { waitMs } from './wait.ts'
 
 /** One command in all: the wait, then the time a request already sent gets to answer. */
@@ -120,6 +120,8 @@ export type Bench = {
 	run(options?: { runId?: string; onAttempt?: (attempt: Attempt) => void }): Run
 	/** Refuses what the model would, before anything is recorded or paid. */
 	validate(request: JobRequest, signal: AbortSignal): Promise<void>
+	/** Releases any per-command derived catalog copy. */
+	close?(): void
 }
 
 export function openLedger(): Ledger {
@@ -136,50 +138,29 @@ export const listPriceOf = (
 		? { unitPrice: record.unitPrice, unit: record.unit }
 		: null
 
-function vendorModelRecord(
-	vendors: readonly Vendor[],
-	id: string,
-): CatalogModelRecord | null {
-	const colon = id.indexOf(':')
-	if (colon <= 0) return null
-	const vendor = vendorOf(vendors, id.slice(0, colon))
-	const own: CatalogModel | undefined = vendor?.models.find(
-		(each) => each.id === id,
-	)
-	if (!own?.inputSchema) return null
-	return {
-		model: {
-			id: own.id,
-			description: own.description,
-			task: own.task,
-			status: 'active',
-			inputSchema: own.inputSchema,
-			...(own.outputSchema ? { outputSchema: own.outputSchema } : {}),
-		},
-		category: own.category,
-		unitPrice: own.unitPrice,
-		unit: own.unit,
-		defaultCredits: own.defaultCredits,
-		generatedAt: null,
-	}
-}
-
 export async function openBench(cwd: string): Promise<Bench> {
 	const { config, vendors, root, projectConfig } = await loadConfig(cwd)
 	const ledger = openLedger()
 	const files = openFiles()
 	const storage = storageOf(config)
 	const providers = providersOf(config, vendors)
+	const rates = usdPerCreditByVendor(config.providers, vendors)
+	// Collecting what was paid for must not depend on a catalog download; a new
+	// request opens it again in `validate` and says why it cannot.
+	let catalogSession: CatalogSession | null = hasExtensionModels(vendors)
+		? await openCatalog({ vendors, rates }).catch(() => null)
+		: null
+	const getCatalog = async (): Promise<CatalogSession> => {
+		catalogSession ??= await openCatalog({ vendors, rates })
+		return catalogSession
+	}
 	const schemaCache = new Map<string, CatalogModelRecord>()
 	const catalogSchema = (id: string) => {
 		let record = schemaCache.get(id) ?? null
 		if (!record) {
-			record = vendorModelRecord(vendors, id)
-			if (!record) {
-				const dbPath = catalogDbPath(cacheDir())
-				if (dbPath === null) return null
-				record = lookupCatalogModel(dbPath, id)
-			}
+			const dbPath = catalogSession?.dbPath ?? catalogDbPath(cacheDir())
+			if (dbPath === null) return null
+			record = lookupCatalogModel(dbPath, id)
 			if (!record) return null
 			schemaCache.set(id, record)
 		}
@@ -217,7 +198,13 @@ export async function openBench(cwd: string): Promise<Bench> {
 				...(options?.onAttempt ? { onAttempt: options.onAttempt } : {}),
 			}),
 		validate: async (request) => {
-			const record = await describeModel(providers, request.model, vendors)
+			const session = await getCatalog()
+			const record = await describeModel(
+				providers,
+				request.model,
+				vendors,
+				session,
+			)
 			schemaCache.set(request.model, record)
 			validateInput(record.model, request.input)
 			await requireCredentials(
@@ -225,6 +212,9 @@ export async function openBench(cwd: string): Promise<Bench> {
 				request.model.split(':')[0]!,
 				vendors,
 			)
+		},
+		close: () => {
+			catalogSession?.close()
 		},
 	}
 }
@@ -256,6 +246,7 @@ export async function describeModel(
 	providers: readonly Provider[],
 	id: string,
 	vendors: readonly Vendor[],
+	session: CatalogSession,
 ): Promise<CatalogModelRecord> {
 	const accounts = providers.filter((each) => id.startsWith(`${each.prefix}:`))
 	if (accounts.length === 0)
@@ -263,26 +254,19 @@ export async function describeModel(
 			hint: `A model id starts with its provider: ${[...new Set(providers.map((each) => `${each.prefix}:…`))].join(', ')}. Add others in pica.config.ts (config.d.ts).`,
 		})
 
-	const own = vendorModelRecord(vendors, id)
-	if (own) return own
-
-	const ensured = await ensureCatalogDb({ vendors })
-	let record = lookupCatalogModel(ensured.dbPath, id)
+	let record = lookupCatalogModel(session.dbPath, id)
 	if (!record) {
-		const refreshed = await checkCatalogForMissing({
-			cacheDir: ensured.cacheDir,
-			vendors,
-		})
+		const refreshed = await session.refreshForMissing()
 		if (refreshed.updated) {
-			record = lookupCatalogModel(refreshed.dbPath, id)
+			record = lookupCatalogModel(session.dbPath, id)
 		}
 	}
 	if (record) {
-		maybeSpawnBackgroundRefresh({ cacheDir: ensured.cacheDir })
+		maybeSpawnBackgroundRefresh({ cacheDir: session.cacheDir })
 		return record
 	}
 
-	throw modelNotFound(ensured, id, { vendors })
+	throw modelNotFound(session, id, { vendors })
 }
 
 export function validateInput(

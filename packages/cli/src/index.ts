@@ -18,7 +18,7 @@ export default defineArgc({
 	name: 'pica',
 	version: packageJson.version,
 	description: 'Generate images, video and audio from code an agent writes',
-	summary: `\`pica query\` is free. \`pica run\` acts: it runs a script, and only that pays.
+	summary: `\`pica query\` reads with SQL, free. \`pica run\` acts: it runs a script, and only that pays.
 
 0. Is this machine set up? \`pica query --sql "SELECT * FROM accounts"\` shows each account and what is left on it. None ready: \`pica config.init\`.
 1. Find a model: \`pica query --sql "SELECT id, name, default_usd FROM models WHERE task = 'text-to-image' ORDER BY popularity_rank LIMIT 10"\`.
@@ -32,7 +32,7 @@ await hero.pull('./public/hero')
 hero
 \`\`\`
 
-The same request is never paid for twice: run the same file again until it finishes. A rewritten prompt is another job. Add \`--review\` to plan or run to wait for a person's marks.
+The same request is never paid for twice: run the same file again until it finishes. A rewritten prompt is another job. \`--review\` waits for a person's marks.
 
 Tables: \`models\`, \`model_fields\`, \`examples\`, \`models_fts\` (what can be made); \`jobs\`, \`attempts\`, \`files\`, \`job_files\`, \`spend\`, \`jobs_fts\` (past work); \`reviews\`; \`accounts\`, \`config\`. Columns: \`pica query --help\`, or one table with \`SELECT sql FROM sqlite_schema WHERE name = 'jobs'\`.
 

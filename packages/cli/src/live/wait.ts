@@ -171,14 +171,11 @@ export async function waitForReview(
 			if (io.signal.aborted || performance.now() >= deadline)
 				throw domainError(
 					'REVIEW_PENDING',
-					// In the message: a long result cuts off the fields beside it.
-					'No answer on the page yet: ' + url,
+					'No answer on the page yet. The person needs the link above.',
 					{
 						result,
-						hint:
-							'Give the person that link, then ask again: ' +
-							resume(id) +
-							' (never runs the script)',
+						live: url,
+						hint: resume(id) + ' waits again and never runs the script.',
 					},
 				)
 			if (performance.now() >= nextPing) {

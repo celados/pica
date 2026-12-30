@@ -23,6 +23,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { buildCatalogDbFile, writeCacheState } from '../src/catalog/cache.ts'
 import {
 	definePica,
 	parseLayer,
@@ -1302,6 +1303,53 @@ export const ${prefix} = defineProvider({
 		)
 	}
 
+	function seedLocalCatalog() {
+		const cacheDir = join(dir, 'cache', 'pica')
+		const snapshot = {
+			version: 1 as const,
+			generatedAt: '2026-12-30T00:00:00.000Z',
+			models: [
+				{
+					id: 'fal:acme/draw',
+					provider: 'fal',
+					name: 'Draw',
+					description: 'Draw a ceramic lantern',
+					task: 'text-to-image' as const,
+					category: 'text-to-image',
+					takes: ['text' as const],
+					makes: ['image' as const],
+					unitPrice: 0.01,
+					unit: 'image',
+					defaultCredits: null,
+					quotable: true,
+					popularityRank: 1,
+					releasedAt: null,
+					updatedAt: null,
+					tags: ['lantern'],
+					family: null,
+					kind: 'inference',
+					license: null,
+					fields: [],
+					examples: [],
+					inputSchema: { type: 'object', properties: {} },
+					outputSchema: null,
+				},
+			],
+		}
+		const sha = 'd'.repeat(64)
+		buildCatalogDbFile(snapshot, sha, cacheDir, BUILTIN_VENDORS)
+		writeCacheState(cacheDir, {
+			sha256: sha,
+			generatedAt: snapshot.generatedAt,
+			checkedAt: Date.now(),
+			missingCheckedAt: Date.now(),
+			backoffUntil: null,
+			consecutiveFailures: 0,
+			lastError: null,
+		})
+		return cacheDir
+	}
+
 	async function runCli(
 		args: string[],
 		envOverrides: Record<string, string | undefined> = {},
@@ -1313,6 +1361,7 @@ export const ${prefix} = defineProvider({
 			XDG_CACHE_HOME: join(dir, 'cache'),
 			PICA_WAIT_SECONDS: '15',
 			PICA_NO_REFRESH: '1',
+			PICA_OFFLINE: '1',
 			...envOverrides,
 		}
 		const cleanEnv = Object.fromEntries(
@@ -1374,6 +1423,7 @@ export const ${prefix} = defineProvider({
 	})
 
 	test('full CLI flow with extension: config.check, accounts query, plan, run + pull + dedup, and secret masking', async () => {
+		const cacheDir = seedLocalCatalog()
 		writeWorkingExtension('acme')
 		writeFileSync(join(dir, '.secret.ts'), `export const k = '${SECRET_VAL}'\n`)
 		writeFileSync(
@@ -1394,6 +1444,20 @@ export default definePica({
 		expect(check.stdout).toContain('acme:main')
 		expect(check.stdout).toContain('status: ok')
 
+		// Query sees extension model alongside built-in catalog, including spec() and FTS5, and leaves no derived copy behind
+		const queried = await runCli([
+			'query',
+			'--sql',
+			"SELECT id, default_usd, takes, makes, quotable, spec(id) AS decl FROM models WHERE id = 'acme:draw'",
+		])
+		expect(queried.code).toBe(0)
+		expect(queried.stdout).toContain('acme:draw')
+		expect(queried.stdout).toContain('default_usd: 0.2')
+		expect(queried.stdout).toContain('10 credits')
+		expect(
+			readdirSync(cacheDir).filter((f) => f.startsWith('derived-')),
+		).toEqual([])
+
 		const accounts = await runCli([
 			'query',
 			'--sql',
@@ -1411,6 +1475,9 @@ export default definePica({
 		expect(planned.stdout).toContain('acme:draw')
 		expect(planned.stdout).toContain('$0.20 (exact)')
 		expect(server.paidCount).toBe(0)
+		expect(
+			readdirSync(cacheDir).filter((f) => f.startsWith('derived-')),
+		).toEqual([])
 
 		const firstRun = await runCli(['run', '--code', '-'], {}, { stdin: script })
 		expect(firstRun.code).toBe(0)
@@ -1419,6 +1486,9 @@ export default definePica({
 		expect(
 			readdirSync(join(dir, 'out')).filter((f) => f.endsWith('.png')),
 		).toHaveLength(1)
+		expect(
+			readdirSync(cacheDir).filter((f) => f.startsWith('derived-')),
+		).toEqual([])
 
 		// Running again reuses without paying again
 		const secondRun = await runCli(
@@ -1428,6 +1498,15 @@ export default definePica({
 		)
 		expect(secondRun.code).toBe(0)
 		expect(server.paidCount).toBe(1)
+
+		// What was paid for can be collected without a model catalog to download
+		const [jobId] = /job_[0-9a-z]+/u.exec(firstRun.text) ?? []
+		const waited = await runCli(['job.wait', `{ jobs: ['${jobId}'] }`], {
+			PICA_CACHE_DIR: join(dir, 'no-catalog'),
+			PICA_CATALOG_URL: 'http://127.0.0.1:9/',
+		})
+		expect(waited.stdout).toContain('state: done')
+		expect(waited.code).toBe(0)
 
 		// boards.db masks extension secrets even if a script mentions one in its prompt
 		const leakScript = `await generate('acme:draw', { prompt: 'token ${SECRET_VAL}' })`
@@ -1479,52 +1558,7 @@ export default definePica({
 	})
 
 	test('broken config lets query read catalog models with builtins and explicitly warns extension models are missing', async () => {
-		// Pre-populate a tiny local catalog so no network is touched
-		const { buildCatalogDbFile, writeCacheState } =
-			await import('../src/catalog/cache.ts')
-		const cacheDir = join(dir, 'cache', 'pica')
-		const snapshot = {
-			version: 1 as const,
-			generatedAt: '2026-12-30T00:00:00.000Z',
-			models: [
-				{
-					id: 'fal:acme/draw',
-					provider: 'fal',
-					name: 'Draw',
-					description: 'Draw',
-					task: 'text-to-image' as const,
-					category: 'text-to-image',
-					takes: ['text' as const],
-					makes: ['image' as const],
-					unitPrice: 0.01,
-					unit: 'image',
-					defaultCredits: null,
-					quotable: true,
-					popularityRank: 1,
-					releasedAt: null,
-					updatedAt: null,
-					tags: [],
-					family: null,
-					kind: 'inference',
-					license: null,
-					fields: [],
-					examples: [],
-					inputSchema: { type: 'object', properties: {} },
-					outputSchema: null,
-				},
-			],
-		}
-		const sha = 'd'.repeat(64)
-		buildCatalogDbFile(snapshot, sha, cacheDir, BUILTIN_VENDORS)
-		writeCacheState(cacheDir, {
-			sha256: sha,
-			generatedAt: snapshot.generatedAt,
-			checkedAt: Date.now(),
-			missingCheckedAt: Date.now(),
-			backoffUntil: null,
-			consecutiveFailures: 0,
-			lastError: null,
-		})
+		seedLocalCatalog()
 
 		writeFileSync(join(dir, 'pica.config.ts'), 'export default {{{')
 		const res = await runCli([

@@ -402,9 +402,8 @@ test('a stopped plan reports the approval boundary. A failed run never waits unl
 test('a long result hides neither the link nor what the person said', async () => {
 	const script = "Array.from({length:4000},(_,i)=>'row '+i)"
 	const pending = await review('run', script)
-	const url = urlOf(pending.out)
-	expect(url).toStartWith('http://127.0.0.1:')
-	expect(pending.out).toContain('pica live --review rev_')
+	const url = urlOf(pending.err)
+	expect(pending.err).toMatch(/pica live --review rev_[\w-]{36} waits again/u)
 	await edit(url, { kind: 'hand', revision: 0 })
 	const answer = await review('run', script)
 	expect(answer.out).toContain(': approved')

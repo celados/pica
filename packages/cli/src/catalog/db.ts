@@ -16,11 +16,10 @@ import { openViews } from '../ledger/views.ts'
 import { modelNotFound } from '../similar.ts'
 import { isIndexInternal, openStructure } from '../tables.ts'
 import {
-	checkCatalogForMissing,
-	ensureCatalogDb,
 	maybeSpawnBackgroundRefresh,
 	type EnsureCatalogOptions,
 } from './cache.ts'
+import { openCatalog, type CatalogSession } from './merged.ts'
 import {
 	inspectSqlTables,
 	isCatalogTable,
@@ -36,6 +35,7 @@ export type CatalogModelRecord = {
 	category: string | null
 	unitPrice: number | null
 	unit: string | null
+	defaultUsd: number | null
 	defaultCredits: number | null
 	generatedAt: string | null
 }
@@ -47,6 +47,7 @@ type SpecRow = {
 	category: string | null
 	unit_price: number | null
 	unit: string | null
+	default_usd: number | null
 	default_credits: number | null
 	retires_at: string | null
 	replacement: string | null
@@ -67,6 +68,7 @@ function parseJsonSchema(text: string | null): Record<string, unknown> | null {
 function priceLabelOf(args: {
 	unitPrice: number | null
 	unit: string | null
+	defaultUsd: number | null
 	defaultCredits: number | null
 }): string | null {
 	if (args.unitPrice !== null && args.unit !== null) {
@@ -78,6 +80,13 @@ function priceLabelOf(args: {
 	}
 	if (args.defaultCredits !== null) {
 		return `${args.defaultCredits} credits`
+	}
+	if (args.defaultUsd !== null) {
+		return formatExternalPrice({
+			unitPrice: args.defaultUsd,
+			unit: 'request',
+			currency: 'USD',
+		})
 	}
 	return null
 }
@@ -119,6 +128,7 @@ function rowToCatalogRecord(
 		category: row.category,
 		unitPrice: row.unit_price,
 		unit: row.unit,
+		defaultUsd: row.default_usd,
 		defaultCredits: row.default_credits,
 		generatedAt,
 	}
@@ -126,7 +136,7 @@ function rowToCatalogRecord(
 
 const SPEC_LOOKUP_SQL = `
 SELECT m.id, m.description, m.task, m.category,
-       m.unit_price, m.unit, m.default_credits, m.retires_at, m.replacement,
+       m.unit_price, m.unit, m.default_usd, m.default_credits, m.retires_at, m.replacement,
        s.input_schema, s.output_schema
 FROM models m
 LEFT JOIN model_schemas s ON s.model = m.id
@@ -141,15 +151,6 @@ function readSnapshotAt(db: Database): string | null {
 		return typeof row?.value === 'string' ? row.value : null
 	} catch {
 		return null
-	}
-}
-
-function readSnapshotOf(dbPath: string): string | null {
-	const db = new Database(dbPath, { readonly: true, strict: true })
-	try {
-		return readSnapshotAt(db)
-	} finally {
-		db.close()
 	}
 }
 
@@ -224,8 +225,13 @@ type SpecFunctionHandle = {
  * `ORDER BY`, joins, or full-table scans. Caches rendered specs per id for the
  * lifetime of the query.
  */
-function attachSpecFunction(db: Database, dbPath: string): SpecFunctionHandle {
+function attachSpecFunction(
+	db: Database,
+	dbPath: string,
+	tempViewRates: ReadonlyMap<string, number>,
+): SpecFunctionHandle {
 	const specDb = new Database(dbPath, { readonly: true, strict: true })
+	if (tempViewRates.size > 0) priceInUsd(specDb, 'main', tempViewRates)
 	const stmt = specDb.query(SPEC_LOOKUP_SQL)
 	const cache = new Map<string, string | null>()
 	const renderedToId = new Map<string, string>()
@@ -481,99 +487,98 @@ async function runQuery(
 		return opened
 	}
 
-	let db: Database
+	let db: Database | null = null
 	let specHandle: SpecFunctionHandle | null = null
+	let session: CatalogSession | null = null
 	let snapshotAt: string | null = null
 	let notice: string | undefined
-	let ensuredCacheDir: string | undefined
-
-	if (usage.usesCatalog) {
-		if (options.catalogNotice) notice = options.catalogNotice
-		const ensured = await ensureCatalogDb({
-			...options.catalog,
-			vendors,
-		})
-		let { dbPath } = ensured
-		ensuredCacheDir = ensured.cacheDir
-
-		// If the SQL names explicit model IDs not in the local catalog yet, check
-		// `latest.json` now with a short limit (at most once a minute).
-		const missing = findMissingModelIds(dbPath, [
-			...new Set([...usage.namedModelIds, ...usage.specLiterals]),
-		])
-		if (missing.length > 0) {
-			const check = await checkCatalogForMissing({
-				cacheDir: ensured.cacheDir,
-				baseUrl: options.catalog?.baseUrl,
-				tableVersion: options.catalog?.tableVersion,
-				vendors,
-				fetch: options.catalog?.fetch,
-				now: options.catalog?.now,
-				cooldownMs: options.catalog?.missingCooldownMs,
-			})
-			if (check.error) {
-				const errNote = `Catalog check for ${missing.join(', ')} failed (${check.error}); queried local catalog instead.`
-				notice = notice ? `${notice} ${errNote}` : errNote
-			}
-			if (check.updated) dbPath = check.dbPath
-			const catalog = {
-				dbPath,
-				generatedAt: check.updated
-					? readSnapshotOf(dbPath)
-					: ensured.generatedAt,
-			}
-			const unknown = findMissingModelIds(dbPath, missing)
-			const answerOf = (id: string) =>
-				modelNotFound(catalog, id, {
-					now: options.catalog?.now?.(),
-					checkFailed: check.error,
-					vendors,
-				})
-			const asked = unknown.find((id) => usage.specLiterals.includes(id))
-			if (asked !== undefined) throw answerOf(asked)
-			// Beside past work or accounts, `<prefix>:<name>` may be an account.
-			const onlyModels = usage.referencedTables.every((name) =>
-				isCatalogTable(name),
-			)
-			if (unknown[0] !== undefined && onlyModels) {
-				const { body } = answerOf(unknown[0])
-				notice ??= `${body.message} ${body.hint}`
-			}
-		}
-
-		const rates = (await options.usdPerCredit?.()) ?? new Map<string, number>()
-		if (usage.usesLedger || loaded.size > 0) {
-			db = await openMemory()
-			// A plain path: SQLite on Linux is built without file: URIs.
-			db.query('ATTACH DATABASE ? AS cat').run(dbPath)
-			priceInUsd(db, 'cat', rates)
-			db.run('PRAGMA query_only = ON;')
-			const metaRow = db
-				.query("SELECT value FROM cat.catalog_meta WHERE key = 'generated_at'")
-				.get() as { value?: unknown } | null
-			snapshotAt = typeof metaRow?.value === 'string' ? metaRow.value : null
-		} else {
-			db = new Database(dbPath, { readonly: true, strict: true })
-			priceInUsd(db, 'main', rates)
-			snapshotAt = readSnapshotAt(db)
-		}
-
-		if (usage.usesSpec) {
-			specHandle = attachSpecFunction(db, dbPath)
-		}
-	} else {
-		db = await openMemory()
-	}
 
 	try {
+		if (usage.usesCatalog) {
+			if (options.catalogNotice) notice = options.catalogNotice
+			const rates =
+				(await options.usdPerCredit?.()) ?? new Map<string, number>()
+			session = await openCatalog({
+				...options.catalog,
+				vendors,
+				rates,
+			})
+
+			// If the SQL names explicit model IDs not in the local catalog yet, check
+			// `latest.json` now with a short limit (at most once a minute) and re-derive.
+			const missing = findMissingModelIds(session.dbPath, [
+				...new Set([...usage.namedModelIds, ...usage.specLiterals]),
+			])
+			if (missing.length > 0) {
+				const check = await session.refreshForMissing()
+				if (check.error) {
+					const errNote = `Catalog check for ${missing.join(', ')} failed (${check.error}); queried local catalog instead.`
+					notice = notice ? `${notice} ${errNote}` : errNote
+				}
+				const catalog = {
+					dbPath: session.dbPath,
+					generatedAt: session.generatedAt,
+				}
+				const unknown = findMissingModelIds(session.dbPath, missing)
+				const answerOf = (id: string) =>
+					modelNotFound(catalog, id, {
+						now: options.catalog?.now?.(),
+						checkFailed: check.error,
+						vendors,
+					})
+				const asked = unknown.find((id) => usage.specLiterals.includes(id))
+				if (asked !== undefined) throw answerOf(asked)
+				// Beside past work or accounts, `<prefix>:<name>` may be an account.
+				const onlyModels = usage.referencedTables.every((name) =>
+					isCatalogTable(name),
+				)
+				if (unknown[0] !== undefined && onlyModels) {
+					const { body } = answerOf(unknown[0])
+					notice ??= `${body.message} ${body.hint}`
+				}
+			}
+
+			// Without extensions, nothing is copied on disk: apply the lightweight
+			// TEMP VIEW to both the query and `spec()` connections. With extensions,
+			// the derived copy already has `default_usd` baked into `models`.
+			const tempViewRates = session.derived ? new Map<string, number>() : rates
+			if (usage.usesLedger || loaded.size > 0) {
+				db = await openMemory()
+				// A plain path: SQLite on Linux is built without file: URIs.
+				db.query('ATTACH DATABASE ? AS cat').run(session.dbPath)
+				if (tempViewRates.size > 0) priceInUsd(db, 'cat', tempViewRates)
+				db.run('PRAGMA query_only = ON;')
+				const metaRow = db
+					.query(
+						"SELECT value FROM cat.catalog_meta WHERE key = 'generated_at'",
+					)
+					.get() as { value?: unknown } | null
+				snapshotAt = typeof metaRow?.value === 'string' ? metaRow.value : null
+			} else {
+				db = new Database(session.dbPath, { readonly: true, strict: true })
+				if (tempViewRates.size > 0) priceInUsd(db, 'main', tempViewRates)
+				snapshotAt = readSnapshotAt(db)
+			}
+
+			if (usage.usesSpec) {
+				specHandle = attachSpecFunction(db, session.dbPath, tempViewRates)
+			}
+		} else {
+			db = await openMemory()
+		}
+
 		const rawRows = db.query(sql).all()
 		const capped = specHandle
 			? capSpecOutput(rawRows, specHandle.renderedToId)
 			: { rows: rawRows, omittedSpecs: [] }
 
-		if (usage.usesCatalog && !options.catalog?.skipBackgroundRefresh) {
+		if (
+			usage.usesCatalog &&
+			session &&
+			!options.catalog?.skipBackgroundRefresh
+		) {
 			maybeSpawnBackgroundRefresh({
-				cacheDir: ensuredCacheDir,
+				cacheDir: session.cacheDir,
 				now: options.catalog?.now,
 				checkIntervalMs: options.catalog?.checkIntervalMs,
 			})
@@ -588,6 +593,14 @@ async function runQuery(
 			rows: capped.rows,
 		}
 	} catch (error) {
+		if (error instanceof MissingTables) throw error
+		if (
+			isRecord(error) &&
+			isRecord(error.body) &&
+			typeof error.body.code === 'string'
+		) {
+			throw error
+		}
 		const message = error instanceof Error ? error.message : String(error)
 		const missing = /no such table: (?:main\.)?(\w+)$/iu.exec(message)?.[1]
 		if (COSTLY_TABLES.some((name) => name === missing && !loaded.has(name)))
@@ -603,6 +616,7 @@ async function runQuery(
 		)
 	} finally {
 		specHandle?.close()
-		db.close()
+		db?.close()
+		session?.close()
 	}
 }

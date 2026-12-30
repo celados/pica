@@ -112,14 +112,18 @@ export function finishRunTrace(
 ): void {
 	if (state.finished) return
 	state.finished = true
-	if (!state.recorder) return
-	const { endReason, endCode } = runEndOf(error)
-	state.recorder.finish({
-		endReason,
-		endCode,
-		stoppedAt: null,
-		ledger: state.bench?.ledger ?? null,
-	})
+	try {
+		if (!state.recorder) return
+		const { endReason, endCode } = runEndOf(error)
+		state.recorder.finish({
+			endReason,
+			endCode,
+			stoppedAt: null,
+			ledger: state.bench?.ledger ?? null,
+		})
+	} finally {
+		state.bench?.close?.()
+	}
 }
 
 function guestJobView(
