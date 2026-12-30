@@ -15,7 +15,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as v from 'valibot'
 
@@ -323,7 +323,8 @@ describe('run command parity with createRepl', () => {
 		expect(run.stdout).toContain('io:')
 		const match = /out:\s+"?([^\s"#]+\.yaml)"?/u.exec(run.stdout)
 		expect(match).not.toBeNull()
-		const spillPath = match![1]!
+		// Shown as `~/…` when the temp folder is inside home, as on CI.
+		const spillPath = match![1]!.replace(/^~(?=\/)/u, homedir())
 		expect(spillPath).toContain(join('cache', 'pica', 'out', 'run'))
 		expect(existsSync(spillPath)).toBe(true)
 		const full = readFileSync(spillPath, 'utf8')
