@@ -2,7 +2,7 @@ import { defineArgc } from '@celados/argc'
 import { createRepl } from '@celados/argc-repl'
 
 import packageJson from '../package.json' with { type: 'json' }
-import { nameTheScript } from './usage.ts'
+import { nameTheInput } from './usage.ts'
 
 // The whole CLI in one declaration; commands load lazily.
 export default defineArgc({
@@ -12,7 +12,7 @@ export default defineArgc({
 	summary: `\`pica query\` looks at everything with SQL and is free. \`pica repl\` acts: it runs a script, and only that pays.
 
 0. Is this machine set up? \`pica query --sql "SELECT * FROM accounts"\` shows each account and what is left on it. None ready: \`pica config.init\`.
-1. Find a model: \`pica query --sql "SELECT id, name, default_usd, default_credits FROM models WHERE task = 'text-to-image' ORDER BY popularity_rank LIMIT 10"\`.
+1. Find a model: \`pica query --sql "SELECT id, name, default_usd FROM models WHERE task = 'text-to-image' ORDER BY popularity_rank LIMIT 10"\`.
 2. Read its parameters and response as TypeScript: \`pica query --sql "SELECT spec('fal:fal-ai/flux/schnell')"\`.
 3. Write a script and see what it would reuse and cost: \`pica plan --code - < hero.js\`.
 4. Run it: \`pica repl --code - < hero.js\`.
@@ -30,7 +30,7 @@ Tables: \`models\`, \`model_fields\`, \`examples\`, \`models_fts\` (what can be 
 Accounts, budget and folders are code: a project's \`pica.config.ts\` over the shared \`~/.pica/pica.config.ts\`. \`SELECT * FROM config\` says what applies here and which file says it; read or edit that file.
 
 Read \`guide.md\` before your first script, \`pica.d.ts\` for \`generate\` / \`file\` / \`job\`, \`config.d.ts\` for pica.config.ts.`,
-	onUsageError: nameTheScript,
+	onUsageError: nameTheInput,
 	docs: ['./docs/*.md', './docs/*.d.ts'],
 	commands: {
 		query: () => import('./commands/query.ts'),

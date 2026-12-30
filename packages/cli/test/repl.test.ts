@@ -249,6 +249,9 @@ describe('how a script comes in', () => {
 					`pica ${command} --code - < script.js`,
 				) as string,
 			})
+		expect((await pica('job.wait', 'job_a', 'job_b')).text).toContain(
+			'pica job.wait --jobs job_a --jobs job_b',
+		)
 	})
 })
 
@@ -335,6 +338,7 @@ export default definePica({ providers: [fal({ apiKey: 'env:FAL_KEY' })], budget:
 await generate('fal:acme/draw', { prompt: 'one' })
 await generate('fal:acme/draw', { prompt: 'two' })`)
 		expect(run.text).toContain('BUDGET_EXCEEDED')
+		expect(run.text).toContain('$0.01 of the $0.015 per run')
 		expect(fal.sent).toHaveLength(1)
 	})
 })

@@ -344,19 +344,31 @@ FROM accounts a LEFT JOIN spend s ON s.provider = a.id GROUP BY a.id ORDER BY a.
 		share()
 		const help = await pica(['query', '--help'], {})
 		const example =
-			/pica query --sql - <<'SQL'\n(SELECT m\.id, m\.name, coalesce[\s\S]*?)\nSQL/u
+			/pica query --sql - <<'SQL'\n(SELECT id, name, default_usd\n[\s\S]*?)\nSQL/u
 				.exec(help.stdout)![1]!
 				.replace('image-to-video', 'text-to-image')
 		const asked = await pica(['query', '--sql', example], {
 			FAL_KEY: FAL_SECRET,
 		})
 		const { rows } = Bun.YAML.parse(asked.stdout) as {
-			rows: { id: string; usd: number }[]
+			rows: { id: string; default_usd: number }[]
 		}
-		const usd = Object.fromEntries(rows.map((row) => [row.id, row.usd]))
+		const usd = Object.fromEntries(rows.map((row) => [row.id, row.default_usd]))
 		expect(usd['fal:acme/draw']).toBe(0.01)
 		// Half a credit at $0.05.
 		expect(usd['hf:draw']).toBe(0.025)
+
+		// The same beside past work, and without a price when the config is broken.
+		const price = "SELECT default_usd FROM models WHERE id = 'hf:draw'"
+		const beside = await pica(
+			['query', '--sql', `${price} AND id NOT IN (SELECT model FROM jobs)`],
+			{ FAL_KEY: FAL_SECRET },
+		)
+		expect(beside.stdout).toContain('0.025')
+		writeFileSync(join(dir, 'pica.config.ts'), 'export default 1')
+		const broken = await pica(['query', '--sql', price], {})
+		expect(broken).toMatchObject({ code: 0 })
+		expect(broken.stdout).toContain('default_usd: null')
 	})
 
 	test('the config table tells what applies here, which file says so, and no secret', async () => {

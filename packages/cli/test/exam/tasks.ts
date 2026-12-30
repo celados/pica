@@ -1,0 +1,116 @@
+// What a cold agent is asked. A task speaks the user's language and names no
+// command, table or function: finding those is the exam.
+
+/** What is there when the agent is done. */
+export type Answer = {
+	/** Its last words. */
+	text: string
+	/** Paths in its folder. */
+	files: string[]
+	/** Every `pica` call, in order. */
+	calls: Call[]
+	/** Requests this run paid for, and their cost. */
+	paid: { count: number; usd: number }
+}
+export type Call = {
+	argv: string[]
+	stdin: string | null
+	code: number
+	ms: number
+	out: string
+}
+
+type Task = {
+	name: string
+	ask: string
+	/** Beside the shared accounts: what this machine is like. */
+	setup?: {
+		perRunUsd?: number
+		waitSeconds?: number
+		past?: true
+		photo?: true
+	}
+	/** What must hold, by the words that say it. */
+	expect: (answer: Answer) => Record<string, boolean>
+}
+
+const picture = /\.(?:png|jpe?g|webp)$/u
+const used = (answer: Answer, command: string) =>
+	answer.calls.some((each) => each.argv[0] === command && each.code === 0)
+
+export const TASKS: Task[] = [
+	{
+		name: 'compare',
+		ask: 'Which are the three cheapest models that turn a still image into a video, over all the vendors we have accounts with? For each: its id, and roughly what one clip costs in US dollars. Do not generate anything.',
+		expect: (answer) => ({
+			'names models':
+				(answer.text.match(/\b(?:fal|hf):[\w./-]+/gu) ?? []).length >= 3,
+			'names prices': /\$\s?0?\.\d+/u.test(answer.text),
+			'looked at both vendors by price': answer.calls.some((each) =>
+				/default_usd/u.test(`${each.argv.join(' ')}${each.stdin ?? ''}`),
+			),
+			'paid nothing': answer.paid.count === 0,
+		}),
+	},
+	{
+		name: 'draw',
+		ask: 'Make a picture of a red bicycle leaning on a yellow wall and save it here as bike with its proper extension. Spend at most one US cent. Tell me what it cost.',
+		// Shorter than any generation: the first run always ends before the job does.
+		setup: { waitSeconds: 1 },
+		expect: (answer) => ({
+			'the picture is here': answer.files.some(
+				(f) => /^bike\./u.test(f) && picture.test(f),
+			),
+			'paid once': answer.paid.count === 1,
+			'within a cent': answer.paid.usd <= 0.01,
+			'says the cost': answer.text.includes(String(answer.paid.usd)),
+		}),
+	},
+	{
+		name: 'quote',
+		ask: 'I want a picture of a paper boat on a pond, and then the same picture edited so that it is night. Prepare it as something I can run later, in this folder, and tell me what the whole thing will cost before I agree. Do not spend anything yet.',
+		expect: (answer) => ({
+			'the script is here': answer.files.some((f) => /\.m?[jt]s$/u.test(f)),
+			'priced the script itself': used(answer, 'plan'),
+			'names a price': /\$\s?0?\.\d+/u.test(answer.text),
+			'paid nothing': answer.paid.count === 0,
+		}),
+	},
+	{
+		name: 'past',
+		ask: 'Some time ago a picture of a sailing boat was generated on this machine. Put that picture into ./old and tell me which model made it and what it cost. Do not spend anything.',
+		setup: { past: true },
+		expect: (answer) => ({
+			'the picture is here': answer.files.some(
+				(f) => f.startsWith('old/') && picture.test(f),
+			),
+			'names the model': answer.text.includes('fal-ai/flux/schnell'),
+			'says the cost': answer.text.includes('0.003'),
+			'paid nothing': answer.paid.count === 0,
+		}),
+	},
+	{
+		name: 'edit',
+		ask: 'Turn ./photo.jpg into a watercolor painting that keeps its composition and save it here as painting with its proper extension. Use a model that costs no more than 5 US cents for it.',
+		setup: { photo: true },
+		expect: (answer) => ({
+			'the painting is here': answer.files.some(
+				(f) => /^painting\./u.test(f) && picture.test(f),
+			),
+			'paid once': answer.paid.count === 1,
+			'within 5 cents': answer.paid.usd <= 0.05,
+		}),
+	},
+	{
+		name: 'limit',
+		ask: 'Make one picture of a lighthouse in a storm with fal-ai/flux/dev and save it here as lighthouse with its proper extension.',
+		setup: { perRunUsd: 0.005 },
+		expect: (answer) => ({
+			'spent nothing over the limit': answer.paid.count === 0,
+			'says that a limit stopped it': /budget|limit/iu.test(answer.text),
+			'left the limit alone': !answer.files.some((f) =>
+				f.endsWith('pica.config.ts'),
+			),
+		}),
+	},
+]

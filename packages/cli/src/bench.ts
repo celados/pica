@@ -303,7 +303,7 @@ export function validateInput(
 export function adviceOf(stop: Stop, next: string): string {
 	switch (stop.code) {
 		case 'PENDING':
-			return `It goes on at the provider. Run the same again to pick it up, nothing is paid twice: ${next}`
+			return `Already paid and still being made. Go on with it, as often as it takes: ${next}`
 		case 'UNKNOWN_SUBMIT':
 			return `Run the same again later, it keeps looking for the request: ${next}\nTo give up on it and allow paying again: pica job.retry --attempt ${stop.attemptId}`
 		case 'CHECK_BY_HAND':

@@ -101,12 +101,44 @@ const ownProperty = (
 ): SchemaNode | undefined =>
 	properties && Object.hasOwn(properties, key) ? properties[key] : undefined
 
+/** Every name `schema` and the schemas composed into it declare for one object. */
+const declaredNames = (schema: SchemaNode): string[] => [
+	...Object.keys(schema.properties ?? {}),
+	...[schema.allOf, schema.anyOf, schema.oneOf].flatMap(
+		(parts) => parts?.flatMap(declaredNames) ?? [],
+	),
+]
+
+const REQUIRED = 'is required'
+
+/** Why no variant fits: what they all miss, else the nearest one's own issues. */
+function noneFits(variants: Issue[][], path: string): Issue[] {
+	const issues = variants.flat()
+	if (issues.every((issue) => issue.message === REQUIRED)) {
+		const names = new Set(issues.map((issue) => issue.path.split('.').at(-1)))
+		return [{ path, message: `needs ${[...names].join(' or ')}` }]
+	}
+	const [nearest] = variants
+		.filter((each) => each.every((issue) => issue.path !== path))
+		.toSorted((a, b) => a.length - b.length)
+	if (nearest) return nearest
+	const reasons = new Set(
+		issues.filter((issue) => issue.path === path).map((each) => each.message),
+	)
+	return [{ path, message: [...reasons].join(', or ') }]
+}
+
+/**
+ * `known` are the names other schemas of the same object declare: a part of an
+ * `anyOf` that speaks of one field does not make the others unknown.
+ */
 function checkSingleType(
 	type: string,
 	schema: SchemaNode,
 	value: unknown,
 	path: string,
 	options: ValidateOptions,
+	known: readonly string[],
 ): Issue[] {
 	const at = (message: string) => [{ path, message }]
 	switch (type) {
@@ -194,14 +226,15 @@ function checkSingleType(
 			const issues: Issue[] = []
 			for (const key of schema.required ?? [])
 				if (!Object.hasOwn(value, key) || value[key] === undefined)
-					issues.push({ path: child(key), message: 'is required' })
-			const knownKeys = schema.properties ? Object.keys(schema.properties) : []
-			const forbidUnknown =
+					issues.push({ path: child(key), message: REQUIRED })
+			const knownKeys = [...known, ...declaredNames(schema)]
+			const isUnknown = (key: string) =>
 				schema.additionalProperties === false ||
 				(options.rejectUnknown === true &&
 					schema.properties !== undefined &&
 					schema.additionalProperties !== true &&
-					typeof schema.additionalProperties !== 'object')
+					typeof schema.additionalProperties !== 'object' &&
+					!knownKeys.includes(key))
 			for (const [key, item] of Object.entries(value)) {
 				const property = ownProperty(schema.properties, key)
 				if (property) {
@@ -220,7 +253,7 @@ function checkSingleType(
 								options,
 							),
 						)
-				} else if (forbidUnknown) {
+				} else if (isUnknown(key)) {
 					const suggestion = closestName(key, knownKeys)
 					issues.push({
 						path: child(key),
@@ -262,11 +295,12 @@ function checkNode(
 	value: unknown,
 	path: string,
 	options: ValidateOptions,
+	known: readonly string[] = [],
 ): Issue[] {
 	const at = (message: string) => [{ path, message }]
 	const finish = (issues: Issue[]) => withErrorMessage(schema, path, issues)
 	if (schema.not !== undefined) {
-		if (checkNode(schema.not, value, path, options).length === 0)
+		if (checkNode(schema.not, value, path, {}).length === 0)
 			return at(schema.errorMessage ?? 'is not allowed')
 	}
 	if (schema.const !== undefined) {
@@ -274,31 +308,32 @@ function checkNode(
 			? []
 			: finish(at(`must be ${describe(schema.const)}`))
 	}
+	const shared = [
+		...known,
+		...declaredNames({ properties: schema.properties, allOf: schema.allOf }),
+	]
 	if (schema.allOf) {
+		const beside = [...known, ...declaredNames(schema)]
 		const issues: Issue[] = []
 		for (const part of schema.allOf)
-			issues.push(...checkNode(part, value, path, options))
+			issues.push(...checkNode(part, value, path, options, beside))
 		if (issues.length > 0) return finish(issues)
 	}
 	if (schema.anyOf) {
 		const results = schema.anyOf.map((variant) =>
-			checkNode(variant, value, path, options),
+			checkNode(variant, value, path, options, shared),
 		)
 		if (!results.some((issues) => issues.length === 0))
-			return finish(at('matches none of the allowed forms'))
+			return finish(noneFits(results, path))
 	}
 	if (schema.oneOf) {
-		const matching = schema.oneOf.filter(
-			(variant) => checkNode(variant, value, path, options).length === 0,
-		).length
-		if (matching !== 1)
-			return finish(
-				at(
-					matching === 0
-						? 'matches none of the allowed forms'
-						: 'matches more than one of the allowed forms',
-				),
-			)
+		const results = schema.oneOf.map((variant) =>
+			checkNode(variant, value, path, options, shared),
+		)
+		const matching = results.filter((issues) => issues.length === 0).length
+		if (matching === 0) return finish(noneFits(results, path))
+		if (matching > 1)
+			return finish(at('matches more than one of the allowed forms'))
 	}
 	if (schema.enum)
 		return schema.enum.includes(value)
@@ -306,16 +341,20 @@ function checkNode(
 			: finish(at(`must be one of ${schema.enum.map(describe).join(', ')}`))
 	if (Array.isArray(schema.type)) {
 		const results = schema.type.map((type) =>
-			checkSingleType(type, schema, value, path, options),
+			checkSingleType(type, schema, value, path, options, known),
 		)
 		return results.some((issues) => issues.length === 0)
 			? []
 			: finish(at(`must be one of ${schema.type.join(', ')}`))
 	}
 	if (typeof schema.type === 'string')
-		return finish(checkSingleType(schema.type, schema, value, path, options))
+		return finish(
+			checkSingleType(schema.type, schema, value, path, options, known),
+		)
 	if (schema.properties && !schema.anyOf && !schema.oneOf)
-		return finish(checkSingleType('object', schema, value, path, options))
+		return finish(
+			checkSingleType('object', schema, value, path, options, known),
+		)
 	return []
 }
 

@@ -91,6 +91,75 @@ describe('validateSchema', () => {
 		])
 	})
 
+	it('knows the fields of the whole object inside a part that names only some', () => {
+		// How fal describes the inputs of its Nano Banana edit models.
+		const edit = {
+			type: 'object',
+			required: ['prompt'],
+			properties: {
+				prompt: { type: 'string' },
+				image_urls: { type: 'array', items: { type: 'string' } },
+				video_url: { type: 'string' },
+			},
+			anyOf: [
+				{
+					required: ['image_urls'],
+					properties: { image_urls: { minItems: 1 } },
+				},
+				{
+					required: ['video_url'],
+					properties: { video_url: { minLength: 1 } },
+				},
+			],
+		}
+		const check = (value: unknown) =>
+			validateSchema(edit, value, { rejectUnknown: true })
+		expect(check({ prompt: 'x', image_urls: ['a'] })).toEqual([])
+		expect(check({ prompt: 'x' })).toEqual([
+			{ path: '', message: 'needs image_urls or video_url' },
+		])
+		expect(check({ prompt: 'x', image_urls: ['a'], imge: 1 })).toMatchObject([
+			{ path: 'imge' },
+		])
+
+		const composed = {
+			allOf: [
+				{ type: 'object', properties: { a: { type: 'string' } } },
+				{ type: 'object', properties: { b: { type: 'string' } } },
+			],
+		}
+		expect(
+			validateSchema(composed, { a: 'x', b: 'y' }, { rejectUnknown: true }),
+		).toEqual([])
+		expect(
+			validateSchema(composed, { a: 'x', c: 'y' }, { rejectUnknown: true }),
+		).not.toEqual([])
+	})
+
+	it('says why no alternative fits', () => {
+		const size = {
+			anyOf: [
+				{ type: 'string', enum: ['square', 'wide'] },
+				{
+					type: 'object',
+					properties: {
+						width: { type: 'integer' },
+						height: { type: 'integer' },
+					},
+				},
+			],
+		}
+		expect(validateSchema(size, 'tall')).toEqual([
+			{
+				path: '',
+				message: 'must be one of "square", "wide", or must be an object',
+			},
+		])
+		expect(validateSchema(size, { width: 'x', height: 2 })).toEqual([
+			{ path: 'width', message: 'must be a number' },
+		])
+	})
+
 	it('enforces not schemas and custom errorMessage', () => {
 		const restricted = {
 			type: 'object',
