@@ -9,6 +9,7 @@
 		"packages/*/src/**/*",
 		"packages/*/test/**/*",
 		"packages/cli/vite.config.ts",
+		"tooling/**/*",
 		"harness.config.ts",
 		"vite.config.ts"
 	]
