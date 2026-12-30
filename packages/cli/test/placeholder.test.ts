@@ -2,7 +2,7 @@ import type { Model } from '@celados/pica-core/types'
 
 import { describe, expect, test } from 'bun:test'
 
-import { buildPlaceholders } from '../src/repl/placeholder.ts'
+import { buildPlaceholders } from '../src/script/placeholder.ts'
 
 const fileSchema = {
 	type: 'object',

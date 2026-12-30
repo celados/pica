@@ -90,7 +90,7 @@ const __mkPlanJob=wire=>{
 }
 `
 
-export function guestPrelude(mode: 'repl' | 'plan'): string {
+export function guestPrelude(mode: 'run' | 'plan'): string {
 	const isPlan = mode === 'plan'
 	return String.raw`
 ${isPlan ? PLAN_EXTRA : ''}
@@ -159,4 +159,4 @@ const ${VIEW}=x=>{
 `
 }
 
-export const prelude = guestPrelude('repl')
+export const prelude = guestPrelude('run')

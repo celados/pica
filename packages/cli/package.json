@@ -1,6 +1,6 @@
 {
 	"name": "@celados/pica-cli",
-	"version": "2.0.0",
+	"version": "3.0.0",
 	"private": true,
 	"bin": {
 		"pica": "./dist/pica"
@@ -12,7 +12,7 @@
 	"dependencies": {
 		"@celados/argc": "^20.0.0",
 		"@celados/argc-latch": "^3.2.0",
-		"@celados/argc-repl": "^4.1.0",
+		"@celados/argc-repl": "^4.2.0",
 		"@celados/pica-core": "workspace:*",
 		"@celados/pica-fal": "workspace:*",
 		"@celados/pica-higgsfield": "workspace:*",

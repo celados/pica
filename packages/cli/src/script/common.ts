@@ -1,4 +1,4 @@
-// Shared validation, error classification and parameter resolution for `repl` and `plan`.
+// Shared validation, error classification and parameter resolution for `run` and `plan`.
 import { domainError } from '@celados/argc'
 import { ReplError } from '@celados/argc-repl'
 import { isFileRef } from '@celados/pica-core/file'

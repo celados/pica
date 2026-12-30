@@ -83,7 +83,7 @@ function makePast(): string {
 	const home = join(root, 'past')
 	mkdirSync(home)
 	writeFileSync(join(home, 'pica.config.ts'), configOf(0.01))
-	const run = Bun.spawnSync([process.execPath, CLI, 'repl', '--code', '-'], {
+	const run = Bun.spawnSync([process.execPath, CLI, 'run', '--code', '-'], {
 		stdin: new TextEncoder().encode(
 			"await generate('fal:fal-ai/flux/schnell', { prompt: 'a sailing boat at dawn' })",
 		),

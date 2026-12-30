@@ -1,4 +1,4 @@
-// The REPL host. A script may catch one failure only: a job that failed for
+// The script run host. A script may catch one failure only: a job that failed for
 // good (`JOB_FAILED`), since it fails the same way in every run. Everything
 // else ends the run here, out of the script's reach: a caught "not finished
 // yet" would send the script on to its fallback model, and pay for it.
@@ -38,11 +38,8 @@ type Turn = {
 	asked: Set<string>
 }
 
-/** The program being run; a failed run says how to run it again. */
-let program = ''
-
 /** A finished job for the script; anything else stops the run or fails the job. */
-function settle(call: Call<Turn>, outcome: Outcome) {
+function settle(call: Call<Turn>, outcome: Outcome, code: string) {
 	const { bench, run } = call.context
 	switch (outcome.kind) {
 		case 'done': {
@@ -62,7 +59,7 @@ function settle(call: Call<Turn>, outcome: Outcome) {
 			return call.end(
 				new ReplError(stop.code, mask(stop.message), {
 					ref: CONTRACT,
-					hint: adviceOf(stop, rerunOf(program)),
+					hint: adviceOf(stop, rerunOf(code)),
 					retryable: stop.code === 'PENDING',
 					data: {
 						job: stop.jobId,
@@ -78,7 +75,11 @@ function settle(call: Call<Turn>, outcome: Outcome) {
 	}
 }
 
-async function generate(call: Call<Turn>, args: readonly unknown[]) {
+async function generate(
+	call: Call<Turn>,
+	args: readonly unknown[],
+	code: string,
+) {
 	const turn = call.context
 	const { model, params, take } = parseGenerateArgs(args)
 	const request: JobRequest = {
@@ -114,22 +115,23 @@ async function generate(call: Call<Turn>, args: readonly unknown[]) {
 				`${id}: ${count} file(s) not copied to storage yet${reason ? ` (${mask(reason)})` : ''}. They are safe here; \`pica job.wait\` copies them.`,
 			)
 	}
-	return settle(call, outcome)
+	return settle(call, outcome, code)
 }
 
 async function dispatch(
 	op: string,
 	args: readonly unknown[],
 	call: Call<Turn>,
+	code: string,
 ): Promise<unknown> {
 	const { bench, files, run } = call.context
 	switch (op) {
 		case 'generate':
-			return await generate(call, args)
+			return await generate(call, args, code)
 		case 'job': {
 			const id = String(args[0])
 			if (!bench.ledger.request(id)) throw jobNotFoundError(id)
-			return settle(call, await run.follow(id))
+			return settle(call, await run.follow(id), code)
 		}
 		case 'job.pull': {
 			const [id, dir] = args as [string, string | undefined]
@@ -159,41 +161,40 @@ async function dispatch(
 	}
 }
 
-const host: ReplHost<Turn> = {
-	async context() {
-		const bench = await openBench(process.cwd())
-		const run = bench.run()
-		// Whatever this machine paid for is brought home by whoever runs next.
-		void run.harvest().catch(() => {})
-		return { bench, run, files: new ScriptFiles(bench), asked: new Set() }
-	},
-	mask,
-	lint(input) {
-		program = input.code
-		lintScript(input.ast)
-	},
-	get limits() {
-		const ms = turnMs()
-		// After an end, jobs already sent are still followed until the deadline.
-		return { timeoutMs: ms, endGraceMs: ms, maxCalls: 4096 }
-	},
-	describeError: failureOf,
-	sandboxHint: SANDBOX_HINT,
-	guest: {
-		prelude,
-		reserved: RESERVED,
-		view: VIEW,
-		async dispatch(op, args, call) {
-			try {
-				return await dispatch(op, args, call)
-			} catch (cause) {
-				if (isJobFailure(cause)) throw cause
-				const failure = failureOf(cause)
-				call.context.run.seal({ code: 'NOT_SENT', message: failure.message })
-				return call.end(failure)
-			}
+export function createRunHost(code: string): ReplHost<Turn> {
+	return {
+		async context() {
+			const bench = await openBench(process.cwd())
+			const run = bench.run()
+			// Whatever this machine paid for is brought home by whoever runs next.
+			void run.harvest().catch(() => {})
+			return { bench, run, files: new ScriptFiles(bench), asked: new Set() }
 		},
-	},
+		mask,
+		lint(input) {
+			lintScript(input.ast)
+		},
+		get limits() {
+			const ms = turnMs()
+			// After an end, jobs already sent are still followed until the deadline.
+			return { timeoutMs: ms, endGraceMs: ms, maxCalls: 4096 }
+		},
+		describeError: failureOf,
+		sandboxHint: SANDBOX_HINT,
+		guest: {
+			prelude,
+			reserved: RESERVED,
+			view: VIEW,
+			async dispatch(op, args, call) {
+				try {
+					return await dispatch(op, args, call, code)
+				} catch (cause) {
+					if (isJobFailure(cause)) throw cause
+					const failure = failureOf(cause)
+					call.context.run.seal({ code: 'NOT_SENT', message: failure.message })
+					return call.end(failure)
+				}
+			},
+		},
+	}
 }
-
-export default host
