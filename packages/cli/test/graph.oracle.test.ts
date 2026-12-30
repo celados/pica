@@ -1110,7 +1110,7 @@ await generate('sim:one', { prompt: 'never-' + x })
 		}
 
 		const fastFirst = await runOnce(0)
-		const slowDelayed = await runOnce(120)
+		const slowDelayed = await runOnce(700)
 
 		expect(fastFirst.stopped?.field).toBe('result.seed')
 		expect(slowDelayed.stopped?.field).toBe('result.seed')
@@ -1631,20 +1631,16 @@ await generate('sim:edit', { prompt: 'from-planned-job', image_url: fetched.resu
 		).toHaveLength(2)
 	})
 
-	test('shallow file copies ({ ...file } and Object.assign) keep origin, hide $source from output/params, and stripped copies degrade to outside input', async () => {
-		const caseDir = join(tempRoot, 'copy-provenance-check')
+	test('a script cannot see where a file came from, so writing a result into a prompt is the same job as before', async () => {
+		const caseDir = join(tempRoot, 'origin-out-of-sight')
 		mkdirSync(caseDir, { recursive: true })
 		const world = makeWorld(22, caseDir, SEEDED_JOB_ID)
 		const dbPath = join(caseDir, 'boards.db')
 		const code = `
 const s = await generate('sim:one', { prompt: 'origin' })
-const spreadCopy = { ...s.result.out[0] }
-const assignCopy = Object.assign({}, file(${JSON.stringify(localFileA)}))
-const strippedCopy = { $file: s.result.out[0].$file }
-await generate('sim:edit', { prompt: 'via-spread', image_url: spreadCopy })
-await generate('sim:edit', { prompt: 'via-assign', image_url: assignCopy })
-await generate('sim:edit', { prompt: 'via-stripped', image_url: strippedCopy })
-{ file: s.result.out[0], copy: spreadCopy }
+const input = file(${JSON.stringify(localFileA)})
+await generate('sim:edit', { prompt: 'copy', image_url: { ...s.result.out[0] } })
+{ made: JSON.stringify(s.result.out[0]), given: JSON.stringify(input), keys: Object.keys(s.result.out[0]) }
 `
 		const state: RunTraceState = {
 			recorder: null,
@@ -1664,33 +1660,18 @@ await generate('sim:edit', { prompt: 'via-stripped', image_url: strippedCopy })
 		})
 		finishRunTrace(state, facts.error)
 		expect(facts.error).toBeUndefined()
+		const seen = facts.output as { made: string; given: string; keys: string[] }
+		expect(seen.made).not.toContain('ource')
+		expect(seen.given).toBe(JSON.stringify({ $from: localFileA }))
+		expect(seen.keys.filter((key) => key.startsWith('$'))).toEqual(['$file'])
 
-		// Provenance never appears in projected output or vendor payloads.
-		const outputJson = JSON.stringify(facts.output)
-		expect(outputJson).not.toContain('$source')
-		for (const req of world.vendor.received) {
-			expect(req.body).not.toContain('$source')
-		}
-
+		// A copy the script made is an outside input: one line less, the same job.
 		const store = new BoardStore(dbPath, { readOnly: true })
 		try {
 			const nodes = store.nodes(state.recorder!.traceId!)
-			expect(nodes).toHaveLength(4)
-			expect(extractEdges(nodes[1]!.seq, nodes[1]!.params)[0]!.from).toEqual({
-				kind: 'step',
-				step: nodes[0]!.seq,
-				pointer: '/out/0',
-			})
-			expect(extractEdges(nodes[2]!.seq, nodes[2]!.params)[0]!.from).toEqual({
-				kind: 'file',
-				from: localFileA,
-			})
-			// A bare `{ $file }` without provenance falls back to an outside sha256 input.
-			const strippedEdge = extractEdges(nodes[3]!.seq, nodes[3]!.params)[0]!
-			expect(strippedEdge.from.kind).toBe('file')
-			if (strippedEdge.from.kind === 'file') {
-				expect(strippedEdge.from.from).toStartWith('sha256:')
-			}
+			expect(extractEdges(nodes[1]!.seq, nodes[1]!.params)[0]!.from.kind).toBe(
+				'file',
+			)
 		} finally {
 			store.close()
 		}

@@ -300,8 +300,20 @@ const MUTANTS: Mutant[] = [
 	graph(
 		'guest drops file provenance on returned files',
 		'cli/src/script/guest.ts',
-		'if(x.$source)f.$source=x.$source',
-		'if(false)f.$source=x.$source',
+		'if(x.$source)__sources.set(f,x.$source)',
+		'if(false)__sources.set(f,x.$source)',
+	),
+	graph(
+		'a script sees where its files came from',
+		'cli/src/script/guest.ts',
+		'if(x.$source)__sources.set(f,x.$source)',
+		'if(x.$source){__sources.set(f,x.$source);f.$source=x.$source}',
+	),
+	graph(
+		'a quote that arrives late is thrown away',
+		'cli/src/script/plan-host.ts',
+		'if (!turn.state.sealed) {',
+		'if (!turn.state.finished) {',
 	),
 	graph(
 		'duplicate requests create duplicate nodes',

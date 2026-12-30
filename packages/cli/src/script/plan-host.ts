@@ -219,6 +219,8 @@ export type PlanState = {
 	stopController: AbortController
 	recorder?: TraceRecorder | null
 	finished?: boolean
+	/** The wait for late quotes is over: what comes in now is left out. */
+	sealed?: boolean
 	/** In-flight quote tasks started before an early stop; awaited before fingerprinting. */
 	pendingQuotes?: Set<Promise<void>>
 	/** Callbacks to mark still-running quote nodes as unfinished when the grace cap elapses. */
@@ -288,6 +290,7 @@ export async function finishPlanTrace(
 		])
 		clearTimeout(timer)
 	}
+	state.sealed = true
 	const incomplete =
 		(state.unfinishedQuotes !== undefined && state.unfinishedQuotes.size > 0) ||
 		(state.pendingQuotes !== undefined && state.pendingQuotes.size > 0)
@@ -1040,9 +1043,7 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 			turn.quoteSignal,
 		)
 
-		// If `finishPlanTrace` already timed out waiting for this quote, leave
-		// its unfinished marker intact instead of mutating closed state.
-		if (!turn.state.finished) {
+		if (!turn.state.sealed) {
 			unfinishedQuotes.delete(newJob.nodeSeq)
 			newJob.step.quote = quote
 			newJob.step.unpricedReason = unpricedReason
