@@ -4,7 +4,7 @@
  * Edges are derived from file provenance inside `node.params` and never stored
  * twice; job state, cost and results are read from `ledger.db` by `attempt_id`.
  */
-export const BOARD_SCHEMA_VERSION = 1
+export const BOARD_SCHEMA_VERSION = 2
 
 export const BOARD_SCHEMA = `
 CREATE TABLE board (
@@ -58,4 +58,28 @@ CREATE TABLE node (
 ) STRICT;
 
 CREATE INDEX node_by_job ON node (job_id) WHERE job_id IS NOT NULL;
+`
+
+// Keep the released v1 schema above as the starting point for both paths.
+export const REVIEWS_V2 = `
+CREATE TABLE review (
+ id TEXT PRIMARY KEY,
+ trace_id TEXT NOT NULL UNIQUE REFERENCES trace(id),
+ opened_at INTEGER NOT NULL,
+ handed_at INTEGER,
+ taken_at INTEGER,
+ revision INTEGER NOT NULL DEFAULT 0,
+ CHECK(taken_at IS NULL OR handed_at IS NOT NULL)
+) STRICT;
+CREATE TABLE mark (
+ review_id TEXT NOT NULL REFERENCES review(id),
+ seq INTEGER NOT NULL,
+ pointer TEXT,
+ verdict TEXT CHECK(verdict IN ('pick','drop')),
+ note TEXT,
+ CHECK(verdict IS NOT NULL OR note IS NOT NULL)
+) STRICT;
+-- NULL is a whole step. The empty string is a valid JSON Pointer (root).
+CREATE UNIQUE INDEX one_mark ON mark(review_id,seq,ifnull(pointer,'-'));
+CREATE INDEX trace_by_content ON trace(board_id,fingerprint) WHERE fingerprint IS NOT NULL;
 `

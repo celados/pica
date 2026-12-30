@@ -35,14 +35,7 @@ import { machine } from './run/machine.ts'
 import { mask, readSecret } from './secrets.ts'
 import { modelNotFound, specCommand } from './similar.ts'
 import { requireVendor, vendorOf } from './vendors/vendor.ts'
-
-/** How long one command waits for results, below the two minutes agents allow. */
-const WAIT_MS = 85_000
-
-const waitMs = () => {
-	const seconds = Number(process.env.PICA_WAIT_SECONDS)
-	return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : WAIT_MS
-}
+import { waitMs } from './wait.ts'
 
 /** One command in all: the wait, then the time a request already sent gets to answer. */
 export const turnMs = () => waitMs() + 30_000

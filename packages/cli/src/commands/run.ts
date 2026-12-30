@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import * as v from 'valibot'
 
 import { link } from '../live/link.ts'
+import { reviewFlag, waitForReview, requireLive, remind } from '../live/wait.ts'
 import { cacheDir } from '../paths.ts'
 import {
 	createRunHost,
@@ -108,16 +109,18 @@ export default base.command(
 			'pica run --code - < clip.js',
 			"pica run --code - <<'EOF'\nconst hero = await generate('fal:fal-ai/flux/schnell', { prompt: 'a red bicycle' })\nawait hero.pull('./public/hero')\nhero\nEOF",
 		],
-		input: v.object({ code: codeField, board: boardField }),
+		input: v.object({ code: codeField, board: boardField, review: reviewFlag }),
 		stdin: 'code',
 	},
 	async (ctx) => {
 		const { input, io } = ctx
+		if (input.review) requireLive()
 		const state: RunTraceState = {
 			recorder: null,
 			bench: null,
 			finished: false,
 		}
+		let output: unknown
 		let url: string | null = null
 		let noticed = false
 		const emitNotice = () => {
@@ -127,7 +130,7 @@ export default base.command(
 			}
 		}
 		try {
-			return await executeRunTurn(
+			const result = await executeRunTurn(
 				input.code,
 				io,
 				createRunHost(input.code, {
@@ -140,12 +143,20 @@ export default base.command(
 				}),
 				{
 					onFinished: (facts) => {
+						output = facts.output
 						finishRunTrace(state, facts.error)
 						if (url) io.notice('Live: ' + url)
 						emitNotice()
 					},
 				},
 			)
+			if (input.review)
+				return {
+					result: output,
+					review: await waitForReview(state.recorder, io, output),
+				}
+			remind(state.recorder, io)
+			return result
 		} catch (cause) {
 			if (!state.finished && state.recorder) {
 				finishRunTrace(

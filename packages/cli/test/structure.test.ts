@@ -33,6 +33,7 @@ test('SQL answers which tables there are, with their comments, loading none', as
 		'jobs_fts',
 		'accounts',
 		'config',
+		'reviews',
 	])
 	const [models] = await ask(
 		"SELECT sql FROM sqlite_schema WHERE name = 'models'",

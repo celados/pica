@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readdirSync } from 'node:fs'
+import { readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { FileAccess } from './read.ts'
@@ -22,10 +22,9 @@ export async function serveFile(
 			return new Response(null, { status: 404 })
 		blob = new Blob([bytes])
 	} else {
-		const folder = join(home, 'files', hash.slice(0, 2))
-		const name = readdirSync(folder).find((file) => file.startsWith(hash + '.'))
-		if (!name) return new Response(null, { status: 404 })
-		blob = Bun.file(join(folder, name))
+		const path = resultPath(home, hash)
+		if (!path) return new Response(null, { status: 404 })
+		blob = Bun.file(path)
 	}
 	const safe =
 		/^(image\/(png|jpeg|avif|gif|webp|bmp)|video\/[\w.+-]+|audio\/[\w.+-]+)$/u.test(
@@ -65,4 +64,12 @@ export async function serveFile(
 		status: range ? 206 : 200,
 		headers,
 	})
+}
+
+export function resultPath(home: string, hash: string) {
+	if (!/^[a-f0-9]{64}$/u.test(hash)) return null
+	const folder = join(home, 'files', hash.slice(0, 2))
+	if (!existsSync(folder)) return null
+	const name = readdirSync(folder).find((file) => file.startsWith(hash + '.'))
+	return name ? join(folder, name) : null
 }

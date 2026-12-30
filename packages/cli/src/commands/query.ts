@@ -10,6 +10,7 @@ import {
 	ACCOUNTS_TABLE_SQL,
 	CATALOG_TABLES_SQL,
 	CONFIG_TABLE_SQL,
+	REVIEWS_TABLE_SQL,
 	LEDGER_TABLES_SQL,
 } from '../tables.ts'
 import { BUILTIN_VENDORS } from '../vendors/builtins.ts'
@@ -19,7 +20,7 @@ const base = defineBase({ jsonSchema: toStandardJsonSchema })
 
 export default base.command(
 	{
-		description: `Read-only SQL (SQLite) over everything there is to know: models, past work and spending on this machine, accounts and config. Free; only the tables a query names are loaded.
+		description: `Read-only SQL (SQLite) over everything there is to know: models, past work, spending and reviews on this machine, accounts and config. Free; only the tables a query names are loaded.
 
 A model's parameters and response are a function: \`spec(id)\` returns them as TypeScript, anywhere in a query, at most ${MAX_SPEC_DECLARATIONS} models at a time. Ask it before writing \`generate()\`. The structure below can also be asked for, a table at a time: \`SELECT sql FROM sqlite_schema WHERE name = 'models'\`.
 
@@ -31,7 +32,10 @@ ${LEDGER_TABLES_SQL}
 
 -- Accounts and config
 ${ACCOUNTS_TABLE_SQL}
-${CONFIG_TABLE_SQL}`,
+${CONFIG_TABLE_SQL}
+
+-- Feedback on plans and runs
+${REVIEWS_TABLE_SQL}`,
 		examples: [
 			`# The parameters and response of a model you know, as TypeScript
 pica query --sql "SELECT spec('fal:fal-ai/flux/schnell')"`,

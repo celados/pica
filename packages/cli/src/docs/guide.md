@@ -142,10 +142,30 @@ Pica did not make.
 
 `pica query` finds past work; `pica job.pull --jobs <job>` exports it without a script.
 
-## Watch a script
+## Watch and review a script
 
-`plan` prints a read-only local link with the prices. `run` prints its link on
+`plan` prints a local link with the prices. `run` prints its link on
 stderr before the first step and again in the result. Share it only with the
 person at this machine. Each link stays on that script, even after a rerun.
 Use `pica live` (with the same `--board`, if named) to open the latest one again.
 The local viewer stops after 30 idle minutes. Set `PICA_LIVE=0` to disable it.
+
+To ask a person before paying, first run `pica plan --code - < clip.js` and
+share the link. Then run `pica plan --review --code - < clip.js`. Matching
+content keeps their marks. To ask them to choose among finished results,
+use `pica run --review --code - < clip.js` (this pays before waiting).
+They can pick, drop, leave a note, or approve without marks. The page itself
+never runs code. Without `--review` neither command waits.
+
+- If a background command can wake you up, give it time with
+  `PICA_WAIT_SECONDS=1800` and wait for its result.
+- Otherwise, on `REVIEW_PENDING` or `REVIEW_UNAVAILABLE` follow the printed
+  `pica live --review rev_…` command. Repeat that command as needed. It never
+  executes the script, and returns the same answer after collection.
+- If the person answers in chat, you can continue. Check unsent notes with
+  `pica query --sql "SELECT * FROM reviews WHERE taken_at IS NULL"`.
+  Until collection they can still withdraw a handover.
+
+After making the requested edits you can run directly. Plan again before
+adding paid steps, including steps beyond the point where a plan stopped.
+A second `plan --review` after collection asks the person again.

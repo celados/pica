@@ -105,11 +105,21 @@ export const CONFIG_TABLE_SQL = `CREATE TABLE config ( -- what applies in this f
 	file TEXT -- the file that says so, links followed; read or edit it (types: pica @doc.peek config.d.ts). null: the default
 );`
 
+export const REVIEWS_TABLE_SQL = `CREATE TABLE reviews ( -- one row per mark, or one row with node NULL for a review without marks
+  review TEXT, -- resume with pica live --review rev_…
+  board TEXT, trace TEXT, command TEXT,
+  opened_at TEXT, handed_at TEXT, taken_at TEXT, -- UTC. Handed but not taken can still be withdrawn.
+  node INTEGER, line INTEGER, pointer TEXT, -- JSON Pointer within a result, NULL for the whole step
+  verdict TEXT, -- pick, drop, or NULL
+  note TEXT, job TEXT -- job_… when known
+);`
+
 const ALL_TABLES_SQL = [
 	CATALOG_TABLES_SQL,
 	LEDGER_TABLES_SQL,
 	ACCOUNTS_TABLE_SQL,
 	CONFIG_TABLE_SQL,
+	REVIEWS_TABLE_SQL,
 ].join('\n')
 
 /** All tables and no rows: what a question about the structure is asked of. */

@@ -11,6 +11,7 @@ import { isAbsolute, join } from 'node:path'
 import * as v from 'valibot'
 
 import { link } from '../live/link.ts'
+import { reviewFlag, waitForReview, requireLive, remind } from '../live/wait.ts'
 import {
 	createPlanHost,
 	finishPlanTrace,
@@ -61,11 +62,12 @@ export default base.command(
 			'pica plan --code - < clip.js',
 			"pica plan --code - <<'EOF'\nconst still = await generate('fal:fal-ai/flux/schnell', { prompt: 'a paper boat' })\nawait generate('fal:fal-ai/ltx-video/image-to-video', { prompt: 'drifts away', image_url: still.result.images[0] })\nEOF",
 		],
-		input: v.object({ code: codeField, board: boardField }),
+		input: v.object({ code: codeField, board: boardField, review: reviewFlag }),
 		stdin: 'code',
 	},
 	async (ctx) => {
 		const { input, io } = ctx
+		if (input.review) requireLive()
 		const state: PlanState = {
 			env: null,
 			steps: [],
@@ -123,7 +125,10 @@ export default base.command(
 		}
 
 		await finishPlanTrace(state, facts.error)
-		const url = await link(state.recorder ?? null, (line) => io.notice(line))
+		const url =
+			input.review && (!facts.error || state.stopped !== null)
+				? null
+				: await link(state.recorder ?? null, (line) => io.notice(line))
 
 		// Real error (not our early-stop signal): report as an error just like `run`.
 		if (facts.error && state.stopped === null) {
@@ -142,6 +147,9 @@ export default base.command(
 		}
 
 		const report = formatPlanReport(state)
+		if (input.review)
+			return report + (await waitForReview(state.recorder ?? null, io, report))
+		remind(state.recorder ?? null, io)
 		return url ? report + 'Live: ' + url + '\n' : report
 	},
 )

@@ -32,7 +32,13 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true })
 })
 
-function start(verb: string, script: string, board = 'film', live = '1') {
+function start(
+	verb: string,
+	script: string,
+	board = 'film',
+	live = '1',
+	extra: string[] = [],
+) {
 	const proc = Bun.spawn(
 		[
 			process.execPath,
@@ -40,8 +46,8 @@ function start(verb: string, script: string, board = 'film', live = '1') {
 			preload,
 			bin,
 			verb,
-			'--board',
-			board,
+			...(verb === 'query' ? [] : ['--board', board]),
+			...extra,
 			...(script ? ['--code', script] : []),
 		],
 		{
@@ -51,6 +57,7 @@ function start(verb: string, script: string, board = 'film', live = '1') {
 				PICA_HOME: home,
 				XDG_CACHE_HOME: dir,
 				PICA_LIVE: live,
+				...(extra.length ? { PICA_WAIT_SECONDS: '1' } : {}),
 				PICA_TEST_FAL: fake.url,
 				FAL_KEY: 'fake-live-key',
 				PATH: dir + ':' + process.env.PATH,
@@ -281,3 +288,113 @@ test('SIGKILL leaves an accepted attempt visible on SSE. A rerun completes it wi
 			first.proc.kill()
 	}
 }, 15000)
+
+async function edit(url: string, body: object) {
+	const res = await fetch(url + 'review', {
+		method: 'POST',
+		headers: {
+			origin: new URL(url).origin,
+			'content-type': 'application/json',
+		},
+		body: JSON.stringify(body),
+	})
+	expect(res.status).toBe(204)
+}
+const review = (verb: string, script: string, id?: string) =>
+	start(verb, script, 'film', '1', id ? ['--review', id] : ['--review']).done
+
+test('plan reuses the shared page, empty approval remains queryable, asking after take means a fresh review', async () => {
+	const script = draw('fog')
+	const url = urlOf((await start('plan', script).done).out)
+	const waiting = review('plan', script)
+	for (let n = 0; n < 150 && !(await state(url)).review; n++)
+		await Bun.sleep(10)
+	const id = (await state(url)).review!.id
+	await edit(url, { kind: 'hand', revision: 0 })
+	const answer = await waiting
+	expect(answer.out).toContain(id + ': approved')
+	expect((await state(url)).review?.takenAt).toBeTruthy()
+	const query = await start('query', '', 'film', '1', [
+		'--sql',
+		'SELECT review, node, taken_at FROM reviews',
+	]).done
+	expect(query.out).toContain(id)
+	expect(query.out).toContain('node: null')
+	const again = await review('plan', script)
+	expect(again.out + again.err).toContain('REVIEW_PENDING')
+	expect(again.out + again.err).not.toContain(id)
+	expect(fake.sent).toHaveLength(0)
+}, 10000)
+
+test('run timeout returns output, collecting twice never loads the project or sends another request', async () => {
+	const script = draw('sunset') + '; 12345'
+	const answer = await review('run', script)
+	expect(answer.out + answer.err).toContain('REVIEW_PENDING')
+	expect(answer.out + answer.err).toContain('12345')
+	const url = urlOf(answer.err)
+	const page = await state(url)
+	const id = page.review!.id
+	expect(answer.out + answer.err).toContain('pica live --review ' + id)
+	await edit(url, {
+		kind: 'mark',
+		revision: 0,
+		seq: Number(page.steps[0]!.id),
+		pointer: page.steps[0]!.outputs[0]!.pointer,
+		verdict: 'pick',
+		note: 'more fog',
+	})
+	await edit(url, { kind: 'hand', revision: 1 })
+	const plain = await start('plan', '42').done
+	expect(plain.out + plain.err).toContain('pica live --review ' + id)
+	writeFileSync(join(dir, 'pica.config.ts'), "throw Error('must not run')")
+	const a = await review('live', '', id)
+	const b = await review('live', '', id)
+	expect(a.code).toBe(0)
+	expect(a.out).toBe(b.out)
+	for (const part of [
+		'1 picked',
+		'job_',
+		'/images/0',
+		'.png',
+		'more fog',
+		'Next:',
+	])
+		expect(a.out).toContain(part)
+	expect(fake.sent).toHaveLength(1)
+}, 10000)
+
+test('disabled reviews reject before running and a failed server preserves the result and recovery command', async () => {
+	for (const verb of ['plan', 'run']) {
+		const disabled = await start(verb, draw('blocked'), 'film', '0', [
+			'--review',
+		]).done
+		expect(disabled.out + disabled.err).toContain('LIVE_DISABLED')
+	}
+	expect(existsSync(join(home, 'boards.db'))).toBe(false)
+	expect(fake.sent).toHaveLength(0)
+	mkdirSync(recordPath(home), { recursive: true })
+	const failed = await review('run', draw('worked') + '; 13579')
+	for (const value of [
+		'13579',
+		'REVIEW_UNAVAILABLE',
+		'pica live --review rev_',
+	])
+		expect(failed.out + failed.err).toContain(value)
+	expect(fake.sent).toHaveLength(1)
+})
+
+test('a stopped plan reports the approval boundary. A failed run never waits unless the script caught it', async () => {
+	const script =
+		"const still=await generate('fal:acme/draw-exact',{prompt:'boat'})\nstill.result.description"
+	const plan = urlOf((await start('plan', script).done).out)
+	await edit(plan, { kind: 'hand', revision: 0 })
+	const approved = await review('plan', script)
+	expect(approved.out).toContain('approved')
+	expect(approved.out).toContain('Nothing after line 2 was shown')
+	const failed = await review('run', draw('refuse me'))
+	expect(failed.code).not.toBe(0)
+	expect(failed.out + failed.err).not.toContain('REVIEW_')
+	expect((await state(urlOf(failed.err))).review).toBeNull()
+	const caught = await review('run', 'try {' + draw('refuse me') + '} catch {}')
+	expect(caught.out + caught.err).toContain('REVIEW_PENDING')
+}, 10000)

@@ -1,8 +1,18 @@
 import { Button } from '@celados/glaze/button'
-import { createMemo, For, Match, onSettled, Show, Switch } from 'solid-js'
+import {
+	createMemo,
+	createSignal,
+	For,
+	Match,
+	onSettled,
+	Show,
+	Switch,
+} from 'solid-js'
 
 import type { Media, Step } from './protocol.ts'
 
+import { Actions, type Desk } from './review.tsx'
+import { Wax } from './wax.tsx'
 import { elapsed, file, price, t } from './words.ts'
 
 type Item = { step: Step; media: Media | null; index: number }
@@ -16,12 +26,31 @@ export function items(steps: Step[]) {
 		)
 }
 
+function target(item: Item) {
+	return {
+		seq: Number(item.step.id),
+		pointer:
+			item.step.outputs.length > 1
+				? item.step.outputs[item.index]!.pointer
+				: null,
+	}
+}
 export function Viewer(props: {
+	desk: Desk
 	list: Item[]
 	selected: Item
 	choose: (item: Item) => void
 	close: () => void
 }) {
+	const [compare, setCompare] = createSignal(false)
+	const canCompare = () =>
+		props.list.length > 1 &&
+		props.list.every(
+			(i) =>
+				i.media?.type.startsWith('image/') ||
+				i.media?.type.startsWith('video/'),
+		)
+	const mark = (item: Item) => props.desk.find(target(item))?.verdict
 	let dialog!: HTMLDialogElement
 	const position = createMemo(() =>
 		props.list.findIndex(
@@ -46,6 +75,20 @@ export function Viewer(props: {
 			aria-label={t('查看', 'View')}
 			onCancel={() => props.close()}
 			onKeyDown={(e) => {
+				if (
+					e.target instanceof HTMLInputElement ||
+					e.metaKey ||
+					e.altKey ||
+					e.ctrlKey
+				)
+					return
+				const key = e.key.toLowerCase()
+				if (key === 'c' && canCompare()) setCompare(!compare())
+				if ((key === 'p' || key === 'x') && !e.repeat)
+					props.desk.toggle(
+						target(props.selected),
+						key === 'p' ? 'pick' : 'drop',
+					)
 				if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
 					e.preventDefault()
 					move(e.key === 'ArrowLeft' ? -1 : 1)
@@ -54,27 +97,70 @@ export function Viewer(props: {
 		>
 			<div class="look">
 				<div class="stage">
-					<div class="view">
-						<Show when={media()} fallback={<pre>{step().text}</pre>}>
-							{(m) => (
-								<Switch
-									fallback={
-										<a href={file(m().hash)} download>
-											{t('下载', 'Download')} · {m().type} · {m().bytes} B
-										</a>
-									}
-								>
-									<Match when={m().type.startsWith('image/')}>
-										<img src={file(m().hash)} alt={step().prompt} />
-									</Match>
-									<Match when={m().type.startsWith('video/')}>
-										<video src={file(m().hash)} controls playsinline />
-									</Match>
-									<Match when={m().type.startsWith('audio/')}>
-										<audio src={file(m().hash)} controls />
-									</Match>
-								</Switch>
-							)}
+					<div class={{ view: true, compare: compare() }}>
+						<Show
+							when={compare()}
+							fallback={
+								<>
+									<Show when={media()} fallback={<pre>{step().text}</pre>}>
+										{(m) => (
+											<Switch
+												fallback={
+													<a href={file(m().hash)} download>
+														{t('下载', 'Download')} · {m().type} · {m().bytes} B
+													</a>
+												}
+											>
+												<Match when={m().type.startsWith('image/')}>
+													<div class="focusMedia">
+														<img src={file(m().hash)} alt={step().prompt} />
+														<Wax
+															id={step().id}
+															mark={mark(props.selected)}
+															w={510}
+															h={345}
+														/>
+													</div>
+												</Match>
+												<Match when={m().type.startsWith('video/')}>
+													<video src={file(m().hash)} controls playsinline />
+												</Match>
+												<Match when={m().type.startsWith('audio/')}>
+													<audio src={file(m().hash)} controls />
+												</Match>
+											</Switch>
+										)}
+									</Show>
+								</>
+							}
+						>
+							<For each={props.list} keyed={false}>
+								{(item, i) => (
+									<button
+										class="pair"
+										aria-current={position() === i ? 'true' : 'false'}
+										onClick={() => props.choose(item())}
+									>
+										<Show
+											when={item().media?.type.startsWith('image/')}
+											fallback={
+												<video
+													src={file(item().media!.hash)}
+													muted
+													playsinline
+													preload="metadata"
+												/>
+											}
+										>
+											<img
+												src={file(item().media!.hash)}
+												alt={item().step.prompt}
+											/>
+										</Show>
+										<Wax id={String(i)} mark={mark(item())} w={210} h={145} />
+									</button>
+								)}
+							</For>
 						</Show>
 					</div>
 					<Show when={props.list.length > 1}>
@@ -92,6 +178,7 @@ export function Viewer(props: {
 										>
 											<img src={file(item().media!.hash)} alt="" />
 										</Show>
+										<Wax id={String(i)} mark={mark(item())} w={72} h={46} />
 									</button>
 								)}
 							</For>
@@ -124,7 +211,28 @@ export function Viewer(props: {
 							onClick={props.close}
 						/>
 					</div>
+					<Show when={canCompare()}>
+						<Button
+							variant="secondary"
+							size="compact"
+							label={
+								compare()
+									? t('单张查看', 'Single view')
+									: t('并排比较', 'Side by side')
+							}
+							onClick={() => setCompare(!compare())}
+						/>
+					</Show>
 					<h2>{step().title}</h2>
+					<Show when={props.desk.error()}>
+						<p role="alert">{props.desk.error()}</p>
+					</Show>
+					<Actions
+						desk={props.desk}
+						step={step()}
+						target={target(props.selected)}
+						large
+					/>
 					<p class="words">{step().prompt}</p>
 					<dl>
 						<dt>{t('模型', 'Model')}</dt>

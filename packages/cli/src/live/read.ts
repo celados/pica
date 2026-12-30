@@ -63,7 +63,7 @@ export class Reader {
 	readonly #path: string
 	#ledger: Database | null = null
 	constructor(home: string) {
-		this.boards = new BoardStore(join(home, 'boards.db'), { readOnly: true })
+		this.boards = new BoardStore(join(home, 'boards.db'))
 		this.#path = join(home, 'ledger.db')
 	}
 	close() {
@@ -131,7 +131,7 @@ export class Reader {
 				const media = stored(db, entry.file.$file)
 				if (!media) return []
 				files.set(media.hash, { media, local: null })
-				return [media]
+				return [{ ...media, pointer: entry.pointer }]
 			})
 			const state = !a
 				? trace.command === 'plan'
@@ -186,6 +186,7 @@ export class Reader {
 			}
 		})
 		const snapshot: Snapshot = {
+			...this.boards.reviews.view(id),
 			name: trace.name,
 			command: trace.command,
 			code: trace.code,

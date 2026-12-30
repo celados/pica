@@ -353,7 +353,7 @@ export function inspectSqlTables(
 				referenced.push(token)
 			}
 		}
-		if (CONFIG_TABLES.has(token)) {
+		if (CONFIG_TABLES.has(token) || token === 'reviews') {
 			if (!seen.has(token)) {
 				seen.add(token)
 				referenced.push(token)

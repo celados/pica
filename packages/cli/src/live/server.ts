@@ -3,6 +3,7 @@ import { join } from 'node:path'
 
 import { isAlive } from '../boards/store.ts'
 import { dataDir } from '../paths.ts'
+import { applyEdit } from './edit.ts'
 import { serveFile } from './file.ts'
 import { Reader } from './read.ts'
 import {
@@ -59,12 +60,12 @@ export async function startServer(
 					!instance ||
 					host !== new URL(site).host ||
 					(source !== null && source !== site) ||
-					!['GET', 'HEAD'].includes(request.method)
+					!['GET', 'HEAD', 'POST'].includes(request.method)
 				)
 					return new Response(null, { status: 403 })
 				const url = new URL(request.url)
 				const ping = /^\/ping\/([a-f0-9-]{36})$/u.exec(url.pathname)
-				if (ping) {
+				if (ping && request.method === 'GET') {
 					touched = Date.now()
 					return new Response(proof(instance.key, ping[1]!))
 				}
@@ -80,6 +81,36 @@ export async function startServer(
 				)
 					return missing()
 				touched = Date.now()
+				if (request.method === 'POST') {
+					if (resource !== 'review' || source !== site)
+						return new Response(null, { status: 403 })
+					if (
+						request.headers
+							.get('content-type')
+							?.split(';')[0]
+							?.trim()
+							.toLowerCase() !== 'application/json'
+					)
+						return new Response(null, { status: 415 })
+					const status = applyEdit(
+						reader,
+						board,
+						trace,
+						await request.json().catch(() => null),
+					)
+					if (status === 204 || status === 409) {
+						for (const client of clients) {
+							if (client.board !== board) continue
+							try {
+								send(client, reader)
+							} catch {
+								// A disconnected tab must not turn a committed edit into a failed response.
+								version = ''
+							}
+						}
+					}
+					return new Response(null, { status })
+				}
 				if (resource === 'events') {
 					if (request.method === 'HEAD')
 						return new Response(null, { status: 405 })
@@ -144,7 +175,7 @@ export async function startServer(
 			},
 			error: () => new Response(null, { status: 503 }),
 		})
-	let server
+	let server: ReturnType<typeof listen>
 	try {
 		server = listen(43179)
 	} catch {
@@ -187,10 +218,7 @@ export async function startServer(
 				touched = now
 				return
 			}
-			clearInterval(tick)
-			void server.stop(true)
-			reader.close()
-			if (instance) retire(home, instance)
+			shutdown()
 			return
 		}
 		try {
@@ -208,4 +236,11 @@ export async function startServer(
 			/* Retry a transient busy or schema change on the next tick. */
 		}
 	}, 300)
+	function shutdown() {
+		clearInterval(tick)
+		void server?.stop(true)
+		reader.close()
+		if (instance) retire(home, instance)
+	}
+	return shutdown
 }
