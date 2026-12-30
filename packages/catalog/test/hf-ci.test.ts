@@ -588,14 +588,16 @@ describe('Higgsfield OAuth sign-in, strict refresh order, and MCP over HTTP', ()
 			})
 			await catalogStore.putManifestConditional(seed.manifestBytes, null)
 
-			const published = await publishCatalog({
-				vendors: ['hf'],
-				store: catalogStore,
-				hfCall: session.call,
-				forbiddenValues: [refresh2.accessToken],
-				paceMs: 0,
-				now: () => new Date('2026-12-30T06:00:00.000Z'),
-			})
+			const publishAt = (time: string) =>
+				publishCatalog({
+					vendors: ['hf'],
+					store: catalogStore,
+					hfCall: session.call,
+					forbiddenValues: [refresh2.accessToken],
+					paceMs: 0,
+					now: () => new Date(time),
+				})
+			const published = await publishAt('2026-12-30T06:00:00.000Z')
 			expect(published.published).toBe(true)
 			expect(published.packed.manifest.models).toEqual({ fal: 1, hf: 2 })
 
@@ -616,6 +618,12 @@ describe('Higgsfield OAuth sign-in, strict refresh order, and MCP over HTTP', ()
 			expect(
 				unpacked.models.find((m) => m.id === 'hf:seedance_2_6')?.defaultCredits,
 			).toBe(35)
+
+			// The same answers six hours later are no change, though a published
+			// package reads back with nulls the collector never wrote.
+			const again = await publishAt('2026-12-30T12:00:00.000Z')
+			expect(again.diff.changed).toEqual([])
+			expect(again.published).toBe(false)
 		} finally {
 			await session.close()
 		}
