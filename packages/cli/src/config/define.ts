@@ -1,22 +1,26 @@
 // What `pica.config.ts` imports from `@celados/pica/config`.
 import * as v from 'valibot'
 
-import { isSecretRef } from '../secrets.ts'
+import { acceptSecret, isUnknownRef } from '../secrets.ts'
 
 const Usd = v.pipe(v.number(), v.finite(), v.minValue(0))
 
-const SecretRef = v.pipe(
+/** `env:`, `file:` or `latch://`, or the key itself. */
+const Secret = v.pipe(
 	v.string(),
+	v.trim(),
+	v.check((value) => value !== '', 'is empty'),
 	v.check(
-		isSecretRef,
-		'must be a reference (env:, file: or latch://), never the key itself',
+		(value) => !isUnknownRef(value),
+		'can be read from env:, file: or latch://, or be the key itself',
 	),
+	v.transform(acceptSecret),
 )
 
 const FalAccount = v.strictObject({
 	/** Names the account in the ledger; changing the key does not change it. */
 	account: v.optional(v.pipe(v.string(), v.regex(/^[\w.-]+$/u)), 'main'),
-	apiKey: SecretRef,
+	apiKey: Secret,
 })
 
 const HiggsfieldAccount = v.strictObject({
@@ -28,8 +32,8 @@ const HiggsfieldAccount = v.strictObject({
 const R2StorageConfig = v.strictObject({
 	accountId: v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_-]*$/iu)),
 	bucket: v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9.-]*$/iu)),
-	accessKeyId: SecretRef,
-	secretAccessKey: SecretRef,
+	accessKeyId: Secret,
+	secretAccessKey: Secret,
 	prefix: v.optional(
 		v.pipe(
 			v.string(),

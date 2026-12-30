@@ -37,35 +37,23 @@ const thrown = (act: () => unknown): string => {
 }
 
 describe('config', () => {
-	test('refuses a key written out, without repeating it', () => {
-		const said = thrown(() => fal({ apiKey: 'abc:real-key-by-mistake' }))
-		expect(said).toContain('must be a reference')
-		expect(said).not.toContain('real-key-by-mistake')
+	test('takes a key written out, and hides it from then on', async () => {
+		const account = fal({ apiKey: ' abc:my-own-key\n' })
+		expect(account.apiKey).toBe('abc:my-own-key')
+		expect(mask('Key abc:my-own-key')).toBe('Key [secret]')
+		expect(await readSecret(account.apiKey, AbortSignal.timeout(1000))).toBe(
+			'abc:my-own-key',
+		)
 	})
 
-	test('refuses raw R2 secrets without repeating them and normalizes prefix', () => {
-		const akErr = thrown(() =>
-			r2({
-				accountId: 'acct123',
-				bucket: 'media',
-				accessKeyId: 'raw-access-key-secret',
-				secretAccessKey: 'env:R2_SECRET_ACCESS_KEY',
-			}),
+	test('refuses no key, and a reference nothing here can read', () => {
+		expect(thrown(() => fal({ apiKey: '  ' }))).toContain('is empty')
+		expect(thrown(() => fal({ apiKey: 'vault://team/fal' }))).toContain(
+			'can be read from env:, file: or latch://',
 		)
-		expect(akErr).toContain('must be a reference')
-		expect(akErr).not.toContain('raw-access-key-secret')
+	})
 
-		const skErr = thrown(() =>
-			r2({
-				accountId: 'acct123',
-				bucket: 'media',
-				accessKeyId: 'env:R2_ACCESS_KEY_ID',
-				secretAccessKey: 'raw-secret-access-key',
-			}),
-		)
-		expect(skErr).toContain('must be a reference')
-		expect(skErr).not.toContain('raw-secret-access-key')
-
+	test('normalizes the R2 prefix', () => {
 		const badPrefix = thrown(() =>
 			r2({
 				accountId: 'acct123',
@@ -518,6 +506,36 @@ export default definePica({
 		expect(check.stdout).toContain('HTTP 403')
 		expect(check.stdout).not.toContain('wrong-ak')
 		expect(check.stdout).not.toContain('wrong-sk')
+	})
+
+	test('keys kept in a file beside the config work, and are never printed', async () => {
+		const config = join(dir, 'pica.config.ts')
+		writeFileSync(
+			join(dir, '.secret.ts'),
+			`export const k = { fal: '${FAL_SECRET}', id: 'plain-ak', secret: 'plain-sk' }`,
+		)
+		const text = `import { definePica, fal, r2 } from '@celados/pica/config'
+import { k } from './.secret.ts'
+export default definePica({
+	providers: [fal({ apiKey: k.fal })],
+	storage: r2({ accountId: 'acct123', bucket: 'pica-assets', accessKeyId: k.id, secretAccessKey: k.secret }),
+})`
+		writeFileSync(config, text)
+		const good = await pica(['config.check'])
+		expect(good.code).toBe(0)
+		expect(good.stdout).toContain('Check R2 credentials')
+
+		fakeFal.invalidKeys.add(FAL_SECRET)
+		const refused = await pica(['config.check'])
+		expect(refused.text).toContain('Replace the key at pica.config.ts')
+
+		// Written on the very line that is wrong.
+		writeFileSync(config, text.replace('k.fal })]', `'${FAL_SECRET}' ]`))
+		const broken = await pica(['config.check'])
+		expect(broken.code).not.toBe(0)
+		for (const each of [good, refused, broken])
+			for (const key of [FAL_SECRET, 'plain-ak', 'plain-sk'])
+				expect(each.text).not.toContain(key)
 	})
 
 	test('config.check exits 1 when nothing can generate', async () => {

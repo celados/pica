@@ -14,7 +14,7 @@ import { openFiles, readConfig } from '../bench.ts'
 import { findSharedConfig } from '../config/load.ts'
 import { R2Storage } from '../files/r2.ts'
 import { dataDir } from '../paths.ts'
-import { mask, readSecret } from '../secrets.ts'
+import { mask, placeOf, readSecret } from '../secrets.ts'
 
 const base = defineBase({ jsonSchema: toStandardJsonSchema })
 
@@ -167,7 +167,7 @@ async function checkFalAccount(
 			id,
 			status: 'error',
 			reason: mask(messageOf(error)),
-			action: `Set the secret at ${account.apiKey}, or update apiKey in pica.config.ts (env:, file: or latch://).`,
+			action: `Set the secret at ${placeOf(account.apiKey)}, or update apiKey in pica.config.ts (env:, file: or latch://).`,
 		}
 	}
 
@@ -189,7 +189,7 @@ async function checkFalAccount(
 						? `fal refused the key (HTTP ${response.status}): ${detail}`
 						: `fal refused the key (HTTP ${response.status})`,
 				),
-				action: `Replace the key at ${account.apiKey} and run \`pica config.check\`.`,
+				action: `Replace the key at ${placeOf(account.apiKey)} and run \`pica config.check\`.`,
 			}
 		}
 		return {
@@ -286,7 +286,7 @@ async function checkR2Storage(
 			id,
 			status: 'error',
 			reason: mask(messageOf(error)),
-			action: `Set the secret at ${storage.accessKeyId}, or update storage.accessKeyId in pica.config.ts.`,
+			action: `Set the secret at ${placeOf(storage.accessKeyId)}, or update storage.accessKeyId in pica.config.ts.`,
 		}
 	}
 
@@ -298,7 +298,7 @@ async function checkR2Storage(
 			id,
 			status: 'error',
 			reason: mask(messageOf(error)),
-			action: `Set the secret at ${storage.secretAccessKey}, or update storage.secretAccessKey in pica.config.ts.`,
+			action: `Set the secret at ${placeOf(storage.secretAccessKey)}, or update storage.secretAccessKey in pica.config.ts.`,
 		}
 	}
 
@@ -315,7 +315,7 @@ async function checkR2Storage(
 		const reason = mask(messageOf(error))
 		let action = `Check accountId, bucket "${storage.bucket}", and network access to R2.`
 		if (/HTTP (?:401|403)/u.test(reason)) {
-			action = `Check R2 credentials (${storage.accessKeyId}, ${storage.secretAccessKey}) and Object Read & Write permission on bucket "${storage.bucket}".`
+			action = `Check R2 credentials (${placeOf(storage.accessKeyId)}, ${placeOf(storage.secretAccessKey)}) and Object Read & Write permission on bucket "${storage.bucket}".`
 		} else if (/HTTP 404/u.test(reason)) {
 			action = `Check accountId "${storage.accountId}" and bucket "${storage.bucket}" in pica.config.ts.`
 		}

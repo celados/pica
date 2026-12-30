@@ -11,8 +11,8 @@
   filling in defaults. Only files are unified, as `File`. Curated models belong to
   Pica Cloud, in Delta.
 - **Tests never call a paid endpoint.** A live check is run by hand, with a budget.
-- Secrets are references (`env:`, `file:`, `latch://`), never values, in config,
-  output or logs.
+- Never print or log a secret. In a config, a reference (`env:`, `file:`, `latch://`)
+  or the key itself: where to keep it is the user's own choice.
 - `bun run check` is the whole gate. After changing the executor, the ledger, a
   provider or their tests, also run `bun run mutants`: it breaks one safeguard at
   a time and every one must be noticed. A new safeguard gets a line there.
