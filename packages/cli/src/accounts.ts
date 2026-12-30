@@ -4,21 +4,7 @@ import type { PicaConfig } from './config/define.ts'
 
 import { providersOf } from './bench.ts'
 import { mask } from './secrets.ts'
-
-/** The configured accounts as `pica query` shows them, and what its help prints. */
-export const ACCOUNTS = `-- Accounts in pica.config.ts, their balances read from the vendors at query time (free; only when named)
-CREATE TABLE accounts (
-	id TEXT, -- 'fal:<account>' | 'hf:<account>'; joins attempts.provider and spend.provider
-	provider TEXT, -- 'fal' | 'hf'; joins models.provider
-	account TEXT, -- its name in pica.config.ts
-	priority INTEGER, -- 1 is asked first of its provider, the next one when it certainly cannot take a request
-	plan TEXT,
-	balance_usd REAL, -- prepaid dollars left (fal), else null
-	credits REAL, -- credits left (hf), else null
-	usd_per_credit REAL,
-	state TEXT, -- ready | refused (a person must act) | no_answer
-	trouble TEXT -- why it is not ready
-);`
+import { ACCOUNTS_TABLE_SQL } from './tables.ts'
 
 const READ_TIMEOUT_MS = 20_000
 
@@ -75,7 +61,7 @@ export function insertAccounts(
 	db: Database,
 	rows: readonly AccountRow[],
 ): void {
-	db.run(ACCOUNTS)
+	db.run(ACCOUNTS_TABLE_SQL)
 	const insert = db.query(
 		'INSERT INTO accounts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
 	)

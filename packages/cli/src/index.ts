@@ -8,10 +8,13 @@ export default defineArgc({
 	name: 'pica',
 	version: packageJson.version,
 	description: 'Generate images, video and audio from code an agent writes',
-	summary: `0. Is this machine set up? \`pica query "SELECT * FROM accounts"\` shows every account and what is left on it. If none is ready: \`pica config.init\`, then \`pica config.check\`.
-1. Find a model & its types in one step: \`pica query "SELECT id, spec(id) FROM models WHERE task = 'text-to-image' ORDER BY popularity_rank LIMIT 3"\` (or \`pica peek <id>\`; schema: \`pica query --help\`).
-2. Write a script and see what it would reuse and cost: \`pica plan <file.js>\`.
-3. Run it: \`pica repl <file.js>\`.
+	summary: `\`pica query\` looks at everything with SQL and is free. \`pica repl\` acts: it runs a script, and only that pays.
+
+0. Is this machine set up? \`pica query "SELECT * FROM accounts"\` shows each account and what is left on it. None ready: \`pica config.init\`.
+1. Find a model: \`pica query "SELECT id, name, unit_price, unit, default_credits FROM models WHERE task = 'text-to-image' ORDER BY popularity_rank LIMIT 10"\`.
+2. Read its parameters and response as TypeScript: \`pica query "SELECT spec('fal:fal-ai/flux/schnell')"\`.
+3. Write a script and see what it would reuse and cost: \`pica plan <file.js>\`.
+4. Run it: \`pica repl <file.js>\`.
 
 \`\`\`js
 const hero = await generate('fal:fal-ai/flux/schnell', { prompt: 'a red bicycle' })
@@ -19,12 +22,16 @@ await hero.pull('./public/hero')
 hero
 \`\`\`
 
-The same request is never paid for twice. Run the same file again until it finishes: what is done is reused, what is running is picked up. Do not rewrite the prompt on the way, that is another job.
+The same request is never paid for twice: run the same file again until it finishes. A rewritten prompt is another job.
+
+Tables: \`models\`, \`model_fields\`, \`examples\`, \`models_fts\` (what can be made); \`jobs\`, \`attempts\`, \`files\`, \`job_files\`, \`spend\`, \`jobs_fts\` (what was made here); \`accounts\`, \`config\`. Columns: \`pica query --help\`, or one table with \`SELECT sql FROM sqlite_schema WHERE name = 'jobs'\`.
+
+Accounts, budget and folders are code: a project's \`pica.config.ts\` over the shared \`~/.pica/pica.config.ts\`. \`SELECT * FROM config\` says what applies here and which file says it; read or edit that file.
 
 Read \`guide.md\` before your first script, \`pica.d.ts\` for \`generate\` / \`file\` / \`job\`, \`config.d.ts\` for pica.config.ts.`,
 	docs: ['./docs/*.md', './docs/*.d.ts'],
 	commands: {
-		peek: () => import('./commands/peek.ts'),
+		query: () => import('./commands/query.ts'),
 		plan: () => import('./commands/plan.ts'),
 		repl: createRepl({
 			guestDescription:
@@ -33,7 +40,6 @@ Read \`guide.md\` before your first script, \`pica.d.ts\` for \`generate\` / \`f
 			modules: {},
 		}),
 		job: () => import('./commands/job.ts'),
-		query: () => import('./commands/query.ts'),
 		config: () => import('./commands/config.ts'),
 	},
 })

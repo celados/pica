@@ -13,7 +13,8 @@ import {
 	catalogDbPath,
 	writeCacheState,
 } from '../src/catalog/cache.ts'
-import { peekModels } from '../src/commands/peek.ts'
+import { executeQuery } from '../src/catalog/db.ts'
+import { catalogTestOptions } from './query-options.ts'
 
 // The bundle users install: `bun run test` builds it first.
 const BIN = join(import.meta.dir, '..', 'dist', 'pica')
@@ -21,44 +22,7 @@ const BIN = join(import.meta.dir, '..', 'dist', 'pica')
 const tempDir = mkdtempSync(join(tmpdir(), 'pica-cli-test-'))
 afterAll(() => rmSync(tempDir, { recursive: true, force: true }))
 
-async function run(...args: string[]) {
-	const proc = Bun.spawn([process.execPath, BIN, ...args], {
-		stderr: 'pipe',
-		env: {
-			...process.env,
-			PICA_HOME: join(tempDir, 'home'),
-			PICA_CACHE_DIR: join(tempDir, 'empty-cache'),
-			PICA_OFFLINE: '1',
-		},
-	})
-	const [stdout, stderr, exitCode] = await Promise.all([
-		new Response(proc.stdout).text(),
-		new Response(proc.stderr).text(),
-		proc.exited,
-	])
-	return { stdout, stderr, exitCode }
-}
-
-describe('pica peek CLI binary', () => {
-	test('rejects slash prefix and suggests fal:<endpoint>', async () => {
-		const { stderr, exitCode } = await run(
-			'peek',
-			'fal/fal-ai/recraft/vectorize',
-		)
-		expect(exitCode).toBe(1)
-		expect(stderr).toContain('MODEL_NOT_FOUND')
-		expect(stderr).toContain('fal:fal-ai/recraft/vectorize')
-	})
-
-	test('rejects bare endpoint without provider prefix and suggests fal:', async () => {
-		const { stderr, exitCode } = await run('peek', 'fal-ai/recraft/vectorize')
-		expect(exitCode).toBe(1)
-		expect(stderr).toContain('MODEL_NOT_FOUND')
-		expect(stderr).toContain('fal:fal-ai/recraft/vectorize')
-	})
-})
-
-describe('peekModels (catalog-only, no key or vendor calls)', () => {
+describe('spec(id) (catalog-only, no key or vendor calls)', () => {
 	const docs = falFixtures as Record<string, Record<string, unknown>>
 	const cacheDir = join(tempDir, 'peek-cache')
 	const vectorize = falModelToCatalog({
@@ -119,22 +83,20 @@ describe('peekModels (catalog-only, no key or vendor calls)', () => {
 
 	test('renders one or multiple models from the local catalog with catalog price and zero network calls', async () => {
 		let fetchCalls = 0
-		const output = await peekModels(
-			[
-				'fal:fal-ai/recraft/vectorize',
-				'fal:openrouter/router/openai/v1/chat/completions',
-			],
-			{
-				catalog: {
-					cacheDir,
-					skipBackgroundRefresh: true,
-					fetch: async () => {
-						fetchCalls += 1
-						throw new Error('must not fetch')
-					},
+		const { rows } = await executeQuery(
+			'SELECT spec(id) AS decl FROM models ORDER BY popularity_rank',
+			catalogTestOptions({
+				cacheDir,
+				skipBackgroundRefresh: true,
+				fetch: async () => {
+					fetchCalls += 1
+					throw new Error('must not fetch')
 				},
-			},
+			}),
 		)
+		const output = (rows as { decl: string }[])
+			.map((row) => row.decl)
+			.join('\n\n')
 		expect(fetchCalls).toBe(0)
 		expect(output).toContain(
 			'// fal:fal-ai/recraft/vectorize · image-to-image · $0.01 / image',
@@ -151,8 +113,9 @@ describe('peekModels (catalog-only, no key or vendor calls)', () => {
 
 	test('suggests similar local catalog ids and reports catalog age when missing', async () => {
 		try {
-			await peekModels(['fal:fal-ai/recraft/vectrize'], {
-				catalog: {
+			await executeQuery(
+				"SELECT spec('fal:fal-ai/recraft/vectrize')",
+				catalogTestOptions({
 					cacheDir,
 					skipBackgroundRefresh: true,
 					missingCooldownMs: 60_000,
@@ -160,8 +123,8 @@ describe('peekModels (catalog-only, no key or vendor calls)', () => {
 					fetch: async () => {
 						throw new Error('must not hit network inside cooldown')
 					},
-				},
-			})
+				}),
+			)
 			expect.unreachable('should have thrown MODEL_NOT_FOUND')
 		} catch (error) {
 			const detail = error as {

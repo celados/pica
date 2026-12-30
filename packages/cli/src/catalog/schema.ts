@@ -2,6 +2,8 @@ import { closestName } from '@celados/pica-core/schema'
 import { isValidEndpoint } from '@celados/pica-fal/client'
 import { isValidHiggsfieldModel } from '@celados/pica-higgsfield/schema'
 
+import { tableColumns } from '../tables.ts'
+
 /**
  * SQLite schema for the local model catalog cache, SQL inspection for lazy
  * loading and missing-ID detection, and actionable error hints for `pica query`.
@@ -30,6 +32,8 @@ const LEDGER_TABLES: ReadonlySet<string> = new Set([
 
 const ACCOUNT_TABLES: ReadonlySet<string> = new Set(['accounts'])
 
+const CONFIG_TABLES: ReadonlySet<string> = new Set(['config'])
+
 const INTROSPECTION_TABLES: ReadonlySet<string> = new Set([
 	'sqlite_master',
 	'sqlite_schema',
@@ -37,114 +41,18 @@ const INTROSPECTION_TABLES: ReadonlySet<string> = new Set([
 	'sqlite_temp_schema',
 ])
 
-const ALL_QUERY_TABLES: readonly string[] = [
-	'models',
-	'model_fields',
-	'examples',
-	'models_fts',
-	'jobs',
-	'attempts',
-	'files',
-	'job_files',
-	'spend',
-	'jobs_fts',
-	'accounts',
-]
-
-const TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
-	models: [
-		'id',
-		'provider',
-		'name',
-		'description',
-		'task',
-		'category',
-		'takes',
-		'makes',
-		'unit_price',
-		'unit',
-		'default_credits',
-		'quotable',
-		'popularity_rank',
-		'released_at',
-		'updated_at',
-		'retires_at',
-		'replacement',
-		'tags',
-		'family',
-		'kind',
-		'license',
-	],
-	model_fields: [
-		'model',
-		'dir',
-		'path',
-		'type',
-		'required',
-		'is_file',
-		'default_value',
-		'enum_values',
-		'description',
-	],
-	examples: ['model', 'field', 'prompt', 'value'],
-	models_fts: ['id', 'name', 'description', 'tags', 'examples', 'rank'],
-	catalog_meta: ['key', 'value'],
-	model_schemas: ['model', 'input_schema', 'output_schema'],
-	jobs: [
-		'id',
-		'model',
-		'take',
-		'prompt',
-		'input',
-		'state',
-		'attempt',
-		'result',
-		'cost_usd',
-		'created_at',
-	],
-	attempts: [
-		'id',
-		'job',
-		'provider',
-		'run',
-		'state',
-		'failure_kind',
-		'failure',
-		'trouble',
-		'quoted_usd',
-		'cost_usd',
-		'claimed_at',
-		'sent_at',
-		'settled_at',
-		'dismissed_at',
-	],
-	files: [
-		'sha256',
-		'path',
-		'content_type',
-		'bytes',
-		'width',
-		'height',
-		'duration_seconds',
-		'fps',
-		'created_at',
-	],
-	job_files: ['job', 'role', 'pointer', 'sha256'],
-	spend: ['day', 'model', 'provider', 'attempts', 'usd'],
-	jobs_fts: ['id', 'model', 'prompt', 'rank'],
-	accounts: [
-		'id',
-		'provider',
-		'account',
-		'priority',
-		'plan',
-		'balance_usd',
-		'credits',
-		'usd_per_credit',
-		'state',
-		'trouble',
-	],
-}
+/** What agents call a model's signature when they look for a column. */
+const SIGNATURE_WORDS: ReadonlySet<string> = new Set([
+	'spec',
+	'schema',
+	'signature',
+	'params',
+	'parameters',
+	'response',
+	'input_schema',
+	'output_schema',
+	'types',
+])
 
 /** Semantic column aliases agents commonly guess instead of the real names. */
 const COLUMN_ALIASES: Readonly<Record<string, readonly string[]>> = {
@@ -253,61 +161,20 @@ CREATE INDEX idx_model_fields_file ON model_fields(is_file, dir);
 CREATE INDEX idx_examples_model ON examples(model);
 `
 
-/** Human-readable schema printed by `pica query --help`. */
-export const CATALOG_VIEWS = `-- Model catalog (cached under $XDG_CACHE_HOME/pica; downloaded on first use, checked hourly in the background; loaded only when named)
--- Function: spec(id) -> TypeScript Params & Response declaration (same as \`pica peek\`; NULL when unknown).
---           Usable in SELECT, WHERE, ORDER BY, joins. Output caps at 10 distinct declarations per query (shows ids + \`pica peek\` hint for the rest).
-CREATE TABLE models (
-	id TEXT,              -- 'fal:<endpoint>' or 'hf:<model>' (pass directly to spec(id) / pica peek / generate)
-	provider TEXT,        -- 'fal' | 'hf'
-	name TEXT,            -- display name
-	description TEXT,
-	task TEXT,            -- text-to-image | image-to-image | text-to-video | image-to-video | video-to-video | audio-to-video | text-to-audio | text-to-speech | audio-to-audio | speech-to-text | image-to-3d | text-to-3d | vision | other
-	category TEXT,        -- vendor category/output type before normalization (e.g. 'video-to-audio', 'video')
-	takes TEXT,           -- comma-separated input media (for finding only): text,image,video,audio,3d,document,file
-	makes TEXT,           -- comma-separated output media (for finding only): text,image,video,audio,3d,file
-	unit_price REAL,      -- USD per unit (fal; null when unpublished or credit-priced)
-	unit TEXT,            -- billing unit for unit_price: image(s) | megapixel(s) | second(s) | video(s) | request(s) | ...
-	default_credits REAL, -- credits for one default non-unlim request (hf; null when USD-priced or unquotable)
-	quotable INTEGER,     -- 1: pica can quote before sending without budget.allowUnpriced; 0: needs allowUnpriced
-	popularity_rank INTEGER, -- 1 = most popular in provider listing; null when vendor says nothing
-	released_at TEXT,     -- ISO 8601 release date (null when unpublished)
-	updated_at TEXT,      -- ISO 8601 last update date (null when unpublished)
-	retires_at TEXT,      -- ISO 8601 date the vendor turns it off (null: none announced)
-	replacement TEXT,     -- model id the vendor names in its place, or null
-	tags TEXT,            -- comma-separated lowercase tags
-	family TEXT,          -- model family or maker (e.g. 'nano-banana-3', 'Kling', 'Meshy')
-	kind TEXT,            -- 'inference' | 'training'
-	license TEXT          -- 'commercial' | 'research' | 'private' (null when unpublished)
-);
-CREATE TABLE model_fields (
-	model TEXT,           -- joins models.id
-	dir TEXT,             -- 'params' | 'response'
-	path TEXT,            -- field path: 'prompt', 'mask_url', 'loras[].path'
-	type TEXT,            -- TypeScript-like summary: 'File | string', 'File[]', 'number', ...
-	required INTEGER,     -- 1 = required, 0 = optional
-	is_file INTEGER,      -- 1 = file field (File | string in params, File in response)
-	default_value TEXT,   -- JSON-encoded default, or null
-	enum_values TEXT,     -- JSON array of allowed values, or null
-	description TEXT
-);
-CREATE TABLE examples (
-	model TEXT,           -- joins models.id
-	field TEXT,           -- input field name ('prompt', 'image_urls') or '*' for full input
-	prompt TEXT,          -- prompt/text string when this example is one, else null
-	value TEXT            -- raw string or JSON input value
-);
-CREATE VIRTUAL TABLE models_fts USING fts5(id, name, description, tags, examples); -- full-text search; wrap punctuation in double quotes: MATCH '"text-to-image"'`
-
 const MAX_EXTRACTED_MODEL_IDS = 5
 
 type SqlTableUsage = {
 	usesCatalog: boolean
 	usesLedger: boolean
 	usesAccounts: boolean
+	usesConfig: boolean
 	usesSpec: boolean
+	/** Asks which tables and columns there are (`sqlite_schema`, `PRAGMA`, `pragma_*`). */
+	asksStructure: boolean
 	referencedTables: string[]
 	namedModelIds: string[]
+	/** What `spec('…')` was called with as a literal, model id or not. */
+	specLiterals: string[]
 	firstKeyword: string
 	hasMultipleStatements: boolean
 }
@@ -325,7 +192,7 @@ function isNamedModelId(literal: string): boolean {
 /**
  * Tokenizes a SQL statement outside comments and single-quoted string literals
  * to determine:
- * - which table groups it references (catalog, ledger, accounts)
+ * - which table groups it references (catalog, ledger, accounts, config)
  * - whether it invokes `spec(...)`
  * - any explicit model-id string literals (`'fal:...'`, `'hf:...'`) outside LIKE/GLOB
  * - whether multiple statements separated by `;` are present
@@ -334,6 +201,7 @@ export function inspectSqlTables(sql: string): SqlTableUsage {
 	const tokens: string[] = []
 	const namedModelIds: string[] = []
 	const seenModelIds = new Set<string>()
+	const specLiterals: string[] = []
 	let usesSpec = false
 	let seenSemicolon = false
 	let hasMultipleStatements = false
@@ -437,7 +305,11 @@ export function inspectSqlTables(sql: string): SqlTableUsage {
 			if (word === 'spec') {
 				let j = i
 				while (j < len && /\s/u.test(sql[j]!)) j += 1
-				if (sql[j] === '(') usesSpec = true
+				if (sql[j] === '(') {
+					usesSpec = true
+					const literal = /^\(\s*'((?:[^']|'')*)'\s*\)/u.exec(sql.slice(j))
+					if (literal) specLiterals.push(literal[1]!.replaceAll("''", "'"))
+				}
 			}
 			continue
 		}
@@ -448,14 +320,14 @@ export function inspectSqlTables(sql: string): SqlTableUsage {
 	let usesCatalog = usesSpec
 	let usesLedger = false
 	let usesAccounts = false
+	let usesConfig = false
+	let asksStructure = tokens[0] === 'pragma'
 	const referenced: string[] = []
 	const seen = new Set<string>()
 
 	for (const token of tokens) {
-		if (INTROSPECTION_TABLES.has(token)) {
-			usesCatalog = true
-			usesLedger = true
-		}
+		if (INTROSPECTION_TABLES.has(token) || token.startsWith('pragma_'))
+			asksStructure = true
 		if (CATALOG_TABLES.has(token)) {
 			usesCatalog = true
 			if (!seen.has(token)) {
@@ -477,15 +349,25 @@ export function inspectSqlTables(sql: string): SqlTableUsage {
 				referenced.push(token)
 			}
 		}
+		if (CONFIG_TABLES.has(token)) {
+			usesConfig = true
+			if (!seen.has(token)) {
+				seen.add(token)
+				referenced.push(token)
+			}
+		}
 	}
 
 	return {
 		usesCatalog,
 		usesLedger,
 		usesAccounts,
+		usesConfig,
 		usesSpec,
+		asksStructure,
 		referencedTables: referenced,
 		namedModelIds,
+		specLiterals,
 		firstKeyword: tokens[0] ?? '',
 		hasMultipleStatements,
 	}
@@ -513,6 +395,8 @@ export function queryErrorHint(
 ): { hint: string; did_you_mean?: string[] } {
 	const usage = inspectSqlTables(sql)
 	const hasMatch = /\bMATCH\b/iu.test(sql)
+	const columns = tableColumns()
+	const tables = [...columns.keys()]
 
 	if (
 		/fts5:|unterminated string|unable to use function MATCH/iu.test(message)
@@ -525,8 +409,8 @@ export function queryErrorHint(
 	const noTable = /no such table:\s*([^\s,)]+)/iu.exec(message)
 	if (noTable) {
 		const missing = noTable[1]!.replace(/^["`[]|["`\]]$/gu, '')
-		const near = closestName(missing, ALL_QUERY_TABLES)
-		const list = ALL_QUERY_TABLES.join(', ')
+		const near = closestName(missing, tables)
+		const list = tables.join(', ')
 		return {
 			hint: near
 				? `Did you mean "${near}"? Available tables: ${list}. Schema: pica query --help`
@@ -550,12 +434,19 @@ export function queryErrorHint(
 			}
 		}
 
+		if (
+			usage.referencedTables.includes('models') &&
+			SIGNATURE_WORDS.has(lowerBare)
+		)
+			return {
+				hint: `A model's parameters and response are a function, not a column: SELECT id, spec(id) FROM models WHERE …`,
+				did_you_mean: ['spec(id)'],
+			}
+
 		const candidateTables =
-			usage.referencedTables.length > 0
-				? usage.referencedTables
-				: ALL_QUERY_TABLES
+			usage.referencedTables.length > 0 ? usage.referencedTables : tables
 		const candidateCols = [
-			...new Set(candidateTables.flatMap((t) => TABLE_COLUMNS[t] ?? [])),
+			...new Set(candidateTables.flatMap((t) => columns.get(t) ?? [])),
 		]
 		const suggestions: string[] = []
 		const aliased = COLUMN_ALIASES[lowerBare]
@@ -571,7 +462,7 @@ export function queryErrorHint(
 
 		const tableSummary =
 			usage.referencedTables.length === 1
-				? ` Columns of ${usage.referencedTables[0]}: ${(TABLE_COLUMNS[usage.referencedTables[0]!] ?? []).join(', ')}.`
+				? ` Columns of ${usage.referencedTables[0]}: ${(columns.get(usage.referencedTables[0]!) ?? []).join(', ')}.`
 				: ' All tables and columns: pica query --help'
 		return {
 			hint:

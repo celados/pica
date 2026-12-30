@@ -13,7 +13,7 @@ Running the script again reuses what is done and picks up what is not.
 
 ```sh
 export FAL_KEY=…                       # or a reference in pica.config.ts
-pica peek fal:fal-ai/flux/schnell      # the model's own parameters
+pica query "SELECT spec('fal:fal-ai/flux/schnell')"   # a model's own parameters
 pica repl hero.js                      # generate; run it again to pick it up
 pica query "SELECT id, prompt, cost_usd FROM jobs"
 ```
@@ -53,5 +53,5 @@ Pica Cloud (organizations, credits, the web pages) lives in Delta's `apps/pica`.
 ```sh
 bun install
 bun run check   # format, lint, types, dead code, build, tests
-bun run start peek fal:bytedance/seedream/v5.5/text-to-image
+bun run start query "SELECT spec('fal:bytedance/seedream/v5.5/text-to-image')"
 ```

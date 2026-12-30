@@ -1115,7 +1115,7 @@ export function measureSupplement(
 	return entry.measure(outcome, input, files)
 }
 
-/** Formats a live fal unit price for display in `pica peek` headers (e.g. `$0.04 / image`). */
+/** Formats a live fal unit price for the header of a model declaration (e.g. `$0.04 / image`). */
 export function formatExternalPrice(price: ExternalPrice): string {
 	const unit = price.unit.trim()
 	const formatted =

@@ -2,24 +2,37 @@ import { defineBase } from '@celados/argc'
 import { toStandardJsonSchema } from '@valibot/to-json-schema'
 import * as v from 'valibot'
 
-import { ACCOUNTS, insertAccounts, readAccounts } from '../accounts.ts'
+import { insertAccounts, readAccounts } from '../accounts.ts'
 import { openFiles, openLedger, readConfig } from '../bench.ts'
-import { executeQuery } from '../catalog/db.ts'
-import { CATALOG_VIEWS } from '../catalog/schema.ts'
-import { VIEWS } from '../ledger/views.ts'
+import { executeQuery, MAX_SPEC_DECLARATIONS } from '../catalog/db.ts'
+import { insertConfig } from '../config/table.ts'
+import {
+	ACCOUNTS_TABLE_SQL,
+	CATALOG_TABLES_SQL,
+	CONFIG_TABLE_SQL,
+	LEDGER_TABLES_SQL,
+} from '../tables.ts'
 
 const base = defineBase({ jsonSchema: toStandardJsonSchema })
 
 export default base.command(
 	{
-		description: `Read-only SQL (SQLite) over the model catalog, past work on this machine, and the configured accounts. Catalog tables (and \`spec(id)\`) download on first use and refresh in the background when over an hour old; ledger-only queries never open the catalog or touch the network. Catalog results include \`snapshot_at\`.
+		description: `Read-only SQL (SQLite) over everything there is to know: models, past work and spending on this machine, accounts and config. Free; only the tables a query names are loaded.
 
-${CATALOG_VIEWS}
+A model's parameters and response are a function: \`spec(id)\` returns them as TypeScript, anywhere in a query, at most ${MAX_SPEC_DECLARATIONS} models at a time. Ask it before writing \`generate()\`. The structure below can also be asked for, a table at a time: \`SELECT sql FROM sqlite_schema WHERE name = 'models'\`.
 
-${VIEWS}
+-- Models. The catalog downloads on first use and refreshes in the background when over an hour old; results carry its time as snapshot_at
+${CATALOG_TABLES_SQL}
 
-${ACCOUNTS}`,
+-- Past work on this machine, read from its ledger
+${LEDGER_TABLES_SQL}
+
+-- Accounts and config
+${ACCOUNTS_TABLE_SQL}
+${CONFIG_TABLE_SQL}`,
 		examples: [
+			`# The parameters and response of a model you know, as TypeScript
+pica query "SELECT spec('fal:fal-ai/flux/schnell')"`,
 			`# Find models and show their TypeScript declarations in one command
 pica query --sql - <<'SQL'
 SELECT id, spec(id) AS decl
@@ -63,6 +76,8 @@ SQL`,
 pica query "SELECT j.id, j.model, j.prompt, j.cost_usd FROM jobs_fts f JOIN jobs j ON j.id = f.id WHERE jobs_fts MATCH 'boat' ORDER BY f.rank LIMIT 20"`,
 			`# Accounts: what is left, and what each spent today
 pica query "SELECT a.id, a.plan, a.balance_usd, a.credits, a.state, sum(s.usd) AS today_usd FROM accounts a LEFT JOIN spend s ON s.provider = a.id AND s.day = date('now', 'localtime') GROUP BY a.id ORDER BY a.provider, a.priority"`,
+			`# What applies in this folder, and which file says so
+pica query "SELECT * FROM config"`,
 			`# Daily spend by model
 pica query "SELECT day, model, sum(usd) AS usd FROM spend GROUP BY day, model ORDER BY day DESC LIMIT 10"`,
 		],
@@ -87,6 +102,9 @@ pica query "SELECT day, model, sum(usd) AS usd FROM spend GROUP BY day, model OR
 			addAccounts: async (db) => {
 				const { config } = await readConfig(process.cwd())
 				insertAccounts(db, await readAccounts(config))
+			},
+			addConfig: async (db) => {
+				insertConfig(db, await readConfig(process.cwd()))
 			},
 		}),
 )

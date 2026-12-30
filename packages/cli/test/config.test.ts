@@ -4,6 +4,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	realpathSync,
 	symlinkSync,
 	writeFileSync,
 } from 'node:fs'
@@ -334,6 +335,34 @@ FROM accounts a LEFT JOIN spend s ON s.provider = a.id GROUP BY a.id ORDER BY a.
 		expect(refused.stdout).toContain('state: refused')
 		expect(refused.stdout).toContain('HTTP 401')
 		expect(refused.stdout).not.toContain('n: 0')
+	})
+
+	test('the config table tells what applies here, which file says so, and no secret', async () => {
+		share()
+		writeFileSync(
+			join(dir, 'pica.config.ts'),
+			`import { definePica } from '@celados/pica/config'
+export default definePica({ budget: { perRunUsd: 1 }, outDir: './out' })`,
+		)
+		const asked = await pica(['query', 'SELECT * FROM config'], {
+			FAL_KEY: FAL_SECRET,
+		})
+		expect(asked.code).toBe(0)
+		expect(asked.text).not.toContain('FAL_KEY')
+		const { rows } = Bun.YAML.parse(asked.stdout) as {
+			rows: { key: string; value: string | null; file: string | null }[]
+		}
+		const here = realpathSync(dir)
+		const own = join(here, 'pica.config.ts')
+		const team = join(here, 'team', 'pica.config.ts')
+		expect(rows.map((row) => [row.key, row.value, row.file])).toEqual([
+			['providers', '["fal:team","hf:work","hf:spare"]', team],
+			['budget.perRunUsd', '1', own],
+			['budget.perDayUsd', '20', null],
+			['budget.allowUnpriced', '[]', null],
+			['outDir', join(here, 'out'), own],
+			['storage', null, null],
+		])
 	})
 
 	test('config.init over a shared config writes only what is the project’s own', async () => {
