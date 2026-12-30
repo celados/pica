@@ -22,7 +22,7 @@ export const CATALOG_TABLES_SQL = `CREATE TABLE models ( -- every model fal and 
 	default_usd REAL,     -- USD for one call with the model's default parameters, to compare models by ; hf credits count at usdPerCredit of pica.config.ts. Null with quotable = 1: the parameters decide it, pica plan tells. Null with quotable = 0: no price, so pica does not send it
 	default_credits REAL, -- credits for one default non-unlim request (hf; null when USD-priced or unquotable)
 	quotable INTEGER,     -- 1: pica can quote before sending without budget.allowUnpriced; 0: needs allowUnpriced
-	popularity_rank INTEGER, -- 1 = most popular in provider listing; null when vendor says nothing
+	popularity_rank INTEGER, -- 1 = most popular in provider listing; 1000000 when the vendor says nothing
 	released_at TEXT,     -- ISO 8601 release date (null when unpublished)
 	updated_at TEXT,      -- ISO 8601 last update date (null when unpublished)
 	retires_at TEXT,      -- ISO 8601 date the vendor turns it off (null: none announced)
