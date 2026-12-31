@@ -1,33 +1,49 @@
 import { canonical } from '@celados/pica-core/canonical'
 import { extractFields } from '@celados/pica-core/catalog'
 import { isRecord } from '@celados/pica-core/pointer'
+import { isSafePublicHttpsUrl } from '@celados/pica-core/public-url'
 import { validateSchema } from '@celados/pica-core/schema'
 
 import type {
 	ExtensionHttp,
+	ExtensionMcp,
+	ExtensionPut,
 	ExtensionSampleResponse,
 	ExtensionUploadFile,
+	McpAnswerReply,
+	McpSampleCall,
 } from '../docs/extension.d.ts'
-import type { ExtensionModelDef, ValidatedExtensionDef } from './adapter.ts'
+import type {
+	ExtensionModelDef,
+	ValidatedExtensionDef,
+	ValidatedHttpExtensionDef,
+	ValidatedMcpExtensionDef,
+} from './shared.ts'
 
 import { mask } from '../secrets.ts'
-import {
-	evalModelPriceWithFileFallback,
-	isPromiseLike,
-	resolveEndpointUrl,
-	setAtPath,
-} from './adapter.ts'
+import { evalModelPriceWithFileFallback, setAtPath } from './adapter.ts'
 import { ExtensionAuthorError } from './errors.ts'
+import { resolveEndpointUrl } from './http.ts'
 import { isOutputMark } from './output.ts'
+import { isPromiseLike } from './shared.ts'
 
 export const ANSWER_KINDS = ['accepted', 'rejected', 'busy', 'account'] as const
-export const POLL_KINDS = ['waiting', 'done', 'failed'] as const
+export const POLL_KINDS = ['waiting', 'done', 'failed', 'no_answer'] as const
 export const SAMPLE_ANSWER_KEYS = ANSWER_KINDS
 export const SAMPLE_POLL_KEYS = [
 	'waiting',
 	'done',
 	'failed',
 	'expired',
+	'refreshed',
+] as const
+export const MCP_SAMPLE_POLL_KEYS = [
+	'waiting',
+	'exporting',
+	'done',
+	'failed',
+	'expired',
+	'exportFailed',
 	'refreshed',
 ] as const
 
@@ -77,7 +93,7 @@ function checkAmounts(obj: Record<string, unknown>, where: string) {
 }
 
 function mockHttp(
-	def: ValidatedExtensionDef,
+	def: ValidatedHttpExtensionDef,
 	where: string,
 	res: unknown,
 ): ExtensionHttp {
@@ -98,6 +114,63 @@ function mockHttp(
 		},
 		postJson: async (p, body) => (check(p), JSON.stringify(body), clone()),
 	}
+}
+
+/**
+ * Strictly matches `(tool, input)` against `calls` after enforcing `def.mcp.free`.
+ * Any call not listed in `calls` fails immediately (proposal 2026-12-31 §9).
+ */
+function mockMcp(
+	def: ValidatedMcpExtensionDef,
+	where: string,
+	calls: readonly McpSampleCall[],
+): ExtensionMcp {
+	return async (tool, input = {}) => {
+		if (typeof tool !== 'string' || !def.mcp.free.has(tool)) {
+			throw new ExtensionAuthorError(
+				`Extension "${def.prefix}" ${where}: MCP tool "${String(tool)}" is not in mcp.free (allowed: ${def.mcp.freeList.join(', ') || 'none'}).`,
+			)
+		}
+		if (!isRecord(input)) {
+			throw new ExtensionAuthorError(
+				`Extension "${def.prefix}" ${where}: mcp("${tool}") input must be a plain object.`,
+			)
+		}
+		const want = canonical(input)
+		const hit = calls.find(
+			(entry) => entry.tool === tool && canonical(entry.input) === want,
+		)
+		if (!hit) {
+			const expected = calls
+				.map((c) => `${c.tool}(${JSON.stringify(c.input)})`)
+				.join(', ')
+			throw new Error(
+				`unexpected MCP call ${tool}(${JSON.stringify(input)}); sample only expects: ${expected || 'none'}`,
+			)
+		}
+		if ('error' in hit && typeof hit.error === 'string') {
+			throw new Error(hit.error)
+		}
+		return structuredClone(hit.value)
+	}
+}
+
+function mockPut(prefix: string): { put: ExtensionPut; urls: string[] } {
+	const urls: string[] = []
+	const put: ExtensionPut = async (url, _file, headers) => {
+		if (typeof url !== 'string' || !isSafePublicHttpsUrl(url)) {
+			throw new ExtensionAuthorError(
+				`Extension "${prefix}" upload() put() requires a public https:// URL (got ${JSON.stringify(url)}).`,
+			)
+		}
+		if (headers !== undefined && !isRecord(headers)) {
+			throw new ExtensionAuthorError(
+				`Extension "${prefix}" upload() put() headers must be an object of strings.`,
+			)
+		}
+		urls.push(url)
+	}
+	return { put, urls }
 }
 
 function fakeUploadFile(i: number): ExtensionUploadFile {
@@ -301,28 +374,40 @@ function checkSubmitOne(
 	try {
 		first = def.submit({ model: model.id, input: structuredClone(input) })
 		if (isPromiseLike(first))
-			return `${where}: submit() must be synchronous (not async) and return { path, json }; perform file uploads in upload(), not submit().`
+			return `${where}: submit() must be synchronous (not async); perform file uploads in upload(), not submit().`
 		second = def.submit({ model: model.id, input: structuredClone(input) })
 	} catch (e) {
 		return `${where}: threw ${msgOf(e)}.`
 	}
-	if (
-		!isRecord(first) ||
-		typeof first.path !== 'string' ||
-		!isRecord(first.json)
-	)
-		return `${where}: must return { path: string, json: object } (got ${describeGot(first)}).`
-	try {
-		resolveEndpointUrl(def.baseUrl, first.path, def.prefix, 'submit()')
-	} catch (e) {
-		return msgOf(e)
-			.replace(`Extension "${def.prefix}" `, '')
-			.replace(/^submit\(\):/u, `${where}:`)
+
+	let json: Record<string, unknown>
+	let prefixText = ''
+	if (def.transport === 'http') {
+		if (
+			!isRecord(first) ||
+			typeof first.path !== 'string' ||
+			!isRecord(first.json)
+		)
+			return `${where}: must return { path: string, json: object } (got ${describeGot(first)}).`
+		try {
+			resolveEndpointUrl(def.baseUrl, first.path, def.prefix, 'submit()')
+		} catch (e) {
+			return msgOf(e)
+				.replace(`Extension "${def.prefix}" `, '')
+				.replace(/^submit\(\):/u, `${where}:`)
+		}
+		json = first.json
+		prefixText = `${first.path}\n`
+	} else {
+		if (!isRecord(first))
+			return `${where}: must return a plain tool input object (got ${describeGot(first)}).`
+		json = first
 	}
+
 	if (
 		def.label !== undefined &&
-		Object.hasOwn(first.json, def.label) &&
-		first.json[def.label] !== undefined
+		Object.hasOwn(json, def.label) &&
+		json[def.label] !== undefined
 	)
 		return `${where}: must not set label field "${def.label}" in json; Pica writes the attempt id into "${def.label}" automatically.`
 	try {
@@ -331,7 +416,7 @@ function checkSubmitOne(
 	} catch (e) {
 		return `${where}: returned non-JSON value: ${msgOf(e)}.`
 	}
-	const combined = `${first.path}\n${JSON.stringify(first.json)}`
+	const combined = `${prefixText}${JSON.stringify(json)}`
 	if (secrets.some((s) => combined.includes(s)))
 		return `${where}: request path or json contains a secret. Send secrets only via headers().`
 	if (requiredFile) {
@@ -399,9 +484,11 @@ const matchFind = (items: unknown, label: string) =>
 			)
 		: null
 
-async function checkFindSample(
-	def: ValidatedExtensionDef,
-	sample: NonNullable<NonNullable<ValidatedExtensionDef['samples']>['find']>,
+async function checkHttpFindSample(
+	def: ValidatedHttpExtensionDef,
+	sample: NonNullable<
+		NonNullable<ValidatedHttpExtensionDef['samples']>['find']
+	>,
 ): Promise<string | null> {
 	const [a, b] = ['att_self_check_alpha', 'att_self_check_beta']
 	let hits = 0
@@ -491,8 +578,64 @@ async function expectKind(
 	return { ok: true, value: got }
 }
 
+const rewriteHttpUrls = (value: unknown, seq = { n: 0 }): unknown =>
+	mapStrings(value, (t) => {
+		if (!/^https?:\/\//iu.test(t)) return t
+		try {
+			const u = new URL(t)
+			u.searchParams.set('pica_refresh', `v2_${++seq.n}`)
+			return u.toString()
+		} catch {
+			return t
+		}
+	})
+
+function validatePollDoneValue(
+	value: Record<string, unknown>,
+	allowedUris: ReadonlySet<string>,
+):
+	| { ok: true; folded: ReturnType<typeof inspectPollData> }
+	| { ok: false; error: string } {
+	const amtErr = checkAmounts(value, 'poll() (sample "done")')
+	if (amtErr) return { ok: false, error: amtErr }
+	const folded = inspectPollData(value.data, allowedUris)
+	if (folded.unmarked.length > 0) {
+		const paths = folded.unmarked.map((p) => `"${p}"`).join(', ')
+		return {
+			ok: false,
+			error: `poll() (sample "done"): unmarked file/signed URL(s) at ${paths}. Wrap delivered files with output(url) from '@celados/pica/extension', or declare v.pipe(v.string(), v.url()) (JSON Schema format: 'uri') in model.output if a link is not a delivery.`,
+		}
+	}
+	if (folded.urls.length === 0) {
+		const extra = folded.anyUrls[0]
+			? ` (found raw URL at "${folded.anyUrls[0]}")`
+			: ''
+		return {
+			ok: false,
+			error: `poll() (sample "done"): returned no output() files${extra}. Wrap delivered file URLs in data with output(url) from '@celados/pica/extension'.`,
+		}
+	}
+	return { ok: true, folded }
+}
+
+function validatePollRefreshValue(
+	value: Record<string, unknown>,
+	doneFold: ReturnType<typeof inspectPollData>,
+	allowedUris: ReadonlySet<string>,
+): string | null {
+	const next = inspectPollData(value.data, allowedUris)
+	if (
+		next.urls.length !== doneFold.urls.length ||
+		next.shape !== doneFold.shape
+	)
+		return `poll() (sample "refresh"): re-poll changed file slots (got ${next.urls.length} file(s), expected ${doneFold.urls.length} at the same field paths).`
+	if (!next.urls.some((u, i) => u !== doneFold.urls[i]))
+		return 'poll() (sample "refresh"): re-poll returned identical file URLs even though the vendor returned fresh ones; do not cache or hardcode download URLs in poll().'
+	return null
+}
+
 /**
- * Runs the offline self-check for an extension using its own `samples`.
+ * Runs the offline self-check for an HTTP or MCP extension using its `samples`.
  * Zero network calls, no test framework, milliseconds.
  */
 export async function runExtensionSelfCheck(
@@ -530,7 +673,7 @@ export async function runExtensionSelfCheck(
 		}
 	}
 
-	if (def.headers) {
+	if (def.transport === 'http' && def.headers) {
 		await runTry('headers', 'headers()', () => {
 			const h = def.headers!(settings)
 			const bad = isRecord(h)
@@ -547,20 +690,38 @@ export async function runExtensionSelfCheck(
 	let uploadRef: unknown
 	let hasUploadRef = false
 	if (def.upload) {
-		if (def.samples?.upload === undefined) skip('upload')
-		else {
-			await runTry('upload', 'upload() (sample "upload")', async () => {
-				const ref = await def.upload!(fakeUploadFile(0), {
-					http: mockHttp(def, 'upload()', def.samples!.upload),
+		if (def.transport === 'http') {
+			if (def.samples?.upload === undefined) skip('upload')
+			else {
+				await runTry('upload', 'upload() (sample "upload")', async () => {
+					const ref = await def.upload!(fakeUploadFile(0), {
+						http: mockHttp(def, 'upload()', def.samples!.upload),
+					})
+					if (ref === undefined || ref === null)
+						return `upload() (sample "upload"): returned ${String(ref)}; return the uploaded file token/URL/object to put into submit().`
+					if (secrets.some((s) => (JSON.stringify(ref) ?? '').includes(s)))
+						return 'upload() (sample "upload"): returned value contains a secret.'
+					uploadRef = ref
+					hasUploadRef = true
+					return null
 				})
-				if (ref === undefined || ref === null)
-					return `upload() (sample "upload"): returned ${String(ref)}; return the uploaded file token/URL/object to put into submit().`
-				if (secrets.some((s) => (JSON.stringify(ref) ?? '').includes(s)))
-					return 'upload() (sample "upload"): returned value contains a secret.'
-				uploadRef = ref
-				hasUploadRef = true
-				return null
-			})
+			}
+		} else {
+			if (def.samples?.upload === undefined) skip('upload')
+			else {
+				await runTry('upload', 'upload() (sample "upload")', async () => {
+					const putMock = mockPut(def.prefix)
+					const ref = await def.upload!(fakeUploadFile(0), {
+						mcp: mockMcp(def, 'upload()', def.samples!.upload!),
+						put: putMock.put,
+					})
+					if (ref === undefined || ref === null)
+						return `upload() (sample "upload"): returned ${String(ref)}; return the uploaded file token/key to put into submit().`
+					uploadRef = ref
+					hasUploadRef = true
+					return null
+				})
+			}
 		}
 	}
 
@@ -603,176 +764,347 @@ export async function runExtensionSelfCheck(
 		)
 	}
 
-	const answerSamples = def.samples?.answer
 	const answerValid =
 		"answer() kinds are 'accepted', 'rejected', 'busy', or 'account'"
-	for (const kind of ANSWER_KINDS) {
-		const raw = answerSamples?.[kind]
-		const list: (ExtensionSampleResponse & { id?: string })[] =
-			raw === undefined ? [] : Array.isArray(raw) ? raw : [raw]
-		if (list.length === 0) {
-			skip(`answer.${kind}`)
-			continue
-		}
-		let allOk = true
-		for (let i = 0; i < list.length; i += 1) {
-			const s = list[i]!
-			const tag = list.length > 1 ? `${kind}[${i}]` : kind
-			const res = await expectKind(
-				`answer() (sample "${tag}")`,
-				kind,
-				answerValid,
-				() =>
-					def.answer({
-						status: s.status ?? 200,
-						body: structuredClone(s.body),
-					}),
-				kind !== 'accepted',
-			)
-			if (!res.ok) {
-				fail(`answer.${kind}`, res.error)
-				allOk = false
-			} else if (kind === 'accepted') {
-				const idErr =
-					typeof res.value.id !== 'string' || !res.value.id.trim()
-						? `answer() (sample "accepted"): returned { kind: 'accepted' } without a non-empty string id (got ${JSON.stringify(res.value.id)}). Return { kind: 'accepted', id: '<vendor-task-id>' }.`
-						: s.id !== undefined && res.value.id !== s.id
-							? `answer() (sample "accepted"): expected id ${JSON.stringify(s.id)} but got ${JSON.stringify(res.value.id)}.`
-							: null
-				if (idErr) {
-					fail('answer.accepted', idErr)
+	const pollValid =
+		"poll() kinds are 'waiting', 'done', 'failed', or 'no_answer'"
+	const allowedUris = collectOutputUriPaths(def.models)
+
+	if (def.transport === 'http') {
+		const answerSamples = def.samples?.answer
+		for (const kind of ANSWER_KINDS) {
+			const raw = answerSamples?.[kind]
+			const list: (ExtensionSampleResponse & { id?: string })[] =
+				raw === undefined ? [] : Array.isArray(raw) ? raw : [raw]
+			if (list.length === 0) {
+				skip(`answer.${kind}`)
+				continue
+			}
+			let allOk = true
+			for (let i = 0; i < list.length; i += 1) {
+				const s = list[i]!
+				const tag = list.length > 1 ? `${kind}[${i}]` : kind
+				const res = await expectKind(
+					`answer() (sample "${tag}")`,
+					kind,
+					answerValid,
+					() =>
+						def.answer({
+							status: s.status ?? 200,
+							body: structuredClone(s.body),
+						}),
+					kind !== 'accepted',
+				)
+				if (!res.ok) {
+					fail(`answer.${kind}`, res.error)
 					allOk = false
+				} else if (kind === 'accepted') {
+					const idErr =
+						typeof res.value.id !== 'string' || !res.value.id.trim()
+							? `answer() (sample "accepted"): returned { kind: 'accepted' } without a non-empty string id (got ${JSON.stringify(res.value.id)}). Return { kind: 'accepted', id: '<vendor-task-id>' }.`
+							: s.id !== undefined && res.value.id !== s.id
+								? `answer() (sample "accepted"): expected id ${JSON.stringify(s.id)} but got ${JSON.stringify(res.value.id)}.`
+								: null
+					if (idErr) {
+						fail('answer.accepted', idErr)
+						allOk = false
+					}
 				}
 			}
+			if (allOk) pass(`answer.${kind}`)
 		}
-		if (allOk) pass(`answer.${kind}`)
-	}
 
-	const pollSamples = def.samples?.poll
-	const taskId = answerSamples?.accepted?.id ?? 'sample_task_1'
-	const pollValid = "poll() kinds are 'waiting', 'done', or 'failed'"
-	for (const [key, expected, needMsg] of [
-		['waiting', 'waiting', false],
-		['failed', 'failed', true],
-		['expired', 'failed', true],
-	] as const) {
-		const body = pollSamples?.[key]
-		if (body === undefined) {
-			skip(`poll.${key}`)
-			continue
-		}
-		const res = await expectKind(
-			`poll() (sample "${key}")`,
-			expected,
-			pollValid,
-			() => def.poll({ id: taskId }, { http: mockHttp(def, 'poll()', body) }),
-			needMsg,
-		)
-		record(`poll.${key}`, res.ok ? null : res.error)
-	}
-
-	if (pollSamples?.done === undefined) {
-		skip('poll.done')
-		skip('poll.refresh')
-	} else {
-		const allowedUris = collectOutputUriPaths(def.models)
-		const res = await expectKind(
-			'poll() (sample "done")',
-			'done',
-			pollValid,
-			() =>
-				def.poll(
-					{ id: taskId },
-					{ http: mockHttp(def, 'poll()', pollSamples.done) },
-				),
-		)
-		let doneFold: ReturnType<typeof inspectPollData> | null = null
-		if (!res.ok) fail('poll.done', res.error)
-		else {
-			const amtErr = checkAmounts(res.value, 'poll() (sample "done")')
-			const folded = inspectPollData(res.value.data, allowedUris)
-			if (amtErr) fail('poll.done', amtErr)
-			else if (folded.unmarked.length > 0) {
-				const paths = folded.unmarked.map((p) => `"${p}"`).join(', ')
-				fail(
-					'poll.done',
-					`poll() (sample "done"): unmarked file/signed URL(s) at ${paths}. Wrap delivered files with output(url) from '@celados/pica/extension', or declare v.pipe(v.string(), v.url()) (JSON Schema format: 'uri') in model.output if a link is not a delivery.`,
-				)
-			} else if (folded.urls.length === 0) {
-				const extra = folded.anyUrls[0]
-					? ` (found raw URL at "${folded.anyUrls[0]}")`
-					: ''
-				fail(
-					'poll.done',
-					`poll() (sample "done"): returned no output() files${extra}. Wrap delivered file URLs in data with output(url) from '@celados/pica/extension'.`,
-				)
-			} else {
-				doneFold = folded
-				pass('poll.done')
+		const pollSamples = def.samples?.poll
+		const taskId = answerSamples?.accepted?.id ?? 'sample_task_1'
+		for (const [key, expected, needMsg] of [
+			['waiting', 'waiting', false],
+			['failed', 'failed', true],
+			['expired', 'failed', true],
+		] as const) {
+			const body = pollSamples?.[key]
+			if (body === undefined) {
+				skip(`poll.${key}`)
+				continue
 			}
+			const res = await expectKind(
+				`poll() (sample "${key}")`,
+				expected,
+				pollValid,
+				() => def.poll({ id: taskId }, { http: mockHttp(def, 'poll()', body) }),
+				needMsg,
+			)
+			record(`poll.${key}`, res.ok ? null : res.error)
 		}
-		if (!doneFold) skip('poll.refresh')
-		else {
-			let seq = 0
-			const refreshBody =
-				pollSamples.refreshed ??
-				mapStrings(pollSamples.done, (t) => {
-					if (!/^https?:\/\//iu.test(t)) return t
-					try {
-						const u = new URL(t)
-						u.searchParams.set('pica_refresh', `v2_${++seq}`)
-						return u.toString()
-					} catch {
-						return t
-					}
-				})
-			const r = await expectKind(
-				'poll() (sample "refresh")',
+
+		if (pollSamples?.done === undefined) {
+			skip('poll.done')
+			skip('poll.refresh')
+		} else {
+			const res = await expectKind(
+				'poll() (sample "done")',
 				'done',
 				pollValid,
 				() =>
 					def.poll(
 						{ id: taskId },
-						{ http: mockHttp(def, 'poll()', refreshBody) },
+						{ http: mockHttp(def, 'poll()', pollSamples.done) },
 					),
 			)
-			if (!r.ok) fail('poll.refresh', r.error)
+			let doneFold: ReturnType<typeof inspectPollData> | null = null
+			if (!res.ok) fail('poll.done', res.error)
 			else {
-				const next = inspectPollData(r.value.data, allowedUris)
-				record(
-					'poll.refresh',
-					next.urls.length !== doneFold.urls.length ||
-						next.shape !== doneFold.shape
-						? `poll() (sample "refresh"): re-poll changed file slots (got ${next.urls.length} file(s), expected ${doneFold.urls.length} at the same field paths).`
-						: !next.urls.some((u, i) => u !== doneFold.urls[i])
-							? 'poll() (sample "refresh"): re-poll returned identical file URLs even though the vendor returned fresh ones; do not cache or hardcode download URLs in poll().'
-							: null,
+				const checkDone = validatePollDoneValue(res.value, allowedUris)
+				if (!checkDone.ok) fail('poll.done', checkDone.error)
+				else {
+					doneFold = checkDone.folded
+					pass('poll.done')
+				}
+			}
+			if (!doneFold) skip('poll.refresh')
+			else {
+				const refreshBody =
+					pollSamples.refreshed ?? rewriteHttpUrls(pollSamples.done)
+				const r = await expectKind(
+					'poll() (sample "refresh")',
+					'done',
+					pollValid,
+					() =>
+						def.poll(
+							{ id: taskId },
+							{ http: mockHttp(def, 'poll()', refreshBody) },
+						),
 				)
+				if (!r.ok) fail('poll.refresh', r.error)
+				else
+					record(
+						'poll.refresh',
+						validatePollRefreshValue(r.value, doneFold, allowedUris),
+					)
 			}
 		}
-	}
 
-	if (def.samples?.find !== undefined && (!def.find || !def.label))
-		fail(
-			'find',
-			'samples.find was provided, but defineProvider is missing label or find(). Set label: "<request-field>" and find() so Pica writes the label and can recover lost answers.',
-		)
-	else if (def.find) {
-		if (!def.samples?.find) skip('find')
-		else record('find', await checkFindSample(def, def.samples.find))
-	}
+		if (def.samples?.find !== undefined && (!def.find || !def.label))
+			fail(
+				'find',
+				'samples.find was provided, but defineProvider is missing label or find(). Set label: "<request-field>" and find() so Pica writes the label and can recover lost answers.',
+			)
+		else if (def.find) {
+			if (!def.samples?.find) skip('find')
+			else record('find', await checkHttpFindSample(def, def.samples.find))
+		}
 
-	if (def.balance) {
-		if (def.samples?.balance === undefined) skip('balance')
-		else {
-			await runTry('balance', 'balance() (sample "balance")', async () => {
-				const got = await def.balance!({
-					http: mockHttp(def, 'balance()', def.samples!.balance),
+		if (def.balance) {
+			if (def.samples?.balance === undefined) skip('balance')
+			else {
+				await runTry('balance', 'balance() (sample "balance")', async () => {
+					const got = await def.balance!({
+						http: mockHttp(def, 'balance()', def.samples!.balance),
+					})
+					return !isRecord(got)
+						? `balance() (sample "balance"): must return an object { credits?, usd?, plan? } (got ${typeof got}).`
+						: checkAmounts(got, 'balance() (sample "balance")')
 				})
-				return !isRecord(got)
-					? `balance() (sample "balance"): must return an object { credits?, usd?, plan? } (got ${typeof got}).`
-					: checkAmounts(got, 'balance() (sample "balance")')
-			})
+			}
+		}
+	} else {
+		// MCP self-check: answer, poll (multi-step), lookup/find, balance.
+		const answerSamples = def.samples?.answer
+		for (const kind of ANSWER_KINDS) {
+			const raw = answerSamples?.[kind]
+			const list: (McpAnswerReply & { id?: string })[] =
+				raw === undefined ? [] : Array.isArray(raw) ? raw : [raw]
+			if (list.length === 0) {
+				skip(`answer.${kind}`)
+				continue
+			}
+			let allOk = true
+			for (let i = 0; i < list.length; i += 1) {
+				const s = list[i]!
+				const tag = list.length > 1 ? `${kind}[${i}]` : kind
+				const reply: McpAnswerReply = s.ok
+					? { ok: true, value: structuredClone(s.value) }
+					: { ok: false, message: s.message }
+				const res = await expectKind(
+					`answer() (sample "${tag}")`,
+					kind,
+					answerValid,
+					() => def.answer(reply),
+					kind !== 'accepted',
+				)
+				if (!res.ok) {
+					fail(`answer.${kind}`, res.error)
+					allOk = false
+				} else if (kind === 'accepted') {
+					const idErr =
+						typeof res.value.id !== 'string' || !res.value.id.trim()
+							? `answer() (sample "accepted"): returned { kind: 'accepted' } without a non-empty string id (got ${JSON.stringify(res.value.id)}).`
+							: s.id !== undefined && res.value.id !== s.id
+								? `answer() (sample "accepted"): expected id ${JSON.stringify(s.id)} but got ${JSON.stringify(res.value.id)}.`
+								: null
+					if (idErr) {
+						fail('answer.accepted', idErr)
+						allOk = false
+					}
+				}
+			}
+			if (allOk) pass(`answer.${kind}`)
+		}
+
+		const pollSamples = def.samples?.poll
+		for (const [key, expected, needMsg, optional] of [
+			['waiting', 'waiting', false, false],
+			['exporting', 'waiting', false, true],
+			['failed', 'failed', true, false],
+			['expired', 'failed', true, false],
+			['exportFailed', 'no_answer', true, true],
+		] as const) {
+			const sample = pollSamples?.[key]
+			if (!sample) {
+				if (!optional) skip(`poll.${key}`)
+				continue
+			}
+			const res = await expectKind(
+				`poll() (sample "${key}")`,
+				expected,
+				pollValid,
+				() =>
+					def.poll(
+						{ id: sample.id },
+						{ mcp: mockMcp(def, `poll() (${key})`, sample.calls) },
+					),
+				needMsg,
+			)
+			record(`poll.${key}`, res.ok ? null : res.error)
+		}
+
+		const doneSample = pollSamples?.done
+		if (!doneSample) {
+			skip('poll.done')
+			skip('poll.refresh')
+		} else {
+			const res = await expectKind(
+				'poll() (sample "done")',
+				'done',
+				pollValid,
+				() =>
+					def.poll(
+						{ id: doneSample.id },
+						{ mcp: mockMcp(def, 'poll() (done)', doneSample.calls) },
+					),
+			)
+			let doneFold: ReturnType<typeof inspectPollData> | null = null
+			if (!res.ok) fail('poll.done', res.error)
+			else {
+				const checkDone = validatePollDoneValue(res.value, allowedUris)
+				if (!checkDone.ok) fail('poll.done', checkDone.error)
+				else {
+					doneFold = checkDone.folded
+					pass('poll.done')
+				}
+			}
+			if (!doneFold) skip('poll.refresh')
+			else {
+				const seq = { n: 0 }
+				const refreshed = pollSamples.refreshed ?? {
+					id: doneSample.id,
+					calls: doneSample.calls.map((c) =>
+						'error' in c && c.error !== undefined
+							? c
+							: {
+									tool: c.tool,
+									input: c.input,
+									value: rewriteHttpUrls(c.value, seq),
+								},
+					),
+				}
+				const r = await expectKind(
+					'poll() (sample "refresh")',
+					'done',
+					pollValid,
+					() =>
+						def.poll(
+							{ id: refreshed.id },
+							{ mcp: mockMcp(def, 'poll() (refresh)', refreshed.calls) },
+						),
+				)
+				if (!r.ok) fail('poll.refresh', r.error)
+				else
+					record(
+						'poll.refresh',
+						validatePollRefreshValue(r.value, doneFold, allowedUris),
+					)
+			}
+		}
+
+		if (def.lookup) {
+			const foundSample = def.samples?.lookup?.found
+			if (!foundSample) skip('lookup.found')
+			else {
+				await runTry('lookup.found', 'lookup() (sample "found")', async () => {
+					const got = await def.lookup!(
+						{ label: foundSample.label, tool: foundSample.tool },
+						{ mcp: mockMcp(def, 'lookup() (found)', foundSample.calls) },
+					)
+					if (!isRecord(got) || got.id !== foundSample.id) {
+						return `lookup() (sample "found"): expected { id: ${JSON.stringify(foundSample.id)} } but got ${describeGot(got)}.`
+					}
+					return null
+				})
+			}
+			const missingSample = def.samples?.lookup?.missing
+			if (!missingSample) skip('lookup.missing')
+			else {
+				await runTry(
+					'lookup.missing',
+					'lookup() (sample "missing")',
+					async () => {
+						const got = await def.lookup!(
+							{ label: missingSample.label, tool: missingSample.tool },
+							{ mcp: mockMcp(def, 'lookup() (missing)', missingSample.calls) },
+						)
+						if (got !== null && got !== undefined) {
+							return `lookup() (sample "missing"): expected null/undefined when task is not found (or unconfirmed / wrong tool), got ${describeGot(got)}.`
+						}
+						return null
+					},
+				)
+			}
+		} else if (def.find) {
+			const findSample = def.samples?.find
+			if (!findSample) skip('find')
+			else {
+				await runTry('find', 'find() (sample "find")', async () => {
+					const items = await def.find!(
+						{ sentAt: new Date(0) },
+						{ mcp: mockMcp(def, 'find()', findSample.calls) },
+					)
+					const matched = matchFind(items, findSample.label)
+					if (!matched) {
+						return `find() (sample "find"): returned ${typeof items} instead of an array.`
+					}
+					if (matched.length !== 1) {
+						return `find() (sample "find"): expected 1 item matching label ${JSON.stringify(findSample.label)}, got ${matched.length}.`
+					}
+					if (findSample.id !== undefined && matched[0]!.id !== findSample.id) {
+						return `find() (sample "find"): expected id ${JSON.stringify(findSample.id)} but got ${JSON.stringify(matched[0]!.id)}.`
+					}
+					return null
+				})
+			}
+		}
+
+		if (def.balance) {
+			if (def.samples?.balance === undefined) skip('balance')
+			else {
+				await runTry('balance', 'balance() (sample "balance")', async () => {
+					const got = await def.balance!({
+						mcp: mockMcp(def, 'balance()', def.samples!.balance!),
+					})
+					return !isRecord(got)
+						? `balance() (sample "balance"): must return an object { credits?, usd?, plan? } (got ${typeof got}).`
+						: checkAmounts(got, 'balance() (sample "balance")')
+				})
+			}
 		}
 	}
 

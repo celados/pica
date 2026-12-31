@@ -7,6 +7,12 @@ import type {
 	ExtensionSampleResponse,
 	ExtensionSamples,
 	ExtensionSchema,
+	HttpExtensionDefinition,
+	McpAnswerReply,
+	McpExtensionDefinition,
+	McpExtensionSamples,
+	McpPollSample,
+	McpSampleCall,
 	SettingKind,
 } from '../docs/extension.d.ts'
 import type { Vendor, VendorAccount } from '../vendors/vendor.ts'
@@ -14,15 +20,20 @@ import type {
 	ExtensionAccountData,
 	ExtensionModelDef,
 	ValidatedExtensionDef,
-} from './adapter.ts'
+	ValidatedHttpExtensionDef,
+	ValidatedMcpExtensionDef,
+} from './shared.ts'
 
 import { ConfigError } from '../config/error.ts'
 import { Secret, Usd } from '../config/secret.ts'
 import { createExtensionVendor } from './adapter.ts'
 import { file, resolveModelSchema } from './schema.ts'
-import { SAMPLE_ANSWER_KEYS, SAMPLE_POLL_KEYS } from './self-check.ts'
+import {
+	MCP_SAMPLE_POLL_KEYS,
+	SAMPLE_ANSWER_KEYS,
+	SAMPLE_POLL_KEYS,
+} from './self-check.ts'
 
-export type { ExtensionDefinition }
 export { output } from './output.ts'
 export { file, v }
 
@@ -30,6 +41,8 @@ const EXTENSION_VENDOR = Symbol('pica.extension.vendor')
 const EXTENSION_ACCOUNT = Symbol('pica.extension.account')
 
 const PREFIX_RE = /^[a-z][a-z0-9-]*$/u
+const MCP_SERVER_RE = /^[a-z][A-Za-z0-9_]{0,47}$/u
+const MCP_TOOL_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/u
 const RESERVED_PREFIXES: ReadonlySet<string> = new Set(['fal', 'hf', 'pica'])
 const RESERVED_SETTINGS: ReadonlySet<string> = new Set([
 	'kind',
@@ -43,16 +56,31 @@ export const SETTING_KINDS_LIST: readonly SettingKind[] = [
 	'boolean',
 ]
 const SETTING_KINDS: ReadonlySet<string> = new Set(SETTING_KINDS_LIST)
-const SAMPLE_TOP_KEYS: ReadonlySet<string> = new Set([
+const HTTP_SAMPLE_TOP_KEYS: ReadonlySet<string> = new Set([
 	'upload',
 	'answer',
 	'poll',
 	'find',
 	'balance',
 ])
+const MCP_SAMPLE_TOP_KEYS: ReadonlySet<string> = new Set([
+	'upload',
+	'answer',
+	'poll',
+	'lookup',
+	'find',
+	'balance',
+])
 const SAMPLE_ANSWER_KEY_SET: ReadonlySet<string> = new Set(SAMPLE_ANSWER_KEYS)
 const SAMPLE_POLL_KEY_SET: ReadonlySet<string> = new Set(SAMPLE_POLL_KEYS)
+const MCP_SAMPLE_POLL_KEY_SET: ReadonlySet<string> = new Set(
+	MCP_SAMPLE_POLL_KEYS,
+)
 const ACCOUNT_NAME = v.pipe(v.string(), v.regex(/^[\w.-]+$/u))
+const MCP_ACCOUNT_NAME = v.pipe(
+	v.string(),
+	v.regex(/^[a-z0-9][a-z0-9._@-]{0,63}$/iu),
+)
 
 export type ExtensionAccount = ExtensionAccountData & {
 	readonly [EXTENSION_ACCOUNT]: true
@@ -63,20 +91,81 @@ function failDef(message: string): never {
 	throw new ConfigError(message)
 }
 
-function validateBaseUrl(raw: unknown, prefix: string): string {
+function validateHttpUrl(raw: unknown, prefix: string, field: string): string {
 	if (typeof raw !== 'string' || raw.trim().length === 0) {
-		failDef(`defineProvider(${prefix}): baseUrl must be an http(s) URL string`)
+		failDef(`defineProvider(${prefix}): ${field} must be an http(s) URL string`)
 	}
 	let parsed: URL
 	try {
 		parsed = new URL(raw)
 	} catch {
-		failDef(`defineProvider(${prefix}): baseUrl is not a valid URL`)
+		failDef(`defineProvider(${prefix}): ${field} is not a valid URL`)
 	}
 	if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-		failDef(`defineProvider(${prefix}): baseUrl must use http: or https:`)
+		failDef(`defineProvider(${prefix}): ${field} must use http: or https:`)
 	}
 	return parsed.toString().replace(/\/+$/u, '')
+}
+
+function validateMcpConfig(
+	raw: unknown,
+	prefix: string,
+): ValidatedMcpExtensionDef['mcp'] {
+	if (!isRecord(raw)) {
+		failDef(`defineProvider(${prefix}): mcp must be an object`)
+	}
+	const server = raw.server
+	if (typeof server !== 'string' || !MCP_SERVER_RE.test(server)) {
+		failDef(
+			`defineProvider(${prefix}): mcp.server must be a valid mcpx server identifier (e.g. "tripo")`,
+		)
+	}
+	const url = validateHttpUrl(raw.url, prefix, 'mcp.url')
+
+	if (!isRecord(raw.probe)) {
+		failDef(
+			`defineProvider(${prefix}): mcp.probe requires { tool: string, input?: object }`,
+		)
+	}
+	const probeTool = raw.probe.tool
+	if (typeof probeTool !== 'string' || !MCP_TOOL_RE.test(probeTool)) {
+		failDef(
+			`defineProvider(${prefix}): mcp.probe.tool must be a valid MCP tool name`,
+		)
+	}
+	if (raw.probe.input !== undefined && !isRecord(raw.probe.input)) {
+		failDef(
+			`defineProvider(${prefix}): mcp.probe.input must be a plain object when provided`,
+		)
+	}
+	const probeInput = isRecord(raw.probe.input) ? raw.probe.input : {}
+
+	if (!Array.isArray(raw.free)) {
+		failDef(
+			`defineProvider(${prefix}): mcp.free must be an array of free MCP tool names`,
+		)
+	}
+	const free = new Set<string>()
+	const freeList: string[] = []
+	for (const item of raw.free) {
+		if (typeof item !== 'string' || !MCP_TOOL_RE.test(item)) {
+			failDef(
+				`defineProvider(${prefix}): mcp.free entries must be valid MCP tool names (got ${JSON.stringify(item)})`,
+			)
+		}
+		if (!free.has(item)) {
+			free.add(item)
+			freeList.push(item)
+		}
+	}
+
+	return {
+		server,
+		url,
+		probe: { tool: probeTool, input: probeInput },
+		free,
+		freeList,
+	}
 }
 
 function validateDefinition(raw: unknown): ValidatedExtensionDef {
@@ -97,10 +186,41 @@ function validateDefinition(raw: unknown): ValidatedExtensionDef {
 	if (typeof raw.name !== 'string' || raw.name.trim().length === 0) {
 		failDef(`defineProvider(${prefix}): name must be a non-empty string`)
 	}
-	const baseUrl = validateBaseUrl(raw.baseUrl, prefix)
+
+	const hasBaseUrl = raw.baseUrl !== undefined
+	const hasMcp = raw.mcp !== undefined
+	if (hasBaseUrl && hasMcp) {
+		failDef(
+			`defineProvider(${prefix}): specify either baseUrl (HTTP) or mcp (MCP), not both`,
+		)
+	}
+	if (!hasBaseUrl && !hasMcp) {
+		failDef(
+			`defineProvider(${prefix}): specify either baseUrl (HTTP) or mcp (MCP)`,
+		)
+	}
+	const isMcp = hasMcp
+
+	if (isMcp) {
+		if (raw.headers !== undefined) {
+			failDef(
+				`defineProvider(${prefix}): headers() is only for HTTP extensions (not mcp)`,
+			)
+		}
+		if (raw.settings !== undefined) {
+			failDef(
+				`defineProvider(${prefix}): MCP extensions do not take settings or secrets (login belongs to mcpx)`,
+			)
+		}
+	}
+
+	const mcpConfig = isMcp ? validateMcpConfig(raw.mcp, prefix) : undefined
+	const baseUrl = isMcp
+		? undefined
+		: validateHttpUrl(raw.baseUrl, prefix, 'baseUrl')
 
 	const settings: Record<string, SettingKind> = {}
-	if (raw.settings !== undefined) {
+	if (!isMcp && raw.settings !== undefined) {
 		if (!isRecord(raw.settings)) {
 			failDef(`defineProvider(${prefix}): settings must be an object`)
 		}
@@ -119,7 +239,11 @@ function validateDefinition(raw: unknown): ValidatedExtensionDef {
 		}
 	}
 
-	if (raw.headers !== undefined && typeof raw.headers !== 'function') {
+	if (
+		!isMcp &&
+		raw.headers !== undefined &&
+		typeof raw.headers !== 'function'
+	) {
 		failDef(`defineProvider(${prefix}): headers must be a function`)
 	}
 	if (raw.upload !== undefined && typeof raw.upload !== 'function') {
@@ -130,7 +254,9 @@ function validateDefinition(raw: unknown): ValidatedExtensionDef {
 	}
 	if (raw.submit.constructor.name === 'AsyncFunction') {
 		failDef(
-			`defineProvider(${prefix}): submit() must be synchronous (not async) and return { path, json }; perform file uploads in upload(), not submit().`,
+			isMcp
+				? `defineProvider(${prefix}): submit() must be synchronous (not async) and return the tool arguments object; perform uploads in upload(), not submit().`
+				: `defineProvider(${prefix}): submit() must be synchronous (not async) and return { path, json }; perform file uploads in upload(), not submit().`,
 		)
 	}
 	if (typeof raw.answer !== 'function') {
@@ -141,6 +267,14 @@ function validateDefinition(raw: unknown): ValidatedExtensionDef {
 	}
 	if (raw.find !== undefined && typeof raw.find !== 'function') {
 		failDef(`defineProvider(${prefix}): find must be a function`)
+	}
+	if (raw.lookup !== undefined && typeof raw.lookup !== 'function') {
+		failDef(`defineProvider(${prefix}): lookup must be a function`)
+	}
+	if (raw.find !== undefined && raw.lookup !== undefined) {
+		failDef(
+			`defineProvider(${prefix}): specify either find() or lookup(), not both`,
+		)
 	}
 	if (raw.balance !== undefined && typeof raw.balance !== 'function') {
 		failDef(`defineProvider(${prefix}): balance must be a function`)
@@ -159,9 +293,13 @@ function validateDefinition(raw: unknown): ValidatedExtensionDef {
 		}
 		label = raw.label
 	}
-	if (raw.find !== undefined && label === undefined) {
+	if (
+		(raw.find !== undefined || raw.lookup !== undefined) &&
+		label === undefined
+	) {
+		const fn = raw.lookup !== undefined ? 'lookup()' : 'find()'
 		failDef(
-			`defineProvider(${prefix}): find() requires label (top-level request body field name, e.g. label: 'external_task_id') so Pica writes the attempt id into each request and can match it in find().`,
+			`defineProvider(${prefix}): ${fn} requires label (top-level request body field name, e.g. label: 'external_task_id') so Pica writes the attempt id into each request and can recover it.`,
 		)
 	}
 
@@ -196,6 +334,30 @@ function validateDefinition(raw: unknown): ValidatedExtensionDef {
 		if (typeof entry.task !== 'string' || entry.task.trim().length === 0) {
 			failDef(`defineProvider(${prefix}): model "${entry.id}" requires a task`)
 		}
+		let tool: string | undefined
+		if (isMcp) {
+			if (typeof entry.tool !== 'string' || !MCP_TOOL_RE.test(entry.tool)) {
+				failDef(
+					`defineProvider(${prefix}): MCP model "${entry.id}" requires a valid paid tool name`,
+				)
+			}
+			if (mcpConfig!.free.has(entry.tool)) {
+				failDef(
+					`defineProvider(${prefix}): paid tool "${entry.tool}" (model "${entry.id}") must not appear in mcp.free`,
+				)
+			}
+			if (mcpConfig!.probe.tool === entry.tool) {
+				failDef(
+					`defineProvider(${prefix}): mcp.probe.tool "${entry.tool}" must be a free read, not paid model "${entry.id}"'s tool`,
+				)
+			}
+			tool = entry.tool
+		} else if (entry.tool !== undefined) {
+			failDef(
+				`defineProvider(${prefix}): model "${entry.id}" tool is only valid on MCP extensions`,
+			)
+		}
+
 		const input = resolveModelSchema(entry.input, {
 			prefix,
 			modelId: entry.id,
@@ -225,6 +387,7 @@ function validateDefinition(raw: unknown): ValidatedExtensionDef {
 			description:
 				typeof entry.description === 'string' ? entry.description : '',
 			task: normalizeTask(entry.task),
+			...(tool !== undefined ? { tool } : {}),
 			input,
 			...(outputSchema ? { output: outputSchema } : {}),
 			...(entry.example ? { example: entry.example } : {}),
@@ -234,28 +397,68 @@ function validateDefinition(raw: unknown): ValidatedExtensionDef {
 		})
 	}
 
+	if (isMcp) {
+		const samples =
+			raw.samples !== undefined
+				? validateMcpSamples(raw.samples, prefix)
+				: undefined
+		return {
+			transport: 'mcp',
+			prefix,
+			name: raw.name.trim(),
+			settings: {},
+			mcp: mcpConfig!,
+			models,
+			...(raw.upload
+				? { upload: raw.upload as ValidatedMcpExtensionDef['upload'] }
+				: {}),
+			submit: raw.submit as ValidatedMcpExtensionDef['submit'],
+			...(label !== undefined ? { label } : {}),
+			answer: raw.answer as ValidatedMcpExtensionDef['answer'],
+			poll: raw.poll as ValidatedMcpExtensionDef['poll'],
+			...(raw.find
+				? { find: raw.find as ValidatedMcpExtensionDef['find'] }
+				: {}),
+			...(raw.lookup
+				? { lookup: raw.lookup as ValidatedMcpExtensionDef['lookup'] }
+				: {}),
+			...(raw.balance
+				? { balance: raw.balance as ValidatedMcpExtensionDef['balance'] }
+				: {}),
+			...(samples !== undefined ? { samples } : {}),
+		}
+	}
+
 	const samples =
-		raw.samples !== undefined ? validateSamples(raw.samples, prefix) : undefined
+		raw.samples !== undefined
+			? validateHttpSamples(raw.samples, prefix)
+			: undefined
 
 	return {
+		transport: 'http',
 		prefix,
 		name: raw.name.trim(),
 		settings,
-		baseUrl,
+		baseUrl: baseUrl!,
 		...(raw.headers
-			? { headers: raw.headers as ValidatedExtensionDef['headers'] }
+			? { headers: raw.headers as ValidatedHttpExtensionDef['headers'] }
 			: {}),
 		models,
 		...(raw.upload
-			? { upload: raw.upload as ValidatedExtensionDef['upload'] }
+			? { upload: raw.upload as ValidatedHttpExtensionDef['upload'] }
 			: {}),
-		submit: raw.submit as ValidatedExtensionDef['submit'],
+		submit: raw.submit as ValidatedHttpExtensionDef['submit'],
 		...(label !== undefined ? { label } : {}),
-		answer: raw.answer as ValidatedExtensionDef['answer'],
-		poll: raw.poll as ValidatedExtensionDef['poll'],
-		...(raw.find ? { find: raw.find as ValidatedExtensionDef['find'] } : {}),
+		answer: raw.answer as ValidatedHttpExtensionDef['answer'],
+		poll: raw.poll as ValidatedHttpExtensionDef['poll'],
+		...(raw.find
+			? { find: raw.find as ValidatedHttpExtensionDef['find'] }
+			: {}),
+		...(raw.lookup
+			? { lookup: raw.lookup as ValidatedHttpExtensionDef['lookup'] }
+			: {}),
 		...(raw.balance
-			? { balance: raw.balance as ValidatedExtensionDef['balance'] }
+			? { balance: raw.balance as ValidatedHttpExtensionDef['balance'] }
 			: {}),
 		...(samples !== undefined ? { samples } : {}),
 	}
@@ -288,12 +491,12 @@ function validateSampleResponse(
 	}
 }
 
-function validateSamples(raw: unknown, prefix: string): ExtensionSamples {
+function validateHttpSamples(raw: unknown, prefix: string): ExtensionSamples {
 	if (!isRecord(raw)) {
 		failDef(`defineProvider(${prefix}): samples must be an object`)
 	}
 	for (const key of Object.keys(raw)) {
-		if (!SAMPLE_TOP_KEYS.has(key)) {
+		if (!HTTP_SAMPLE_TOP_KEYS.has(key)) {
 			failDef(
 				`defineProvider(${prefix}): unknown samples key "${key}" (expected upload, answer, poll, find, or balance)`,
 			)
@@ -384,6 +587,235 @@ function validateSamples(raw: unknown, prefix: string): ExtensionSamples {
 	return out
 }
 
+function validateMcpSampleCalls(
+	raw: unknown,
+	where: string,
+): readonly McpSampleCall[] {
+	if (!Array.isArray(raw)) {
+		failDef(
+			`${where}: expected an array of { tool, input, value | error } call samples`,
+		)
+	}
+	return raw.map((item, i) => {
+		const at = `${where}[${i}]`
+		if (!isRecord(item) || typeof item.tool !== 'string' || !item.tool) {
+			failDef(`${at}: expected { tool: string, input: object, value | error }`)
+		}
+		if (!isRecord(item.input)) {
+			failDef(`${at}.input: expected a plain object`)
+		}
+		const hasValue = 'value' in item && item.value !== undefined
+		const hasError = 'error' in item && item.error !== undefined
+		if (hasValue === hasError) {
+			failDef(`${at}: provide either value or error (not both, not neither)`)
+		}
+		if (hasError && typeof item.error !== 'string') {
+			failDef(`${at}.error: expected a string`)
+		}
+		return hasError
+			? { tool: item.tool, input: item.input, error: item.error as string }
+			: { tool: item.tool, input: item.input, value: item.value }
+	})
+}
+
+function validateMcpAnswerReply(
+	raw: unknown,
+	where: string,
+	allowId: boolean,
+): McpAnswerReply & { id?: string } {
+	if (!isRecord(raw) || typeof raw.ok !== 'boolean') {
+		failDef(
+			`${where}: expected { ok: true, value } or { ok: false, message: string }`,
+		)
+	}
+	if (raw.ok) {
+		if (!('value' in raw)) {
+			failDef(`${where}: { ok: true } requires a value field`)
+		}
+		if (allowId && raw.id !== undefined && typeof raw.id !== 'string') {
+			failDef(`${where}.id: expected a string`)
+		}
+		return {
+			ok: true,
+			value: raw.value,
+			...(allowId && typeof raw.id === 'string' ? { id: raw.id } : {}),
+		}
+	}
+	if (typeof raw.message !== 'string') {
+		failDef(`${where}: { ok: false } requires a message string`)
+	}
+	return { ok: false, message: raw.message }
+}
+
+function validateMcpPollSample(raw: unknown, where: string): McpPollSample {
+	if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id) {
+		failDef(`${where}: expected { id: string, calls: [...] }`)
+	}
+	return {
+		id: raw.id,
+		calls: validateMcpSampleCalls(raw.calls, `${where}.calls`),
+	}
+}
+
+function validateMcpSamples(raw: unknown, prefix: string): McpExtensionSamples {
+	if (!isRecord(raw)) {
+		failDef(`defineProvider(${prefix}): samples must be an object`)
+	}
+	for (const key of Object.keys(raw)) {
+		if (!MCP_SAMPLE_TOP_KEYS.has(key)) {
+			failDef(
+				`defineProvider(${prefix}): unknown samples key "${key}" (expected upload, answer, poll, lookup, find, or balance)`,
+			)
+		}
+	}
+
+	const out: McpExtensionSamples = {}
+	if (raw.upload !== undefined) {
+		out.upload = validateMcpSampleCalls(
+			raw.upload,
+			`defineProvider(${prefix}): samples.upload`,
+		)
+	}
+	if (raw.balance !== undefined) {
+		out.balance = validateMcpSampleCalls(
+			raw.balance,
+			`defineProvider(${prefix}): samples.balance`,
+		)
+	}
+	if (raw.answer !== undefined) {
+		if (!isRecord(raw.answer)) {
+			failDef(`defineProvider(${prefix}): samples.answer must be an object`)
+		}
+		for (const key of Object.keys(raw.answer)) {
+			if (!SAMPLE_ANSWER_KEY_SET.has(key)) {
+				failDef(
+					`defineProvider(${prefix}): unknown samples.answer key "${key}" (expected accepted, rejected, busy, or account)`,
+				)
+			}
+		}
+		const ans: NonNullable<McpExtensionSamples['answer']> = {}
+		if (raw.answer.accepted !== undefined) {
+			ans.accepted = validateMcpAnswerReply(
+				raw.answer.accepted,
+				`defineProvider(${prefix}): samples.answer.accepted`,
+				true,
+			)
+		}
+		for (const kind of ['rejected', 'busy', 'account'] as const) {
+			const entry = raw.answer[kind]
+			if (entry === undefined) continue
+			const where = `defineProvider(${prefix}): samples.answer.${kind}`
+			if (Array.isArray(entry)) {
+				ans[kind] = entry.map((item, i) =>
+					validateMcpAnswerReply(item, `${where}[${i}]`, false),
+				)
+			} else {
+				ans[kind] = validateMcpAnswerReply(entry, where, false)
+			}
+		}
+		out.answer = ans
+	}
+	if (raw.poll !== undefined) {
+		if (!isRecord(raw.poll)) {
+			failDef(`defineProvider(${prefix}): samples.poll must be an object`)
+		}
+		for (const key of Object.keys(raw.poll)) {
+			if (!MCP_SAMPLE_POLL_KEY_SET.has(key)) {
+				failDef(
+					`defineProvider(${prefix}): unknown samples.poll key "${key}" (expected ${MCP_SAMPLE_POLL_KEYS.join(', ')})`,
+				)
+			}
+		}
+		const pollOut: NonNullable<McpExtensionSamples['poll']> = {}
+		for (const key of MCP_SAMPLE_POLL_KEYS) {
+			if (raw.poll[key] !== undefined) {
+				pollOut[key] = validateMcpPollSample(
+					raw.poll[key],
+					`defineProvider(${prefix}): samples.poll.${key}`,
+				)
+			}
+		}
+		out.poll = pollOut
+	}
+	if (raw.lookup !== undefined) {
+		if (!isRecord(raw.lookup)) {
+			failDef(`defineProvider(${prefix}): samples.lookup must be an object`)
+		}
+		for (const key of Object.keys(raw.lookup)) {
+			if (key !== 'found' && key !== 'missing') {
+				failDef(
+					`defineProvider(${prefix}): unknown samples.lookup key "${key}" (expected found or missing)`,
+				)
+			}
+		}
+		const lookupOut: NonNullable<McpExtensionSamples['lookup']> = {}
+		if (raw.lookup.found !== undefined) {
+			const f = raw.lookup.found
+			const where = `defineProvider(${prefix}): samples.lookup.found`
+			if (
+				!isRecord(f) ||
+				typeof f.label !== 'string' ||
+				!f.label ||
+				typeof f.tool !== 'string' ||
+				!f.tool ||
+				typeof f.id !== 'string' ||
+				!f.id
+			) {
+				failDef(
+					`${where}: expected { label: string, tool: string, id: string, calls: [...] }`,
+				)
+			}
+			lookupOut.found = {
+				label: f.label,
+				tool: f.tool,
+				id: f.id,
+				calls: validateMcpSampleCalls(f.calls, `${where}.calls`),
+			}
+		}
+		if (raw.lookup.missing !== undefined) {
+			const m = raw.lookup.missing
+			const where = `defineProvider(${prefix}): samples.lookup.missing`
+			if (
+				!isRecord(m) ||
+				typeof m.label !== 'string' ||
+				!m.label ||
+				typeof m.tool !== 'string' ||
+				!m.tool
+			) {
+				failDef(
+					`${where}: expected { label: string, tool: string, calls: [...] }`,
+				)
+			}
+			lookupOut.missing = {
+				label: m.label,
+				tool: m.tool,
+				calls: validateMcpSampleCalls(m.calls, `${where}.calls`),
+			}
+		}
+		out.lookup = lookupOut
+	}
+	if (raw.find !== undefined) {
+		const where = `defineProvider(${prefix}): samples.find`
+		if (
+			!isRecord(raw.find) ||
+			typeof raw.find.label !== 'string' ||
+			!raw.find.label
+		) {
+			failDef(`${where}: expected { label: string, id?: string, calls: [...] }`)
+		}
+		if (raw.find.id !== undefined && typeof raw.find.id !== 'string') {
+			failDef(`${where}.id: expected a string`)
+		}
+		out.find = {
+			label: raw.find.label,
+			...(typeof raw.find.id === 'string' ? { id: raw.find.id } : {}),
+			calls: validateMcpSampleCalls(raw.find.calls, `${where}.calls`),
+		}
+	}
+
+	return out
+}
+
 function schemaForSetting(kind: SettingKind): v.GenericSchema {
 	switch (kind) {
 		case 'secret':
@@ -402,23 +834,46 @@ function schemaForSetting(kind: SettingKind): v.GenericSchema {
 }
 
 /**
- * Defines a custom provider extension. Returns the function a user calls in
- * `pica.config.ts` (e.g. `tripo({ apiKey: 'latch://…', usdPerCredit: 0 })`).
+ * Defines a custom HTTP or MCP provider extension. Returns the function a user
+ * calls in `pica.config.ts`.
  */
 export function defineProvider<
 	const TModels extends readonly ExtensionSchema[],
->(definition: ExtensionDefinition<TModels>) {
+>(
+	definition: HttpExtensionDefinition<TModels>,
+): (raw?: Record<string, unknown>) => ExtensionAccount
+export function defineProvider<
+	const TModels extends readonly ExtensionSchema[],
+>(
+	definition: McpExtensionDefinition<TModels>,
+): (raw: { account: string; usdPerCredit?: number }) => ExtensionAccount
+export function defineProvider<
+	const TModels extends readonly ExtensionSchema[],
+>(
+	definition: ExtensionDefinition<TModels>,
+): (raw?: Record<string, unknown>) => ExtensionAccount
+export function defineProvider<
+	const TModels extends readonly ExtensionSchema[],
+>(
+	definition: ExtensionDefinition<TModels>,
+): (raw?: Record<string, unknown>) => ExtensionAccount {
 	const validated = validateDefinition(definition)
 
 	const settingEntries: Record<string, v.GenericSchema> = {}
 	for (const [key, kind] of Object.entries(validated.settings)) {
 		settingEntries[key] = schemaForSetting(kind)
 	}
-	const AccountSchema = v.strictObject({
-		account: v.optional(ACCOUNT_NAME, 'main'),
-		usdPerCredit: v.optional(Usd),
-		...settingEntries,
-	})
+	const AccountSchema =
+		validated.transport === 'mcp'
+			? v.strictObject({
+					account: MCP_ACCOUNT_NAME,
+					usdPerCredit: v.optional(Usd),
+				})
+			: v.strictObject({
+					account: v.optional(ACCOUNT_NAME, 'main'),
+					usdPerCredit: v.optional(Usd),
+					...settingEntries,
+				})
 
 	const asAccount = (account: VendorAccount): ExtensionAccountData => {
 		if (!isExtensionAccount(account) || account[EXTENSION_VENDOR] !== vendor) {

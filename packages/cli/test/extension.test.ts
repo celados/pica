@@ -23,17 +23,15 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import type { HttpExtensionDefinition } from '../src/docs/extension.d.ts'
+
 import { buildCatalogDbFile, writeCacheState } from '../src/catalog/cache.ts'
 import {
 	definePica,
 	parseLayer,
 	vendorsOfConfig,
 } from '../src/config/define.ts'
-import {
-	defineProvider,
-	output,
-	type ExtensionDefinition,
-} from '../src/extension/define.ts'
+import { defineProvider, output } from '../src/extension/define.ts'
 import { AddressMismatchError } from '../src/extension/errors.ts'
 import { LocalFiles } from '../src/files/local.ts'
 import { Ledger } from '../src/ledger/ledger.ts'
@@ -323,8 +321,8 @@ class FakeExtensionServer {
 
 function makeFakeExtensionDef(
 	baseUrl: string,
-	overrides: Partial<ExtensionDefinition> = {},
-): ExtensionDefinition {
+	overrides: Partial<Omit<HttpExtensionDefinition, 'lookup'>> = {},
+): HttpExtensionDefinition {
 	return {
 		prefix: 'mockext',
 		name: 'MockExt',
@@ -543,7 +541,7 @@ describe('extension adapter safeguards', () => {
 	})
 
 	function makeProvider(
-		overrides: Partial<ExtensionDefinition> = {},
+		overrides: Partial<Omit<HttpExtensionDefinition, 'lookup'>> = {},
 		accountOpts: Record<string, unknown> = {
 			apiKey: 'key-safeguard-secret',
 			usdPerCredit: 0.02,

@@ -672,36 +672,43 @@ const MUTANTS: Mutant[] = [
 		'a 5xx after the gate is retried as busy',
 		"return { kind: 'unknown', reason: `HTTP ${status}` }",
 		"return { kind: 'busy', message: `HTTP ${status}` }",
+		'cli/src/extension/http.ts',
 	),
 	extension(
 		'a broken connection after the gate is retried as busy',
-		"return { kind: 'unknown', reason: sanitize(error, secrets) }\n\t\t\t}\n\n\t\t\tconst status = response.status",
-		"return { kind: 'busy', message: sanitize(error, secrets) }\n\t\t\t}\n\n\t\t\tconst status = response.status",
+		"return { kind: 'unknown', reason: sanitize(error, secrets) }\n\t}\n\n\tconst status = response.status",
+		"return { kind: 'busy', message: sanitize(error, secrets) }\n\t}\n\n\tconst status = response.status",
+		'cli/src/extension/http.ts',
 	),
 	extension(
 		'something is awaited after the gate',
-		'turn.send(wire)\n\t\t\tconst responsePromise',
-		'turn.send(wire)\n\t\t\tawait null\n\t\t\tconst responsePromise',
+		'turn.send(wire)\n\tconst responsePromise',
+		'turn.send(wire)\n\tawait null\n\tconst responsePromise',
+		'cli/src/extension/http.ts',
 	),
 	extension(
 		'the end of a turn cuts off what was sent',
 		'const submitSignal = AbortSignal.timeout(SUBMIT_TIMEOUT_MS)',
 		'const submitSignal = turn.signal',
+		'cli/src/extension/http.ts',
 	),
 	extension(
 		'an unrecognised answer is treated as rejected',
-		"return { kind: 'unknown', reason: `Unrecognised response (HTTP ${status})` }",
-		"return { kind: 'rejected', message: `Unrecognised response (HTTP ${status})` }",
+		"return { kind: 'unknown', reason: `Unrecognised response (${context})` }",
+		"return { kind: 'rejected', message: `Unrecognised response (${context})` }",
+		'cli/src/extension/shared.ts',
 	),
 	extension(
 		'label is not compared by the base',
-		"if (\n\t\t\t\t\t\t\t\ttypeof item.label !== 'string' ||\n\t\t\t\t\t\t\t\titem.label !== expectedLabel\n\t\t\t\t\t\t\t)\n\t\t\t\t\t\t\t\tcontinue",
+		"if (typeof item.label !== 'string' || item.label !== expectedLabel) continue",
 		'void expectedLabel',
+		'cli/src/extension/shared.ts',
 	),
 	extension(
 		'ambiguous duplicate labels are claimed',
 		'return matches.length === 1 ? matches : []',
 		'return matches',
+		'cli/src/extension/shared.ts',
 	),
 	extension(
 		'caller-supplied label field is not refused',
@@ -710,8 +717,9 @@ const MUTANTS: Mutant[] = [
 	),
 	extension(
 		'service address is not compared on recovery',
-		"typeof wire.baseUrl === 'string' &&\n\t\t\t\t\t\t\twire.baseUrl !== def.baseUrl",
-		"false && typeof wire.baseUrl === 'string' && wire.baseUrl !== def.baseUrl",
+		"if (typeof wire.baseUrl === 'string' && wire.baseUrl !== def.baseUrl) {\n\t\tthrow new AddressMismatchError",
+		"if (false && typeof wire.baseUrl === 'string' && wire.baseUrl !== def.baseUrl) {\n\t\tthrow new AddressMismatchError",
+		'cli/src/extension/http.ts',
 	),
 	extension(
 		'pre-gate author error is retried as busy',
@@ -721,8 +729,9 @@ const MUTANTS: Mutant[] = [
 	),
 	extension(
 		'refused upload 4xx is retried as busy',
-		'error.status !== undefined &&\n\t\t\t\t\t\t\t\terror.status >= 400 &&\n\t\t\t\t\t\t\t\terror.status < 500 &&',
+		'error.status !== undefined &&\n\t\t\t\t\t\terror.status >= 400 &&\n\t\t\t\t\t\terror.status < 500 &&',
 		'false && error.status !== undefined && error.status >= 400 && error.status < 500 &&',
+		'cli/src/extension/http.ts',
 	),
 	mergedCatalog(
 		'the derived catalog copy is left behind',
@@ -744,7 +753,7 @@ const MUTANTS: Mutant[] = [
 	),
 	extensionCheck(
 		'skipped on the second account',
-		'cli/src/extension/adapter.ts',
+		'cli/src/extension/http.ts',
 		'await ensureSelfChecked()',
 		"if (account.account === 'main') await ensureSelfChecked()",
 	),
@@ -757,8 +766,8 @@ const MUTANTS: Mutant[] = [
 	extensionCheck(
 		'an unmarked file link in a result is not reported',
 		'cli/src/extension/self-check.ts',
-		'else if (folded.unmarked.length > 0) {',
-		'else if (false && folded.unmarked.length > 0) {',
+		'if (folded.unmarked.length > 0) {',
+		'if (false && folded.unmarked.length > 0) {',
 	),
 	extensionCheck(
 		'a second unmarked link is not reported',
