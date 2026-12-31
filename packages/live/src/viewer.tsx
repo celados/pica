@@ -1,4 +1,5 @@
 import { Button } from '@celados/glaze/button'
+import { IconRotateCcw } from '@celados/glaze/icons'
 import {
 	LightboxPortal,
 	LightboxBackdrop,
@@ -15,6 +16,7 @@ import {
 	SegmentedControl,
 	SegmentedControlItem,
 } from '@celados/glaze/segmented-control'
+import { isRecord } from '@celados/pica-core/pointer'
 import {
 	createMemo,
 	createSignal,
@@ -39,12 +41,16 @@ import {
 	type CardItem,
 } from './assets.ts'
 import { controls, type Controls } from './controls.ts'
+import { description } from './layout.ts'
 import { Actions, type Desk } from './review.tsx'
 import { Wax } from './wax.tsx'
-import { elapsed, file, model, price, t } from './words.ts'
+import { file, model, price, t, generation } from './words.ts'
 
 import './viewer.css'
 
+const Transport = lazy(async () => ({
+	default: (await import('./transport.tsx')).Transport,
+}))
 const Formats = lazy(async () => ({
 	default: (await import('./formats.tsx')).Formats,
 }))
@@ -57,6 +63,18 @@ export function poster(item: CardItem) {
 		!/(?:texture|base_color|normal_map|roughness|metallic)/iu.test(f.pointer)
 	return (
 		item.candidate?.attachments.find(image) ?? item.step.attachments.find(image)
+	)
+}
+export function Badge(props: { item: CardItem }) {
+	const type = () => kind(primary(props.item.candidate))
+	const count = () => props.item.candidate?.versions.length ?? 0
+	return (
+		<Show when={type() === 'model' || type() === 'video'}>
+			<span class="count">
+				{type() === 'model' ? '3D' : '▶'}
+				{count() > 1 ? ' · ' + count() : ''}
+			</span>
+		</Show>
 	)
 }
 function Source(props: { media: Output }) {
@@ -89,16 +107,29 @@ function Source(props: { media: Output }) {
 		</Show>
 	)
 }
+function fields(text: string) {
+	try {
+		const value: unknown = JSON.parse(text)
+		if (isRecord(value)) {
+			const entries = Object.entries(value)
+			if (entries.length && entries.every(([, v]) => typeof v !== 'object'))
+				return entries.map(([key, v]) => ({ key, value: String(v) }))
+		}
+	} catch {
+		/* Plain text is already presented on the stage. */
+	}
+	return null
+}
 function Details(props: { item: Item; media: Output | null; version: number }) {
 	const step = () => props.item.step
+	const extra = createMemo(() => fields(step().text ?? ''))
 	const attachments = () => [
 		...(props.item.candidate?.attachments ?? []),
 		...step().attachments,
 	]
 	return (
 		<aside class="details" data-ramka-no-pull="">
-			<h2>{step().title || model(step())}</h2>
-			<Show when={step().prompt && step().prompt !== step().title}>
+			<Show when={step().prompt}>
 				<p>{step().prompt}</p>
 			</Show>
 			<dl>
@@ -137,86 +168,46 @@ function Details(props: { item: Item; media: Output | null; version: number }) {
 				<h3>{t('附件', 'Attachments')}</h3>
 				<For each={attachments()} keyed={(m) => m.hash}>
 					{(m) => (
-						<div>
-							<span>{m().pointer}</span>
-							<Download media={m()} name={m().pointer} />
+						<div class="attachment">
+							<Show when={kind(m()) === 'image'}>
+								<img loading="lazy" src={file(m().hash)} alt="" />
+							</Show>
+							<div>
+								<span>{m().pointer.slice(1)}</span>
+								<Download media={m()} name={m().pointer} />
+							</div>
 						</div>
 					)}
 				</For>
 			</Show>
-			<Show when={step().text}>
-				<pre>{step().text}</pre>
+			<Show
+				when={
+					step().text &&
+					(props.media ||
+						step().text?.startsWith('{') ||
+						step().text?.startsWith('['))
+				}
+			>
+				<Show when={extra()} fallback={<pre>{step().text}</pre>}>
+					<For each={extra()} keyed={(f) => f.key}>
+						{(f) => (
+							<div>
+								<span>{f().key}</span>
+								<p>{f().value}</p>
+							</div>
+						)}
+					</For>
+				</Show>
 			</Show>
 		</aside>
 	)
 }
-function Transport(props: { c: Controls; video: boolean; frame: number }) {
-	const time = () => props.c.time()
-	return (
-		<div class="transport" data-ramka-no-pull="">
-			<Button
-				variant="ghost"
-				size="compact"
-				label={time().playing ? t('暂停', 'Pause') : t('播放', 'Play')}
-				onClick={() => props.c.toggle()}
-			/>
-			<time>{elapsed(time().time * 1000)}</time>
-			<input
-				type="range"
-				min="0"
-				max="1000"
-				aria-label={t('进度', 'Position')}
-				value={(1000 * time().time) / (time().length || 1)}
-				onInput={(e) =>
-					props.c.seek(
-						(e.currentTarget.valueAsNumber * time().length) / 1000,
-						time().playing,
-					)
-				}
-			/>
-			<time>{elapsed(time().length * 1000)}</time>
-			<Show when={props.video}>
-				<Button
-					variant="ghost"
-					size="compact"
-					label="‹"
-					aria-label={t('上一帧', 'Previous frame')}
-					onClick={() => props.c.seek(time().time - props.frame)}
-				/>
-				<Button
-					variant="ghost"
-					size="compact"
-					label="›"
-					aria-label={t('下一帧', 'Next frame')}
-					onClick={() => props.c.seek(time().time + props.frame)}
-				/>
-				<Button
-					variant="ghost"
-					size="compact"
-					label={props.c.muted() ? t('有声', 'Unmute') : t('静音', 'Mute')}
-					onClick={() => props.c.mute(!props.c.muted())}
-				/>
-			</Show>
-			<Button
-				variant={props.c.loop() ? 'secondary' : 'ghost'}
-				size="compact"
-				aria-pressed={props.c.loop() ? 'true' : 'false'}
-				label={t('循环', 'Loop')}
-				onClick={() => props.c.repeat(!props.c.loop())}
-			/>
-		</div>
-	)
-}
 function Toolbar(props: { c: Controls; model: boolean }) {
-	const zoom = () => (props.model ? props.c.pose().zoom : props.c.view().zoom)
 	const info = () => props.c.info()
-	function pixel() {
-		const img = document.querySelector<HTMLImageElement>(
-			'.pair[aria-current=true] img,[data-ramka-item][data-active] img',
-		)
-		if (img?.naturalWidth && img.clientWidth)
-			props.c.pan(0, 0, img.naturalWidth / img.clientWidth)
-	}
+	const scale = () => props.c.fit() * props.c.view().zoom
+	const native = () => Math.abs(scale() - 1) < 0.0001
+	const action = () =>
+		native() ? t('适合窗口', 'Fit to window') : t('原始大小', 'Actual pixels')
 	return (
 		<>
 			<Show when={props.model}>
@@ -266,13 +257,28 @@ function Toolbar(props: { c: Controls; model: boolean }) {
 				aria-label={t('缩小', 'Zoom out')}
 				onClick={() => props.c.zoom(0.8, props.model)}
 			/>
-			<Button
-				variant="ghost"
-				size="compact"
-				label={Math.round(zoom() * 100) + '%'}
-				aria-label={t('重置缩放', 'Reset zoom')}
-				onClick={() => props.c.zoom(0, props.model)}
-			/>
+			<Show
+				when={props.model}
+				fallback={
+					<Button
+						variant="ghost"
+						size="compact"
+						title={action()}
+						aria-label={action()}
+						label={Math.round(scale() * 100) + '%'}
+						onClick={() => props.c.pan(0, 0, native() ? 1 : 1 / props.c.fit())}
+					/>
+				}
+			>
+				<Button
+					variant="ghost"
+					size="compact"
+					leadingIcon={IconRotateCcw}
+					aria-label={t('复位', 'Reset view')}
+					title={t('复位 · 0', 'Reset view · 0')}
+					onClick={() => props.c.zoom(0, true)}
+				/>
+			</Show>
 			<Button
 				variant="ghost"
 				size="compact"
@@ -280,15 +286,6 @@ function Toolbar(props: { c: Controls; model: boolean }) {
 				aria-label={t('放大', 'Zoom in')}
 				onClick={() => props.c.zoom(1.25, props.model)}
 			/>
-			<Show when={!props.model}>
-				<Button
-					variant="ghost"
-					size="compact"
-					label="1:1"
-					aria-label={t('原始像素', 'Actual pixels')}
-					onClick={pixel}
-				/>
-			</Show>
 		</>
 	)
 }
@@ -299,6 +296,10 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 	const group = createMemo(() =>
 		props.list.filter((i) => i.group === item().group),
 	)
+	const siblings = createMemo(() => group().map((i) => i.step))
+	const diff = (i: Item) => description(i.step, siblings())
+	const boundary = (n: number) =>
+		n > 0 && props.list[n - 1]?.group !== props.list[n]?.group
 	const [compare, setCompare] = createSignal(false)
 	const [details, setDetails] = createSignal(
 		localStorage.getItem('pica-details') === 'open',
@@ -371,7 +372,11 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 			else return
 		} else if (key === 'i') inspect()
 		else if (key === 'n')
-			document.querySelector<HTMLButtonElement>('.decide .note')?.click()
+			document
+				.querySelector<HTMLButtonElement>(
+					comparing() ? '.pair[aria-current=true] .note' : '.bottom .note',
+				)
+				?.click()
 		else if ((key === 'p' || key === 'x') && !e.repeat)
 			props.desk.toggle(
 				target(step(), item().index),
@@ -384,6 +389,8 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 			(!(e.target instanceof HTMLButtonElement) || !!e.target.closest('.strip'))
 		)
 			c.toggle()
+		else if (key === 'm' && type() === 'video' && !e.repeat) c.mute(!c.muted())
+		else if (key === 'l' && playable() && !e.repeat) c.repeat(!c.loop())
 		else if ((key === ',' || key === '.') && type() === 'video')
 			c.seek(c.time().time + (key === '.' ? 1 : -1) * frame())
 		else if (['+', '=', '-', '0'].includes(key) && zoomable())
@@ -423,9 +430,11 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 			<header class="tools">
 				<b>
 					{title(item())}{' '}
-					<small>
-						{group().indexOf(item()) + 1} / {group().length}
-					</small>
+					<Show when={group().length > 1}>
+						<small>
+							{group().indexOf(item()) + 1} / {group().length}
+						</small>
+					</Show>
 				</b>
 				<div class="settings">
 					<Show when={(item().candidate?.versions.length ?? 0) > 1}>
@@ -489,7 +498,7 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 							<For each={props.list} keyed={(i) => i.id}>
 								{(i, n) => (
 									<LightboxSlide
-										class="slide"
+										class={boundary(n()) ? 'slide boundary' : 'slide'}
 										style={{ '--ratio': String(media(i())?.ratio ?? 1.65) }}
 									>
 										<LightboxItem itemId={i().id} index={n()}>
@@ -558,6 +567,9 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 											class="pair"
 											aria-current={item().id === i().id ? 'true' : 'false'}
 											onPointerDown={() => pick(i())}
+											onFocusIn={() => {
+												if (item().id !== i().id) pick(i())
+											}}
 										>
 											<div
 												class="pairMedia"
@@ -572,12 +584,30 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 												/>
 												<Wax id={i().id} mark={mark(i())} w={380} h={240} />
 											</div>
-											<button onClick={() => pick(i())}>
-												{n() + 1}　{title(i())}
-												{type() === 'audio' && item().id === i().id
-													? t(' · 正在听', ' · Listening')
-													: ''}
+											<button
+												class="pairLabel"
+												onClick={() => pick(i())}
+												title={diff(i())}
+											>
+												<b>{n() + 1}</b>
+												<Show when={diff(i())}>
+													<span>{diff(i())}</span>
+												</Show>
+												<Show when={type() === 'audio'}>
+													{item().id === i().id
+														? t('正在听', 'Listening')
+														: t('切换试听', 'Listen')}
+												</Show>
 											</button>
+											<div class="decide">
+												<Actions
+													desk={props.desk}
+													step={i().step}
+													target={target(i().step, i().index)}
+													large
+													candidate
+												/>
+											</div>
 										</div>
 									)}
 								</For>
@@ -586,47 +616,51 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 					</div>
 					<div class="bottom">
 						<Show when={playable()}>
-							<Transport
-								frame={frame()}
-								video={type() === 'video'}
-								c={session()}
-							/>
+							<Loading fallback={<div class="transport" />}>
+								<Transport
+									frame={frame()}
+									video={type() === 'video'}
+									c={session()}
+								/>
+							</Loading>
 						</Show>
-						<p class="caption">
-							{step().title || step().prompt.slice(0, 60)}{' '}
-							<span>
-								{price(step())}
-								{step().ended && step().started
-									? ' · ' + elapsed(step().ended! - step().started!)
-									: ''}
-								{modelView() && session().info().faces
-									? ' · ' +
-										session().info().faces.toLocaleString() +
-										t(' 面', ' faces')
-									: ''}
-							</span>
-						</p>
-						<div class="decide">
-							<Actions
-								desk={props.desk}
-								step={step()}
-								target={target(step(), item().index)}
-								large
-							/>
-							<Show when={props.desk.error()}>
-								<p role="alert">{props.desk.error()}</p>
-							</Show>
-						</div>
+						<Show when={!comparing()}>
+							<p class="caption">
+								<Show when={diff(item())}>
+									<span title={diff(item())}>{diff(item())}</span>
+								</Show>
+								<small>
+									{[
+										price(step()),
+										generation(step()),
+										modelView() && session().info().faces
+											? session().info().faces.toLocaleString() +
+												t(' 面', ' faces')
+											: '',
+									]
+										.filter(Boolean)
+										.join(' · ')}
+								</small>
+							</p>
+							<div class="decide">
+								<Actions
+									desk={props.desk}
+									step={step()}
+									target={target(step(), item().index)}
+									large
+									candidate={group().length > 1}
+								/>
+							</div>
+						</Show>
+						<Show when={props.desk.error()}>
+							<p role="alert">{props.desk.error()}</p>
+						</Show>
 						<Show when={props.list.length > 1}>
 							<nav class="strip" ref={strip} data-ramka-no-pull="">
 								<For each={props.list} keyed={(i) => i.id}>
 									{(i, n) => (
 										<button
-											class={{
-												boundary:
-													n() > 0 &&
-													props.list[n() - 1]?.step.id !== i().step.id,
-											}}
+											class={{ boundary: boundary(n()) }}
 											aria-label={title(i()) + ' ' + (n() + 1)}
 											aria-current={i().id === item().id ? 'true' : 'false'}
 											onClick={() => pick(i())}
@@ -637,6 +671,7 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 												small
 												text={i().step.text}
 											/>
+											<Badge item={i()} />
 											<Wax id={i().id} mark={mark(i())} w={60} h={40} />
 										</button>
 									)}

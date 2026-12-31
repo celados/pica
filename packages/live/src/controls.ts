@@ -28,6 +28,7 @@ type SessionState = {
 	}
 }
 export function controls(resume?: SessionState) {
+	const [fit, measure] = createSignal(1)
 	const [pose, setPose] = createSignal(resume?.pose ?? initialPose())
 	const [view, move] = createSignal(resume?.view ?? { zoom: 1, x: 0, y: 0 })
 	let position = resume?.position ?? { playing: false, time: 0, length: 0 }
@@ -50,9 +51,17 @@ export function controls(resume?: SessionState) {
 	}
 	function zoom(factor: number, model: boolean) {
 		const limit = (n: number) =>
-			Math.max(model ? 0.35 : 1, Math.min(model ? 6 : 16, n))
-		if (model) turn({ zoom: factor ? limit(pose().zoom * factor) : 1 })
-		else {
+			Math.max(
+				model ? 0.35 : Math.min(1, 1 / fit()),
+				Math.min(model ? 6 : Math.max(16, 1 / fit()), n),
+			)
+		if (model) {
+			if (factor) turn({ zoom: limit(pose().zoom * factor) })
+			else {
+				const { yaw, pitch, x, y, zoom } = initialPose()
+				turn({ yaw, pitch, x, y, zoom })
+			}
+		} else {
 			const v = view()
 			const zoom = factor ? limit(v.zoom * factor) : 1
 			pan((v.x * zoom) / v.zoom, (v.y * zoom) / v.zoom, zoom)
@@ -104,6 +113,8 @@ export function controls(resume?: SessionState) {
 			muted: muted(),
 			loop: loop(),
 		}),
+		fit,
+		measure,
 		connect,
 		seek,
 		toggle,

@@ -266,13 +266,13 @@
 		pointer-events: none;
 	}
 }
-.decide .act .pick {
+.decide .act.candidate .pick {
 	background: var(--solid);
 	color: var(--on-solid);
 	font-weight: 600;
 	flex: 1;
 }
-.decide .act .pick[aria-pressed='true'] {
+.decide .act.candidate .pick[aria-pressed='true'] {
 	background: var(--well);
 	color: var(--ink);
 }

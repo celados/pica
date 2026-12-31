@@ -1,3 +1,9 @@
+// Decide from metadata before fetching a whole recording into memory.
+export function canDrawWave(seconds: number, bytes: number | null) {
+	return (
+		seconds > 0 && seconds <= 1800 && bytes !== null && bytes <= 100_000_000
+	)
+}
 type Clip = EventTarget & {
 	currentTime: number
 	duration: number

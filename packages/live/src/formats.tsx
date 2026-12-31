@@ -1,4 +1,6 @@
+import { IconChevronDown } from '@celados/glaze/icons'
 import { Menu, MenuTrigger, MenuItem, MenuContent } from '@celados/glaze/menu'
+import { button } from '@celados/glaze/stylex/button'
 import { For } from 'solid-js'
 
 import type { Output } from './protocol.ts'
@@ -9,7 +11,10 @@ import { file, t } from './words.ts'
 export function Formats(props: { files: Output[] }) {
 	return (
 		<Menu>
-			<MenuTrigger>{t('下载格式', 'Download as')}　⌄</MenuTrigger>
+			<MenuTrigger {...button({ size: 'compact', variant: 'secondary' })}>
+				{t('下载格式', 'Download as')}
+				<IconChevronDown size={14} aria-hidden="true" />
+			</MenuTrigger>
 			<MenuContent aria-label={t('下载格式', 'Download as')}>
 				<For each={props.files} keyed={(m) => m.hash}>
 					{(m) => (

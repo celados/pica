@@ -49,6 +49,12 @@ function ratio(item: CardItem) {
 const units = (lane: CardItem[]) => lane.reduce((sum, s) => sum + ratio(s), 0)
 const width = (lane: CardItem[], height: number) =>
 	units(lane) * height + gap * (lane.length - 1)
+export function cardLabel(step: Step, group: Step[]) {
+	return (
+		description(step, group) ||
+		(group.length > 1 && !commonTitle(group) ? step.title : '')
+	)
+}
 function lanesOf(group: Group, parents: Set<string>, room: number) {
 	const { column } = group
 	const steps = group.steps.flatMap(cards)
@@ -132,7 +138,7 @@ export function layout(page: Pick<Snapshot, 'steps' | 'inputs'>, room: number) {
 				cx += w + gap
 			}
 			y +=
-				h + 79 + (group.steps.length > 1 && !commonTitle(group.steps) ? 24 : 0)
+				h + 79 + (group.steps.some((s) => cardLabel(s, group.steps)) ? 24 : 0)
 			bottom = Math.max(bottom, y - head)
 		}
 		x += sizes[i]! + columnGap
@@ -193,14 +199,12 @@ export function layout(page: Pick<Snapshot, 'steps' | 'inputs'>, room: number) {
 	}
 }
 
+/** Only what distinguishes this candidate. Full prompts belong in details. */
 export function description(step: Step, steps: Step[]) {
-	if (steps.length < 2 || !steps.every((s) => s.prompt === step.prompt))
-		return step.prompt
+	if (steps.length < 2) return ''
+	if (steps.some((s) => s.prompt !== step.prompt)) return step.prompt.trim()
 	const different = Object.entries(step.parameters).filter(([key, value]) =>
 		steps.some((s) => s.parameters[key] !== value),
 	)
-	return (
-		different.map(([key, value]) => key + ' ' + value).join(' · ') ||
-		(steps.every((s) => s.model === step.model) ? step.prompt : step.model)
-	)
+	return different.map(([key, value]) => key + ' ' + value).join(' · ')
 }

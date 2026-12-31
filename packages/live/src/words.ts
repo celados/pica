@@ -11,6 +11,12 @@ export const elapsed = (ms: number) => {
 	const seconds = Math.max(0, Math.floor(ms / 1000))
 	return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
 }
+export function generation(step: Step) {
+	if (step.reused || step.started === null || step.ended === null) return ''
+	const seconds = Math.max(0, Math.round((step.ended - step.started) / 1000))
+	if (!seconds) return t('用时不到 1 秒', 'Took <1 s')
+	return t('用时 ' + seconds + ' 秒', 'Took ' + seconds + ' s')
+}
 export function price(step: Step) {
 	if (step.state === 'failed')
 		return step.mayCharge

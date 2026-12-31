@@ -108,13 +108,13 @@ function shadow() {
 	canvas.width = canvas.height = 128
 	const ctx = canvas.getContext('2d')!
 	for (let i = 64; i > 0; i--) {
-		ctx.fillStyle = 'rgba(0,0,0,0.008)'
+		ctx.fillStyle = 'rgba(0,0,0,0.004)'
 		ctx.beginPath()
 		ctx.arc(64, 64, i, 0, 2 * Math.PI)
 		ctx.fill()
 	}
 	const plane = new Mesh(
-		new PlaneGeometry(2.3, 1.65),
+		new PlaneGeometry(1.42, 1.08),
 		new MeshBasicMaterial({
 			map: new CanvasTexture(canvas),
 			transparent: true,
@@ -229,6 +229,7 @@ export function present(options: {
 				scene.position.set(state.x, state.y, 0)
 				if (mode !== state.mode) {
 					mode = state.mode
+					shade.visible = mode !== 'wire'
 					for (const [mesh, material] of materials)
 						mesh.material =
 							mode === 'clay' ? clay : mode === 'wire' ? wire : material

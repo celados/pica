@@ -98,13 +98,28 @@ const segments = [
 	{ start: 6, text: '一阵风掠过松林。' },
 	{ start: 9, text: '远处，又一层白沫。' },
 ]
-const data = [
-	{
+type Row = {
+	title: string
+	model: string
+	result: unknown
+	parent?: number
+	pointer?: string
+	prompt?: string
+	seed?: number
+	statement?: number
+}
+const data: Row[] = [
+	...[
+		'松青的群山，日出时薄雾刚散。',
+		'赭红色的山脊，夕阳落在远处的岬角。用三层套色木刻表现退潮后的海湾，近景的礁石用深褐色，远处的山越过浅金色的雾，纸面保留细小的纤维和油墨不均的痕迹，画面上方留白。',
+		'灰蓝色的海岸，清晨第一束光越过山口。',
+	].map((prompt, i) => ({
 		title: '山海之间',
 		model: 'Woodcut',
-		result: { images },
-		prompt: '黎明的海岸，套色木刻，纸张保留细微颗粒。',
-	},
+		statement: 0,
+		result: { image: images[i] },
+		prompt,
+	})),
 	{ title: '潮汐印记', model: 'Vector', result: { image: svg } },
 	{
 		title: '听海',
@@ -125,26 +140,28 @@ const data = [
 		result: {
 			clips: video.map((v, i) => ({ video: v, last_frame: images[i] })),
 		},
-		parent: 1,
-		pointer: '/images/2',
+		parent: 3,
+		pointer: '/image',
 	},
-	{
+	...pottery.map((glb, i) => ({
 		title: '陶器习作',
 		model: 'Stoneware',
+		statement: 6,
+		seed: [17, 83][i],
+		prompt: '以远山的轮廓为釉色，做一只收口的陶瓶。',
 		result: {
-			objects: pottery.map((glb, i) => ({
-				model_urls: { glb, obj: asset('obj', '# clay ' + i + '\nv 0 0 0') },
-				model_glb: glb,
-			})),
+			model_urls: { glb, obj: asset('obj', '# clay ' + i + '\nv 0 0 0') },
+			model_glb: glb,
 		},
-		parent: 2,
-	},
+		parent: 4,
+		pointer: '/image',
+	})),
 	{
 		title: '海岸手记',
 		model: 'Manuscript',
 		result:
 			'潮退以后，石头的颜色才显出来。\n\n清晨五点，我们沿着旧堤向东走。太阳还藏在山的背面，水面像一块没有上釉的陶片。脚下偶尔响起一声轻响，是两枚贝壳被浪推到一起。\n\n回到窑边时，我试着把那几层山色留在瓶身上。',
-		parent: 3,
+		parent: 5,
 		pointer: '/songs/1/audio',
 	},
 	{ title: '分段', model: 'Transcript', result: { segments } },
@@ -162,23 +179,24 @@ const data = [
 		title: '图与文字',
 		model: 'Draft',
 		result: { image: images[2] },
-		statement: 9,
+		statement: 90,
 	},
 	{
 		title: '图与文字',
 		model: 'Draft',
 		result: '海风吹到了山的另一面。',
-		statement: 9,
+		statement: 90,
 	},
 	{
 		title: '附件与版本',
 		model: 'Studio',
+		prompt: '把潮退后的山色画在陶瓶上，釉面保留细小的砂点。',
 		result: {
 			model_glb: pottery[0],
 			model_urls: { glb: pottery[0], obj: asset('obj', '# vessel') },
 			animated_glb: pottery[1],
 			thumbnail: images[1],
-			description: '手绘釉色。',
+			description: '手绘釉色，深青叠在浅灰上。',
 		},
 	},
 	{
@@ -205,9 +223,9 @@ for (const [index, row] of data.entries()) {
 	const seq = index + 1
 	const params = {
 		prompt: row.prompt ?? row.title,
-		seed: 21,
+		seed: row.seed ?? 21,
 		reference:
-			index === 2
+			index === 4
 				? {
 						$source: { kind: 'file', from: '海风.wav' },
 						sha256: sounds[0]!.$file,

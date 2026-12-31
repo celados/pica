@@ -18,11 +18,11 @@ import type { Snapshot, Step } from './protocol.ts'
 import { Asset, preview } from './asset.tsx'
 import { cards, target, kind, type CardItem } from './assets.ts'
 import { commonTitle, candidateCount } from './choices.ts'
-import { description, layout } from './layout.ts'
+import { description, layout, cardLabel } from './layout.ts'
 import { Actions, createDesk, Handover, dropped, type Desk } from './review.tsx'
-import { Viewer, poster } from './viewer.tsx'
+import { Viewer, poster, Badge } from './viewer.tsx'
 import { Rough, Wax } from './wax.tsx'
-import { elapsed, model, price, t, usd, zh } from './words.ts'
+import { elapsed, generation, model, price, t, usd, zh } from './words.ts'
 
 import '@stylexjs/stylex/sheet.css'
 import './board.css'
@@ -107,6 +107,9 @@ function Card(props: {
 }) {
 	const s = () => props.step
 	const mark = () => target(s(), props.item.index)
+	const label = () => cardLabel(s(), props.group)
+	const ordinal = () =>
+		props.group.flatMap(cards).findIndex((c) => c.id === props.item.id) + 1
 	const media = () => preview(props.item.candidate)
 	const [playing, setPlaying] = createSignal(false)
 	const [duration, setDuration] = createSignal(0)
@@ -117,7 +120,7 @@ function Card(props: {
 					'没收到回执。可能已扣费，Pica 不会自动重发',
 					'Receipt missing. You may have been charged. Pica will not resend automatically.',
 				)
-			: (s().message ?? description(s(), props.group))
+			: (s().message ?? (description(s(), props.group) || s().prompt))
 	return (
 		<>
 			<div class="frame">
@@ -162,7 +165,8 @@ function Card(props: {
 								' · ' +
 								(s().title || s().prompt) +
 								' ' +
-								(props.item.index + 1)
+								ordinal() +
+								(label() ? ' · ' + label()!.slice(0, 50) : '')
 							}
 							onClick={() => surface.querySelector('audio')?.pause()}
 						>
@@ -177,9 +181,7 @@ function Card(props: {
 											setDuration(seconds)
 										}}
 									/>
-									<Show when={kind(media()) === 'video'}>
-										<span class="count">▶</span>
-									</Show>
+									<Badge item={props.item} />
 								</div>
 							)}
 						</LightboxTrigger>
@@ -207,12 +209,12 @@ function Card(props: {
 					h={props.h}
 				/>
 			</div>
-			<Show
-				when={props.group.length > 1 && !commonTitle(props.group) && s().title}
-			>
-				<p class="candidateName" title={s().title ?? ''}>
-					{s().title}
-				</p>
+			<Show when={s().state === 'done' && label()}>
+				{(label) => (
+					<p class="candidateName" title={label()}>
+						{label()}
+					</p>
+				)}
 			</Show>
 			<div class="cap">
 				<Show when={props.group.some((other) => other.model !== s().model)}>
@@ -223,10 +225,8 @@ function Card(props: {
 				<span class="c" title={s().reason ?? price(s())}>
 					{price(s())}
 				</span>
-				<Show
-					when={s().state === 'done' && !s().reused && s().ended && s().started}
-				>
-					<span class="c t">{elapsed(s().ended! - s().started!)}</span>
+				<Show when={s().state === 'done' && generation(s())}>
+					<span class="c t">{generation(s())}</span>
 				</Show>
 			</div>
 			<Actions

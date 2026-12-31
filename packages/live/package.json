@@ -6,7 +6,7 @@
 		"build": "vp build"
 	},
 	"dependencies": {
-		"@celados/glaze": "^4.1.1",
+		"@celados/glaze": "^4.1.2",
 		"@celados/pica-core": "workspace:*",
 		"@solidjs/web": "^2.0.6",
 		"@stylexjs/stylex": "npm:@celados/stylex@^1.0.1",

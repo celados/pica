@@ -131,3 +131,12 @@ test('a note, a drop and a pick in a different group all leave the choice open',
 		0,
 	)
 })
+
+test('captions show only the difference, with the prompt taking precedence', () => {
+	const a = step('1', 1),
+		b = step('2', 1)
+	expect(description(a, [a])).toBe('')
+	expect(description(a, [a, { ...a, model: 'other' }])).toBe('')
+	expect(description(a, [a, b])).toBe('seed 1')
+	expect(description(a, [a, { ...b, prompt: 'sea' }])).toBe(a.prompt)
+})

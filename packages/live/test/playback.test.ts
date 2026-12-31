@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test'
 
-import { synchronize } from '../src/playback.ts'
+import { synchronize, canDrawWave } from '../src/playback.ts'
 
 function clip(duration: number) {
 	return Object.assign(new EventTarget(), {
@@ -72,4 +72,12 @@ test('a non-looping clock holds the end and never publishes after disposal', () 
 	track.dispatchEvent(new Event('timeupdate'))
 	track.dispatchEvent(new Event('ended'))
 	expect(reports).toEqual([true, false])
+})
+
+test('waveform decoding needs a known size and duration within both budgets', () => {
+	expect(canDrawWave(1800, 100_000_000)).toBeTrue()
+	for (const seconds of [0, 1801, Infinity, NaN])
+		expect(canDrawWave(seconds, 1)).toBeFalse()
+	expect(canDrawWave(1, 100_000_001)).toBeFalse()
+	expect(canDrawWave(1, null)).toBeFalse()
 })

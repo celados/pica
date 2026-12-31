@@ -106,7 +106,7 @@
 	min-width: 0;
 	overflow: auto;
 	scrollbar-width: none;
-	padding: 4px;
+	padding: 7px;
 }
 .tools button,
 .transport button {
@@ -168,6 +168,9 @@
 	min-width: 0;
 	padding: 8px 0;
 }
+.slide.boundary {
+	margin-inline-start: clamp(20px, 4vw, 68px);
+}
 .slide [data-ramka-item] {
 	display: grid;
 	place-items: center;
@@ -221,16 +224,21 @@
 	gap: 10px;
 }
 .caption {
+	display: flex;
+	align-items: baseline;
+	gap: 14px;
+	max-width: min(100%, 70ch);
 	line-height: 22px;
 	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	max-width: 100%;
 }
 .caption span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.caption small {
 	color: var(--soft);
-	margin-left: 10px;
 	font-size: 13px;
+	flex: none;
 }
 .decide {
 	display: flex;
@@ -307,9 +315,19 @@
 	gap: 14px;
 	overflow-wrap: anywhere;
 }
-.details h2 {
-	font-size: 17px;
-	font-weight: 550;
+.attachment {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+.attachment img {
+	width: 56px;
+	height: 48px;
+	object-fit: cover;
+	border-radius: 4px;
+}
+.attachment > div {
+	min-width: 0;
 }
 .details h3 {
 	margin: 8px 0 0;
@@ -368,9 +386,13 @@ canvas,
 	object-fit: contain;
 }
 .picture img {
+	user-select: none;
+}
+[data-active] .picture img,
+.pairMedia .picture img,
+.surface .picture img {
 	background-color: var(--table);
 	background-image: url("data:image/svg+xml,%3Csvg width='20' height='20' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath fill='%23888888' fill-opacity='.09' d='M0 0h10v10H0zM10 10h10v10H10z'/%3E%3C/svg%3E");
-	user-select: none;
 }
 .picture[data-ramka-no-pull],
 .gallery canvas {
@@ -460,7 +482,24 @@ canvas,
 .surface .sound {
 	padding-bottom: 7px;
 }
+.wave.plain {
+	display: grid;
+	place-items: center;
+	height: 24px;
+}
+.wave.plain input,
+.wave progress {
+	width: 100%;
+	opacity: 1;
+	accent-color: var(--ink);
+	cursor: pointer;
+}
+.wave progress {
+	height: 4px;
+}
 .transport {
+	justify-content: center;
+	min-height: 32px;
 	width: min(680px, 100%);
 	font-size: 12px;
 	gap: 8px;
@@ -492,27 +531,29 @@ canvas,
 	height: 100%;
 }
 .prose .line {
-	display: flex;
-	gap: 24px;
+	display: grid;
+	grid-template-columns: 6ch minmax(0, 1fr);
+	gap: 16px;
 	padding: 5px 0;
+	text-align: left;
 }
 .line time,
 .line button {
-	font: 13px/2.8 system-ui;
+	font: 13px/2.6 system-ui;
+	text-align: right;
 	color: var(--soft);
+	white-space: nowrap;
 }
 .lyrics {
 	max-height: 34%;
-	text-align: center;
+	width: fit-content;
+	max-width: 100%;
 	padding: 0;
 	color: var(--soft);
 	font-size: 17px;
 }
 .lyrics:empty {
 	display: none;
-}
-.lyrics .line {
-	justify-content: center;
 }
 .lyrics .singing {
 	color: var(--ink);
@@ -524,13 +565,35 @@ canvas,
 		'Songti SC',
 		serif;
 	overflow: hidden;
-	padding: 12px 14px 40px;
+	padding: 12px 14px;
 }
-.surface .line {
-	gap: 8px;
+.excerpt {
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	white-space: normal;
+	line-height: 1.45;
+	text-align: left;
 }
-.surface .line time {
-	display: none;
+.strip .asset-state strong,
+.pin .asset-state strong {
+	max-width: 100%;
+	padding-inline: 3px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.strip .count {
+	bottom: 2px;
+	right: 2px;
+	padding: 1px 3px;
+	border-radius: 3px;
+	font: 500 9px/1.1 system-ui;
+}
+.settings [data-slot='segmented-control-item']:focus-visible {
+	outline-offset: -2px;
+	outline-color: var(--ink);
 }
 .comparison {
 	position: absolute;
@@ -545,7 +608,8 @@ canvas,
 	min-width: 190px;
 	min-height: 0;
 	display: grid;
-	grid-template-rows: minmax(0, 1fr) 34px;
+	grid-template-columns: minmax(0, 1fr);
+	grid-template-rows: minmax(0, 1fr) 42px auto;
 	justify-items: center;
 	align-items: center;
 }
@@ -562,31 +626,77 @@ canvas,
 	max-height: 100%;
 }
 .pair:has(.picture) {
-	grid-template-rows: auto 34px;
+	grid-template-rows: auto 42px auto;
 	align-content: center;
 }
-.pair > button {
+.pairLabel {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	max-width: 100%;
 	color: var(--soft);
 	font-size: 13px;
-	margin-top: 8px;
+	white-space: nowrap;
 }
-.pair[aria-current='true'] > button {
+.pairLabel span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.pairLabel b {
+	font-weight: 500;
+}
+.pair[aria-current='true'] .pairLabel {
 	color: var(--ink);
-	font-weight: 600;
+}
+.pair[aria-current='true'] .pairLabel b {
 	text-decoration: underline;
-	text-underline-offset: 6px;
+	text-underline-offset: 5px;
+}
+.pair .decide {
+	min-width: 0;
+}
+.pair .decide .act button {
+	font-size: 13px;
+	min-width: 0;
+	padding: 5px 9px;
+}
+.pair .decide .act.candidate .pick {
+	background: var(--table);
+	color: var(--ink);
+	font-weight: 500;
+}
+.pair .decide .act.candidate .pick:hover,
+.pair .decide .act.candidate .pick[aria-pressed='true'] {
+	background: var(--well);
 }
 .tracks {
 	flex-direction: column;
 	gap: 10px;
+	align-items: center;
 }
 .tracks .pair {
-	min-height: 170px;
+	width: min(1024px, 100%);
+	min-height: 182px;
+	grid-template-rows: 34px minmax(0, 1fr) auto;
+}
+.tracks .pairLabel {
+	grid-row: 1;
+	justify-self: start;
+	margin-left: 7%;
+}
+.tracks .pairMedia {
+	grid-row: 2;
+}
+.tracks .sound {
+	gap: 8px;
+}
+.tracks .decide {
+	grid-row: 3;
 }
 .tracks .pair + .pair {
 	border-top: 1px solid var(--line);
 }
-.tracks .wave {
+.tracks .wave:not(.plain) {
 	height: 45%;
 }
 .tracks .lyrics {
@@ -598,16 +708,12 @@ canvas,
 }
 .details > button {
 	align-self: start;
-	color: var(--ink);
-	padding: 7px 12px;
-	background: var(--card);
-	border-radius: 6px;
 }
 .slide [data-ramka-item]:not([data-active]) .large {
 	pointer-events: none;
 }
 .pin .wave,
-.strip .wave {
+.strip .wave:not(.plain) {
 	height: 60%;
 }
 .tracks .pair:not([aria-current='true']) .sound {
@@ -674,14 +780,24 @@ canvas,
 		padding: 8px 10px;
 		gap: 8px;
 	}
+	.pair .decide .act button {
+		padding-inline: 4px;
+		font-size: 12px;
+	}
+	.pair .act {
+		gap: 3px;
+	}
+	.tracks .pairLabel {
+		margin-left: 3%;
+	}
 	.pair {
-		min-width: 142px;
+		min-width: 176px;
 	}
 	.transport {
 		gap: 2px;
 	}
 	.transport button {
-		padding-inline: 6px;
+		padding-inline: 3px;
 		min-width: 24px;
 	}
 	.prose {
@@ -704,7 +820,7 @@ canvas,
 	-webkit-user-select: text;
 }
 .strip .boundary {
-	margin-left: 16px;
+	margin-left: 22px;
 }
 .adjustments {
 	display: contents;

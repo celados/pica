@@ -12,8 +12,9 @@ import type { Media, Candidate } from './protocol.ts'
 
 import { format, kind, gltf } from './assets.ts'
 import { calm, initialPose, type Controls, type ModelInfo } from './controls.ts'
+import { canDrawWave } from './playback.ts'
 import { Prose } from './prose.tsx'
-import { file, t } from './words.ts'
+import { file, t, elapsed } from './words.ts'
 
 type Props = {
 	media: Media | null
@@ -73,6 +74,27 @@ export function Download(props: { media: Media; name?: string }) {
 	)
 }
 function Picture(props: View) {
+	let img!: HTMLImageElement
+	const active = createMemo(() => (props.selected ? props.controls : undefined))
+	createEffect(active, (c) => {
+		if (!c) return
+		function measure() {
+			if (img.naturalWidth && img.clientWidth && img.clientHeight)
+				c?.measure(
+					Math.min(
+						img.clientWidth / img.naturalWidth,
+						img.clientHeight / img.naturalHeight,
+					),
+				)
+		}
+		const observer = new ResizeObserver(measure)
+		observer.observe(img)
+		img.addEventListener('load', measure)
+		return () => {
+			observer.disconnect()
+			img.removeEventListener('load', measure)
+		}
+	})
 	const state = () => props.controls?.view()
 	let start: { x: number; y: number } | undefined
 	const zoom = (factor: number) => props.controls?.zoom(factor, false)
@@ -108,6 +130,7 @@ function Picture(props: View) {
 			}}
 		>
 			<img
+				ref={img}
 				draggable="false"
 				src={file(props.media.hash)}
 				alt=""
@@ -248,22 +271,29 @@ function Clip(props: View) {
 				: broken,
 		)
 	}
-	onSettled(() => {
-		if (!audio()) return
-		const stop = new AbortController()
+	const stop = new AbortController()
+	function prepare() {
+		loaded(true)
+		report()
+		if (!canDrawWave(clip.duration, props.media.bytes)) {
+			props.status('')
+			return
+		}
 		void waveform(props.media.hash, stop.signal)
 			.then((path) => {
-				if (!stop.signal.aborted) {
-					setWave(path)
-					props.status('')
-				}
+				if (!stop.signal.aborted) setWave(path)
 			})
 			.catch(() => {
-				if (!stop.signal.aborted) props.status(broken)
+				/* A playable codec may lack an offline decoder. */
 			})
-		return () => stop.abort()
+			.finally(() => {
+				if (!stop.signal.aborted && !clip.error) props.status('')
+			})
+	}
+	onSettled(() => () => {
+		stop.abort()
+		clip.pause()
 	})
-	onSettled(() => () => clip.pause())
 	const fill = () =>
 		ready() ? Math.min(1, position() / clip.duration) * 100 + '%' : '0%'
 	return (
@@ -292,31 +322,37 @@ function Clip(props: View) {
 				}}
 				src={file(props.media.hash)}
 				preload="metadata"
-				onLoadedMetadata={() => {
-					loaded(true)
-					report()
-				}}
+				onLoadedMetadata={prepare}
 				onError={failed}
 				onTimeUpdate={() => setProgress(clip.currentTime)}
 				onPlay={report}
 				onPause={report}
 			/>
 			<div class="sound">
-				<div class="wave" data-ramka-no-pull="">
-					<svg
-						viewBox="0 0 1024 180"
-						preserveAspectRatio="none"
-						aria-hidden="true"
+				<div class={{ wave: true, plain: !wave() }} data-ramka-no-pull="">
+					<Show
+						when={wave()}
+						fallback={
+							<Show when={!props.controls}>
+								<progress value={parseFloat(fill())} max="100" />
+							</Show>
+						}
 					>
-						<path d={wave()} stroke="var(--edge)" />
-						<path
-							d={wave()}
-							stroke="var(--ink)"
-							style={{
-								'clip-path': `inset(0 ${100 - parseFloat(fill())}% 0 0)`,
-							}}
-						/>
-					</svg>
+						<svg
+							viewBox="0 0 1024 180"
+							preserveAspectRatio="none"
+							aria-hidden="true"
+						>
+							<path d={wave()} stroke="var(--edge)" />
+							<path
+								d={wave()}
+								stroke="var(--ink)"
+								style={{
+									'clip-path': `inset(0 ${100 - parseFloat(fill())}% 0 0)`,
+								}}
+							/>
+						</svg>
+					</Show>
 					<Show when={props.controls}>
 						<input
 							aria-label={t('从这里播放', 'Play from here')}
@@ -324,6 +360,7 @@ function Clip(props: View) {
 							min="0"
 							max="1000"
 							value={parseFloat(fill()) * 10}
+							aria-valuetext={elapsed(position() * 1000)}
 							onInput={(e) =>
 								props.controls?.seek(
 									(e.currentTarget.valueAsNumber * clip.duration) / 1000,
@@ -331,7 +368,9 @@ function Clip(props: View) {
 								)
 							}
 						/>
-						<i style={{ left: fill() }} />
+						<Show when={wave()}>
+							<i style={{ left: fill() }} />
+						</Show>
 					</Show>
 				</div>
 				<Show when={props.controls && props.text}>
@@ -352,7 +391,7 @@ async function waveform(hash: string, signal: AbortSignal) {
 	const known = waves.get(hash)
 	if (known) return known
 	const response = await fetch(file(hash), { signal })
-	const audio = await new OfflineAudioContext(1, 1, 12000).decodeAudioData(
+	const audio = await new OfflineAudioContext(1, 1, 8000).decodeAudioData(
 		await response.arrayBuffer(),
 	)
 	const data = audio.getChannelData(0)
@@ -539,7 +578,7 @@ function TextFile(props: View) {
 			})
 		return () => stop.abort()
 	})
-	return <Prose text={body()} />
+	return <Prose text={body()} compact={!props.controls} />
 }
 
 function FileView(props: Props & { media: Media }) {
@@ -571,7 +610,9 @@ function FileView(props: Props & { media: Media }) {
 					role="status"
 					data-failed={message() !== loading ? '' : undefined}
 				>
-					<strong>{size(props.media)}</strong>
+					<strong title={size(props.media)}>
+						{props.small ? format(props.media) : size(props.media)}
+					</strong>
 					<Show when={!props.small}>
 						<span>{message()}</span>
 					</Show>
@@ -591,7 +632,7 @@ export function Asset(props: Props) {
 		<Show
 			when={media()?.hash}
 			keyed
-			fallback={<Prose text={props.text ?? ''} />}
+			fallback={<Prose text={props.text ?? ''} compact={!props.controls} />}
 		>
 			{(_hash) => <FileView {...props} media={media()!} />}
 		</Show>

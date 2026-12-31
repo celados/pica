@@ -80,7 +80,7 @@
     "packages/live": {
       "name": "@celados/pica-live",
       "dependencies": {
-        "@celados/glaze": "^4.1.1",
+        "@celados/glaze": "^4.1.2",
         "@celados/pica-core": "workspace:*",
         "@solidjs/web": "^2.0.6",
         "@stylexjs/stylex": "npm:@celados/stylex@^1.0.1",
@@ -118,7 +118,7 @@
 
     "@celados/argc-repl": ["@celados/argc-repl@4.2.0", "https://npm.celados.com/@celados/argc-repl/-/@celados/argc-repl-4.2.0.tgz", { "dependencies": { "acorn": "^8.19.2", "acorn-walk": "^8.3.5", "oxc-parser": "^0.163.0", "psychoscript": "0.20.0", "yaml": "^2.9.1" }, "peerDependencies": { "@celados/argc": "^20.0.0", "@valibot/to-json-schema": "^1.8.0", "valibot": "^1.5.0" } }, "sha512-XTPZVOb5+7AJ2ns0yeali73LtkQMuolfG8d2YeBsqiKt/UoWAhQDpIwvr+nGORm+PIjPrvpzsuzIip6fqtZefg=="],
 
-    "@celados/glaze": ["@celados/glaze@4.1.1", "https://npm.celados.com/@celados/glaze/-/@celados/glaze-4.1.1.tgz", { "dependencies": { "@pierre/words": "^0.3.0", "@radix-ui/colors": "^3.0.0", "@solid-primitives/utils": "7.0.1", "@stylexjs/stylex": "npm:@celados/stylex@^1.0.1", "@types/d3-geo": "^3.1.1", "@types/d3-scale": "^4.0.9", "@types/d3-shape": "^3.2.0", "@types/geojson": "^7946.0.16", "bezier-easing": "^3.2.0", "colorjs.io": "^0.7.1", "d3-geo": "^3.1.2", "d3-scale": "^4.0.3", "d3-shape": "^3.2.1", "motion": "^14.14.0" }, "peerDependencies": { "@solidjs/web": "^2.0.6", "@tanstack/charts": "^1.5.0", "@ui-sdk/core": "0.1.0-beta.26", "@ui-sdk/solid": "0.1.0-beta.26", "number-flow": "^0.6.2", "pdfjs-dist": "^6.5.438", "solid-js": "^2.0.6" }, "optionalPeers": ["@solidjs/web", "@tanstack/charts", "@ui-sdk/core", "@ui-sdk/solid", "number-flow", "pdfjs-dist", "solid-js"], "bin": { "glaze": "src/palette/cli.js" } }, "sha512-9Ob5WCnVLIA51ueOb58q9w3ili6LwrUkKInBMbE+jb/2ZVt25jAhDrg+B6YbK0TTUOva3H9HzPIiG9Klr2vA1g=="],
+    "@celados/glaze": ["@celados/glaze@4.1.2", "https://npm.celados.com/@celados/glaze/-/@celados/glaze-4.1.2.tgz", { "dependencies": { "@pierre/words": "^0.3.0", "@radix-ui/colors": "^3.0.0", "@solid-primitives/utils": "7.0.1", "@stylexjs/stylex": "npm:@celados/stylex@^1.0.1", "@types/d3-geo": "^3.1.1", "@types/d3-scale": "^4.0.9", "@types/d3-shape": "^3.2.0", "@types/geojson": "^7946.0.16", "bezier-easing": "^3.2.0", "colorjs.io": "^0.7.1", "d3-geo": "^3.1.2", "d3-scale": "^4.0.3", "d3-shape": "^3.2.1", "motion": "^14.14.0" }, "peerDependencies": { "@solidjs/web": "^2.0.6", "@tanstack/charts": "^1.5.0", "@ui-sdk/core": "0.1.0-beta.26", "@ui-sdk/solid": "0.1.0-beta.26", "number-flow": "^0.6.2", "pdfjs-dist": "^6.5.438", "solid-js": "^2.0.6" }, "optionalPeers": ["@solidjs/web", "@tanstack/charts", "@ui-sdk/core", "@ui-sdk/solid", "number-flow", "pdfjs-dist", "solid-js"], "bin": { "glaze": "src/palette/cli.js" } }, "sha512-83vKxFXXc+7cepte7tb/KzJtGvcTbD5bgtrXf+K7oMABMtzUl1+mhHxQR0I5hvIrxt6Xbb0Dcp0QQxaKSTO9mQ=="],
 
     "@celados/harness": ["@celados/harness@0.4.0", "https://npm.celados.com/@celados/harness/-/@celados/harness-0.4.0.tgz", { "peerDependencies": { "@convex-dev/eslint-plugin": ">=6.0.1", "@stylexjs/eslint-plugin": ">=0.19.0", "eslint-plugin-solid": ">=0.20.1", "fallow": ">=4.1.0", "tsrs": ">=7.1.0", "vite-plus": ">=1.12.0" }, "optionalPeers": ["@convex-dev/eslint-plugin", "@stylexjs/eslint-plugin", "eslint-plugin-solid"], "bin": { "harness": "dist/cli.mjs" } }, "sha512-PoyQvSC4KZMtHW5w1c2nRnFlU4RKQEuwC9JEBxn6+TW75dV5bl14XrqfwPWljJgNUkTd66VyqnFTXoSX+SUV8w=="],
 
