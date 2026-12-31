@@ -1,6 +1,23 @@
-import { createSignal, For, Show, Match, Switch, onSettled } from 'solid-js'
+import {
+	IconCircle,
+	IconCircleCheck,
+	IconMessageSquare,
+	IconMessageSquareText,
+	IconX,
+} from '@celados/glaze/icons'
+import {
+	createSignal,
+	For,
+	lazy,
+	Loading,
+	Show,
+	Match,
+	Switch,
+	onSettled,
+} from 'solid-js'
 
 import type { Edit, Mark, Snapshot, Step } from './protocol.ts'
+import type { Press } from './tip.tsx'
 
 import { primary } from './assets.ts'
 import { unpicked } from './choices.ts'
@@ -125,6 +142,55 @@ function Note(props: { value: string; save: (value: string) => void }) {
 		</div>
 	)
 }
+// Not in the first load: a button works without its tooltip.
+const Tip = lazy(async () => ({ default: (await import('./tip.tsx')).Tip }))
+/** An icon and a word; where there is no room for the word, the tooltip has it. */
+function Action(
+	props: Press & {
+		kind: 'pick' | 'drop' | 'note'
+		face: string
+		icon: typeof IconX
+	},
+) {
+	const inside = () => (
+		<>
+			<props.icon size={16} aria-hidden="true" />
+			<span class="word">{props.face}</span>
+		</>
+	)
+	return (
+		<Loading
+			fallback={
+				<button
+					class={props.kind}
+					aria-label={props.label}
+					aria-pressed={
+						props.pressed === undefined
+							? undefined
+							: props.pressed
+								? 'true'
+								: 'false'
+					}
+					onClick={() => props.run()}
+				>
+					{inside()}
+				</button>
+			}
+		>
+			<Tip
+				label={props.label}
+				shortcut={props.shortcut}
+				pressed={props.pressed}
+				run={props.run}
+				render={(trigger) => (
+					<button {...trigger} class={props.kind}>
+						{inside()}
+					</button>
+				)}
+			/>
+		</Loading>
+	)
+}
 export function Actions(props: {
 	desk: Desk
 	step: Step
@@ -134,6 +200,7 @@ export function Actions(props: {
 }) {
 	const [writing, write] = createSignal(false)
 	const mark = () => props.desk.find(props.target)
+	const picked = () => mark()?.verdict === 'pick'
 	const can = () =>
 		props.desk.editable() &&
 		['planned', 'done', 'failed'].includes(props.step.state)
@@ -178,28 +245,37 @@ export function Actions(props: {
 			<Show when={can()}>
 				<div class={{ act: true, candidate: props.candidate ?? false }}>
 					<Show when={props.step.state === 'done'}>
-						<button
-							class="pick"
-							aria-pressed={mark()?.verdict === 'pick' ? 'true' : 'false'}
-							onClick={() => props.desk.toggle(props.target, 'pick')}
-						>
-							<span aria-hidden="true">
-								{mark()?.verdict === 'pick' ? '✓' : '○'}
-							</span>{' '}
-							{mark()?.verdict === 'pick' ? t('已选中', 'Picked') : pick}
-						</button>
+						<Action
+							kind="pick"
+							label={picked() ? t('取消选中', 'Unpick') : pick}
+							face={picked() ? t('已选中', 'Picked') : pick}
+							shortcut={props.large ? 'P' : undefined}
+							icon={picked() ? IconCircleCheck : IconCircle}
+							pressed={picked()}
+							run={() => props.desk.toggle(props.target, 'pick')}
+						/>
 					</Show>
 					<Show when={props.step.state !== 'failed'}>
-						<button
-							aria-pressed={mark()?.verdict === 'drop' ? 'true' : 'false'}
-							onClick={() => props.desk.toggle(props.target, 'drop')}
-						>
-							{drop}
-						</button>
+						<Action
+							kind="drop"
+							label={
+								mark()?.verdict === 'drop' ? t('取消划掉', 'Undrop') : drop
+							}
+							face={drop}
+							shortcut={props.large ? 'X' : undefined}
+							icon={IconX}
+							pressed={mark()?.verdict === 'drop'}
+							run={() => props.desk.toggle(props.target, 'drop')}
+						/>
 					</Show>
-					<button class="note" onClick={() => write(true)}>
-						{note}
-					</button>
+					<Action
+						kind="note"
+						label={note}
+						face={note}
+						shortcut={props.large ? 'N' : undefined}
+						icon={mark()?.note ? IconMessageSquareText : IconMessageSquare}
+						run={() => write(true)}
+					/>
 				</div>
 			</Show>
 			<Show

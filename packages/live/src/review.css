@@ -26,10 +26,17 @@
 	transition: opacity 0.12s;
 }
 .act button {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
 	padding: 3px 7px;
 	border-radius: 6px;
 	font-size: 13px;
 	white-space: nowrap;
+}
+.act svg {
+	flex: none;
 }
 .act button:hover {
 	background: var(--well);
@@ -168,17 +175,51 @@
 .hand li span {
 	color: var(--soft);
 }
+/* On a card: icons only, one dot at rest, the rest when pointed at. */
+.shot {
+	container: card / inline-size;
+}
 .shot .act {
 	bottom: auto;
-	top: calc(var(--h) - 39px);
-	max-width: calc(100% - 12px);
+	top: calc(var(--h) - 6px);
+	translate: 0 -100%;
+	gap: 0;
+	padding: 2px;
+	border-radius: 15px;
 }
 .shot .act button {
-	padding-inline: clamp(2px, 0.5vw, 7px);
-	font-size: 12px;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	overflow: hidden;
+	border-radius: 13px;
+	transition:
+		width 0.16s ease,
+		height 0.16s ease,
+		opacity 0.16s ease,
+		background-color 0.12s;
+}
+.shot .act .word {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+/* A card can be narrower than three buttons, never lower. */
+@container card (max-width: 99px) {
+	.shot .act {
+		flex-direction: column;
+	}
+}
+/* The time is in the details too; the price stays. */
+@container card (max-width: 139px) {
+	.shot .cap .c + .t {
+		display: none;
+	}
 }
 .shot:hover .act,
-.shot:focus-within .act,
+.shot:has(:focus-visible) .act,
 .decide .act {
 	opacity: 1;
 }
@@ -252,19 +293,17 @@
 .shot .candidate {
 	opacity: 1;
 }
-.shot .candidate .pick {
-	font-weight: 550;
-	padding: 3px 8px;
-}
-.pick span {
-	font-size: 1.1em;
-	line-height: 1;
-}
 @media (hover: hover) {
-	.shot:not(:hover):not(:focus-within) .candidate button:not(.pick) {
-		position: absolute;
+	.shot:not(:hover):not(:has(:focus-visible)) .candidate button:not(.pick) {
+		width: 0;
 		opacity: 0;
 		pointer-events: none;
+	}
+	@container card (max-width: 99px) {
+		.shot:not(:hover):not(:has(:focus-visible)) .candidate button:not(.pick) {
+			width: 26px;
+			height: 0;
+		}
 	}
 }
 .decide .act.candidate .pick {

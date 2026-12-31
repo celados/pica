@@ -7,53 +7,39 @@ import {
 	IconRepeat,
 } from '@celados/glaze/icons'
 import { button } from '@celados/glaze/stylex/button'
-import { Tooltip, TooltipTrigger, TooltipContent } from '@celados/glaze/tooltip'
 import { Show } from 'solid-js'
 
 import type { Controls } from './controls.ts'
 
+import { Tip, type Press } from './tip.tsx'
 import { elapsed, t } from './words.ts'
 
-function Tool(props: {
-	label: string
-	shortcut: string
-	icon: typeof IconPlay
-	reverse?: boolean
-	pressed?: boolean
-	run: () => void
-}) {
+function Tool(
+	props: Press & { shortcut: string; icon: typeof IconPlay; reverse?: boolean },
+) {
 	return (
-		<Tooltip shortcut={props.shortcut} delay={350}>
-			<TooltipTrigger
-				aria-label={props.label}
-				aria-keyshortcuts={props.shortcut}
-				aria-pressed={
-					props.pressed === undefined
-						? undefined
-						: props.pressed
-							? 'true'
-							: 'false'
-				}
-				onClick={() => props.run()}
-				render={(trigger) => (
-					<button
-						{...trigger}
-						{...button({
-							size: 'compact',
-							variant: props.pressed ? 'secondary' : 'ghost',
-							iconOnly: true,
-						})}
-					>
-						<props.icon
-							aria-hidden="true"
-							size={16}
-							style={{ transform: props.reverse ? 'scaleX(-1)' : undefined }}
-						/>
-					</button>
-				)}
-			/>
-			<TooltipContent>{props.label}</TooltipContent>
-		</Tooltip>
+		<Tip
+			label={props.label}
+			shortcut={props.shortcut}
+			pressed={props.pressed}
+			run={props.run}
+			render={(trigger) => (
+				<button
+					{...trigger}
+					{...button({
+						size: 'compact',
+						variant: props.pressed ? 'secondary' : 'ghost',
+						iconOnly: true,
+					})}
+				>
+					<props.icon
+						aria-hidden="true"
+						size={16}
+						style={{ transform: props.reverse ? 'scaleX(-1)' : undefined }}
+					/>
+				</button>
+			)}
+		/>
 	)
 }
 
