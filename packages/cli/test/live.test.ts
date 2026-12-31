@@ -179,9 +179,13 @@ test('pica live reopens the latest trace without loading project configuration',
 	const answer = await start('live', '').done
 	expect(answer.code).toBe(0)
 	expect(urlOf(answer.out) === a).toBe(true)
-	for (let n = 0; n < 30 && !existsSync(join(dir, 'opened')); n++)
-		await Bun.sleep(10)
-	expect(readFileSync(join(dir, 'opened'), 'utf8') === a).toBe(true)
+	// The stand-in browser creates the file first and fills it a moment later.
+	const opened = () =>
+		existsSync(join(dir, 'opened'))
+			? readFileSync(join(dir, 'opened'), 'utf8')
+			: ''
+	for (let n = 0; n < 200 && opened() !== a; n++) await Bun.sleep(10)
+	expect(opened() === a).toBe(true)
 })
 
 test('a record left behind by a dead server does not block the next one, whoever has its process id now', async () => {

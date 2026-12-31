@@ -102,6 +102,8 @@ const MEDIA_TYPE_ALIASES: Record<string, string> = {
 	'audio/x-flac': 'audio/flac',
 	'audio/x-m4a': 'audio/mp4',
 	'image/jpg': 'image/jpeg',
+	// What S3 and its lookalikes answer for an upload nobody typed.
+	'binary/octet-stream': 'application/octet-stream',
 }
 
 /** The bare media type of a Content-Type (`image/png; x=y` → `image/png`). */
@@ -220,4 +222,11 @@ export const typeOfUrl = (url: string) => {
 		(dot >= 0 && TYPE_BY_EXTENSION[path.slice(dot)]) ||
 		'application/octet-stream'
 	)
+}
+
+/** The declared type, unless it says nothing; then what the URL's extension says. */
+export function typeOfFile(hint: { contentType?: string; url?: string }) {
+	const declared = normalizeMediaType(hint.contentType ?? '')
+	if (declared && declared !== 'application/octet-stream') return declared
+	return hint.url ? typeOfUrl(hint.url) : 'application/octet-stream'
 }

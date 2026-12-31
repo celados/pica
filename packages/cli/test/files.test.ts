@@ -328,3 +328,39 @@ describe('R2Storage details', () => {
 		expect(errorText).not.toContain('wrong-sk-value')
 	})
 })
+
+test('a type that says nothing gives way to the URL, whichever way it is spelled', async () => {
+	const root = mkdtempSync(join(tmpdir(), 'pica-types-'))
+	try {
+		const files = new LocalFiles(root)
+		const typed = async (contentType: string | undefined, url: string) =>
+			await files.ingest(
+				streamOf(bytes),
+				{ url, ...(contentType ? { contentType } : {}) },
+				AbortSignal.timeout(5000),
+			)
+		const unnamed = [
+			undefined,
+			'application/octet-stream',
+			'binary/octet-stream',
+			'Binary/Octet-Stream; charset=binary',
+		]
+		for (const said of unnamed) {
+			const image = await typed(said, 'https://cdn.example/a/pixel.png?sig=1')
+			expect(image.contentType).toBe('image/png')
+			// Knowing it is an image is what gets it measured.
+			expect(image.width).toBeGreaterThan(0)
+			expect(
+				(await typed(said, 'https://cdn.example/a/cube.glb')).contentType,
+			).toBe('model/gltf-binary')
+			expect((await typed(said, 'https://cdn.example/a')).contentType).toBe(
+				'application/octet-stream',
+			)
+		}
+		expect(
+			(await typed('image/webp', 'https://cdn.example/a.png')).contentType,
+		).toBe('image/webp')
+	} finally {
+		rmSync(root, { recursive: true, force: true })
+	}
+})
