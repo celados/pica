@@ -1,9 +1,8 @@
-import type {
-	CallOutcome,
-	HiggsfieldCall,
-} from '@celados/pica-higgsfield/transport'
-
-import { isRecord } from '@celados/pica-core/pointer'
+import {
+	unwrapRawMcpResult,
+	type CallOutcome,
+	type McpCall,
+} from '@celados/pica-mcpx/transport'
 import {
 	Client,
 	InsufficientScopeError,
@@ -36,7 +35,7 @@ type HiggsfieldHttpClientOptions = {
 }
 
 export type HiggsfieldHttpSession = {
-	call: HiggsfieldCall
+	call: McpCall
 	close: () => Promise<void>
 }
 
@@ -58,60 +57,12 @@ function isAuthError(error: unknown): boolean {
 	return false
 }
 
-function parseTextValue(text: string): unknown {
-	const trimmed = text.trim()
-	if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return text
-	try {
-		return JSON.parse(trimmed)
-	} catch {
-		return text
-	}
-}
-
-function extractToolErrorText(result: Record<string, unknown>): string {
-	if (Array.isArray(result.content)) {
-		const texts = result.content
-			.filter(isRecord)
-			.map((part) => (typeof part.text === 'string' ? part.text : null))
-			.filter((part): part is string => Boolean(part))
-		if (texts.length > 0) return texts.join('\n')
-	}
-	if (result.structuredContent !== undefined) {
-		return JSON.stringify(result.structuredContent)
-	}
-	return 'Higgsfield MCP tool returned an error.'
-}
-
 function unwrapToolResult(result: unknown): CallOutcome {
-	if (!isRecord(result)) return { kind: 'ok', value: result }
-	if (result.isError === true) {
-		return { kind: 'tool_error', message: extractToolErrorText(result) }
-	}
-	if (
-		result.structuredContent !== undefined &&
-		result.structuredContent !== null
-	) {
-		return { kind: 'ok', value: result.structuredContent }
-	}
-	if (!Array.isArray(result.content)) {
-		return { kind: 'ok', value: result }
-	}
-	const parts = result.content.map((item) => {
-		if (
-			isRecord(item) &&
-			item.type === 'text' &&
-			typeof item.text === 'string'
-		) {
-			return parseTextValue(item.text)
-		}
-		return item
-	})
-	if (parts.length === 0) return { kind: 'ok', value: undefined }
-	return { kind: 'ok', value: parts.length === 1 ? parts[0] : parts }
+	return unwrapRawMcpResult(result)
 }
 
 /**
- * Creates a `HiggsfieldCall` speaking MCP over Streamable HTTP with a bearer
+ * Creates an `McpCall` speaking MCP over Streamable HTTP with a bearer
  * access token. Restricts calls to free read-only catalog tools and keeps
  * `not_run` (auth/connect/invalid), `tool_error`, and `uncertain` distinct.
  */
@@ -166,11 +117,7 @@ export function createHiggsfieldHttpCall(
 		return connecting
 	}
 
-	const call: HiggsfieldCall = async (
-		tool,
-		input,
-		signal,
-	): Promise<CallOutcome> => {
+	const call: McpCall = async (tool, input, signal): Promise<CallOutcome> => {
 		if (!ALLOWED_READ_TOOLS.has(tool)) {
 			return {
 				kind: 'not_run',

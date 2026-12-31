@@ -6,10 +6,8 @@
 	"sideEffects": false,
 	"exports": {
 		".": "./src/provider.ts",
-		"./mcpx": "./src/mcpx.ts",
 		"./provider": "./src/provider.ts",
-		"./schema": "./src/schema.ts",
-		"./transport": "./src/transport.ts"
+		"./schema": "./src/schema.ts"
 	},
 	"publishConfig": {
 		"access": "public",
@@ -17,7 +15,7 @@
 	},
 	"dependencies": {
 		"@celados/pica-core": "workspace:*",
-		"yaml": "^2.9.1"
+		"@celados/pica-mcpx": "workspace:*"
 	},
 	"devDependencies": {
 		"@celados/pica-testkit": "workspace:*"

@@ -1,6 +1,6 @@
 import type { CatalogMedia, CatalogModel } from '@celados/pica-core/catalog'
 import type { HiggsfieldOutputType } from '@celados/pica-higgsfield/schema'
-import type { HiggsfieldCall } from '@celados/pica-higgsfield/transport'
+import type { McpCall } from '@celados/pica-mcpx/transport'
 
 import { canonical } from '@celados/pica-core/canonical'
 import {
@@ -74,7 +74,7 @@ type HiggsfieldCatalogFailure = {
 type CollectHiggsfieldIncrementalOptions = {
 	/** Previously published Higgsfield models. */
 	previous: readonly CatalogModel[]
-	call: HiggsfieldCall
+	call: McpCall
 	signal?: AbortSignal
 	concurrency?: number
 	paceMs?: number
@@ -330,7 +330,7 @@ async function runPaced<T>(
 type HiggsfieldListItem = { id: string; raw: Record<string, unknown> }
 
 async function listHiggsfieldModelsPartial(
-	call: HiggsfieldCall,
+	call: McpCall,
 	options: {
 		signal: AbortSignal
 		onPage?: (info: { count: number }) => void

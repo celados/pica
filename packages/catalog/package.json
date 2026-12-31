@@ -8,6 +8,7 @@
 		"@celados/pica-core": "workspace:*",
 		"@celados/pica-fal": "workspace:*",
 		"@celados/pica-higgsfield": "workspace:*",
+		"@celados/pica-mcpx": "workspace:*",
 		"@modelcontextprotocol/client": "^2.6.0"
 	},
 	"devDependencies": {

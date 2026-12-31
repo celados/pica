@@ -9,14 +9,13 @@ import type {
 	Submitted,
 	Wire,
 } from '@celados/pica-core/provider'
+import type { CallOutcome, McpCall } from '@celados/pica-mcpx/transport'
 
 import { isFileRef } from '@celados/pica-core/file'
 import { extensionOf, normalizeMediaType } from '@celados/pica-core/media-type'
 import { isRecord } from '@celados/pica-core/pointer'
 import { costNanoUsd, quoteOf } from '@celados/pica-core/pricing'
 import { isSafePublicHttpsUrl } from '@celados/pica-core/public-url'
-
-import type { CallOutcome, HiggsfieldCall } from './transport.ts'
 
 import { parseJobStatus } from './delivery.ts'
 import {
@@ -44,7 +43,7 @@ export type HiggsfieldProviderOptions = {
 	/** Account label (e.g. `'main'`), forming `Provider.id = 'hf:<account>'`. */
 	account: string
 	/** Injected transport bound to this single account. */
-	call: HiggsfieldCall
+	call: McpCall
 	/** Conversion factor from Higgsfield credits to USD. */
 	usdPerCredit: number
 	/** Injectable fetch for presigned HTTP PUT uploads (defaults to global fetch). */
@@ -264,7 +263,7 @@ type ResolvedInputs =
 async function resolveInputFiles(args: {
 	input: Record<string, unknown>
 	turn: SubmitTurn
-	call: HiggsfieldCall
+	call: McpCall
 	fetchImpl: FetchLike
 }): Promise<ResolvedInputs> {
 	const { input, turn, call, fetchImpl } = args
@@ -719,11 +718,50 @@ export function createHiggsfieldProvider(
 		}
 	}
 
+	/**
+	 * Free read before the gate (same probe as `config.check`): catches
+	 * missing mcpx/server, signed-out or bad account, and connection issues
+	 * before any paid tool call is attempted.
+	 */
+	const probeBeforeSend = async (
+		signal: AbortSignal,
+	): Promise<Submitted | null> => {
+		const outcome = await read(
+			'models_explore',
+			{ action: 'list', limit: 1 },
+			signal,
+		)
+		if (outcome.kind === 'ok') return null
+		if (outcome.kind === 'not_run') {
+			switch (outcome.reason) {
+				case 'auth':
+				case 'missing':
+					return { kind: 'account', message: outcome.message }
+				case 'connect':
+					return { kind: 'busy', message: outcome.message }
+				case 'invalid':
+					return { kind: 'rejected', message: outcome.message }
+				default: {
+					const _exhaustive: never = outcome.reason
+					return _exhaustive
+				}
+			}
+		}
+		if (outcome.kind === 'tool_error') {
+			return { kind: 'account', message: outcome.message }
+		}
+		return { kind: 'busy', message: outcome.message }
+	}
+
 	const submit = async (
 		prepared: PreparedRequest,
 		turn: SubmitTurn,
 	): Promise<Submitted> => {
 		const { model, outputType, input, credits } = parsePrepared(prepared)
+		abortIfNeeded(turn.signal)
+
+		const probed = await probeBeforeSend(turn.signal)
+		if (probed) return probed
 		abortIfNeeded(turn.signal)
 
 		const short = await shortOf(credits, turn.signal)

@@ -1,9 +1,8 @@
 import type { ProviderRequest } from '@celados/pica-core/provider'
+import type { CallOutcome, McpCall } from '@celados/pica-mcpx/transport'
 import type { Stage, StageHooks } from '@celados/pica-testkit/contract'
 
 import { providerContract } from '@celados/pica-testkit/contract'
-
-import type { CallOutcome, HiggsfieldCall } from '../src/transport.ts'
 
 import { createHiggsfieldProvider } from '../src/provider.ts'
 import fixtures from './fixtures/higgsfield-samples.json' with { type: 'json' }
@@ -52,9 +51,11 @@ function stage(hooks: StageHooks): Stage {
 		unreadable: 'something_new',
 	}
 
-	const call: HiggsfieldCall = async (tool, _input, signal) => {
+	const call: McpCall = async (tool, _input, signal) => {
 		if (signal.aborted) return { kind: 'uncertain', message: 'aborted' }
 		switch (tool) {
+			case 'models_explore':
+				return ok({ items: [{ id: 'nano_banana_3' }] })
 			case 'estimate_image_cost':
 				return ok({ cost: { credits: 1, credits_exact: 0.75 } })
 			case 'balance':

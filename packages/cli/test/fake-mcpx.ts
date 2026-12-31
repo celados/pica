@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Higgsfield as the CLI sees it through `mcpx repl --code -` and
+// Higgsfield as the CLI sees it through `mcpx repl --code -` (`raw: true`) and
 // `mcpx account.list`. Every repl call is appended to PICA_TEST_MCPX_LOG when
 // set; an account listed in PICA_TEST_HF_BROKE is refused for its credits, one
 // in PICA_TEST_HF_POOR says beforehand that it has too few, one in
@@ -34,7 +34,7 @@ if (argv[0] === 'account.list') {
 
 const code = await Bun.stdin.text()
 const [, tool, input, account] =
-	/^return await mcpx\.higgsfield\.(\w+)\((.*), \{ account: "(.*)" \}\)\n$/su.exec(
+	/^return await mcpx\.higgsfield\.(\w+)\((.*), \{ account: "(.*)", raw: true \}\)\n$/su.exec(
 		code,
 	)!
 if (process.env.PICA_TEST_MCPX_LOG)
@@ -47,18 +47,50 @@ const args = JSON.parse(input!) as {
 }
 
 const answer = (output: unknown) => {
-	process.stdout.write(JSON.stringify({ $mcpx: { notices: [] }, output }))
+	process.stdout.write(
+		JSON.stringify({
+			$mcpx: { notices: [] },
+			output: { content: [{ type: 'text', text: JSON.stringify(output) }] },
+		}),
+	)
 	process.exit(0)
 }
-const refuse = (codeName: string, message: string) => {
+const toolError = (message: string) => {
+	process.stdout.write(
+		JSON.stringify({
+			$mcpx: {
+				effects: [
+					`unknown higgsfield.${tool} server=higgsfield tool=${tool} account=${account}`,
+				],
+			},
+			output: {
+				content: [{ type: 'text', text: message }],
+				isError: true,
+			},
+		}),
+	)
+	process.exit(0)
+}
+const refuse = (
+	codeName: string,
+	message: string,
+	effects?: readonly string[],
+) => {
 	process.stderr.write(
-		JSON.stringify({ $mcpx: { error: { code: codeName, message } } }),
+		JSON.stringify({
+			$mcpx: {
+				error: { code: codeName, message },
+				...(effects ? { effects } : {}),
+			},
+		}),
 	)
 	process.exit(1)
 }
 
 if (process.env.PICA_TEST_HF_SIGNED_OUT === account)
-	refuse('REAUTH_REQUIRED', 'higgsfield must sign in again')
+	refuse('REAUTH_REQUIRED', 'higgsfield must sign in again', [
+		`rejected higgsfield.${tool} not_sent`,
+	])
 
 switch (tool) {
 	case 'models_explore':
@@ -68,8 +100,7 @@ switch (tool) {
 			})
 			break
 		}
-		if (args.model_id !== 'draw')
-			refuse('MCP_TOOL_ERROR', `Model not found: ${args.model_id}`)
+		if (args.model_id !== 'draw') toolError(`Model not found: ${args.model_id}`)
 		answer({
 			id: 'draw',
 			name: 'Draw',
@@ -100,9 +131,11 @@ switch (tool) {
 		break
 	case 'generate_image':
 		if (process.env.PICA_TEST_HF_BROKE === account)
-			refuse('MCP_TOOL_ERROR', 'Insufficient credits: need 0.5, balance is 0.')
+			toolError('Insufficient credits: need 0.5, balance is 0.')
 		if (process.env.PICA_TEST_HF_DEAF === account)
-			refuse('MCP_TIMEOUT', 'Runtime Call timed out.')
+			refuse('MCP_TIMEOUT', 'Runtime Call timed out.', [
+				`unknown higgsfield.generate_image server=higgsfield tool=generate_image account=${account}`,
+			])
 		answer({ results: [{ id: crypto.randomUUID(), status: 'pending' }] })
 		break
 	case 'job_status':

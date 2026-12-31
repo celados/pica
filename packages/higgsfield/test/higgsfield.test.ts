@@ -1,8 +1,7 @@
 import type { InputFile, Ticket, Wire } from '@celados/pica-core/provider'
+import type { CallOutcome, McpCall } from '@celados/pica-mcpx/transport'
 
 import { describe, expect, test } from 'bun:test'
-
-import type { CallOutcome, HiggsfieldCall } from '../src/transport.ts'
 
 import { createHiggsfieldProvider, type FetchLike } from '../src/provider.ts'
 import fixtures from './fixtures/higgsfield-samples.json' with { type: 'json' }
@@ -50,14 +49,17 @@ function fixtureCall(
 		signal: AbortSignal,
 	) => Promise<CallOutcome> | CallOutcome | null = () => null,
 ): {
-	call: HiggsfieldCall
+	call: McpCall
 	recorded: { tool: string; input: Record<string, unknown> }[]
 } {
 	const recorded: { tool: string; input: Record<string, unknown> }[] = []
-	const call: HiggsfieldCall = async (tool, input, signal) => {
+	const call: McpCall = async (tool, input, signal) => {
 		recorded.push({ tool, input })
 		const custom = await overrides(tool, input, signal)
 		if (custom) return custom
+		if (tool === 'models_explore') {
+			return { kind: 'ok', value: { items: [{ id: 'nano_banana_3' }] } }
+		}
 		if (tool.startsWith('estimate_') && tool.endsWith('_cost')) {
 			const params = input.params as Record<string, unknown>
 			const id = String(params?.model ?? '')
@@ -437,6 +439,54 @@ describe('submit', () => {
 		})
 	})
 
+	test('probes models_explore before the gate and stops without calling turn.send when probe fails', async () => {
+		let sendCalls = 0
+		let generateCalls = 0
+		const { call, recorded } = fixtureCall((tool) => {
+			if (tool === 'models_explore') {
+				return {
+					kind: 'not_run',
+					reason: 'auth',
+					code: 'REAUTH_REQUIRED',
+					message: 'sign in again',
+				}
+			}
+			if (tool === 'generate_image') {
+				generateCalls += 1
+				return {
+					kind: 'ok',
+					value: { results: [{ id: JOB_UUID_1, status: 'pending' }] },
+				}
+			}
+			return null
+		})
+		const provider = createHiggsfieldProvider({
+			account: 'acct-a',
+			call,
+			usdPerCredit: USD_PER_CREDIT,
+		})
+
+		const res = await provider.submit(
+			{
+				model: 'nano_banana_3',
+				outputType: 'image',
+				input: { prompt: 'probe check' },
+			},
+			{
+				attemptId: 'att_probe_fail',
+				files: {},
+				signal: new AbortController().signal,
+				send() {
+					sendCalls += 1
+				},
+			},
+		)
+		expect(res).toEqual({ kind: 'account', message: 'sign in again' })
+		expect(sendCalls).toBe(0)
+		expect(generateCalls).toBe(0)
+		expect(recorded.map((e) => e.tool)).toEqual(['models_explore'])
+	})
+
 	test('sends nothing when turn.send throws', async () => {
 		let generateCalls = 0
 		const { call } = fixtureCall((tool) => {
@@ -524,7 +574,10 @@ describe('submit', () => {
 
 		const provider2 = createHiggsfieldProvider({
 			account: 'acct-a',
-			call: (_tool, _input, signal) => {
+			call: (tool, _input, signal) => {
+				if (tool === 'models_explore') {
+					return Promise.resolve({ kind: 'ok', value: { items: [] } })
+				}
 				signal.addEventListener('abort', () => {
 					generateSignalAborted = true
 				})
@@ -723,7 +776,10 @@ describe('submit', () => {
 			let calls = 0
 			const provider = createHiggsfieldProvider({
 				account: 'acct-a',
-				call: async () => {
+				call: async (tool) => {
+					if (tool === 'models_explore') {
+						return { kind: 'ok', value: { items: [] } }
+					}
 					calls += 1
 					return toolOutcome
 				},

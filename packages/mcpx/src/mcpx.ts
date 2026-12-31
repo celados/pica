@@ -3,23 +3,41 @@ import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { parse as parseYaml } from 'yaml'
 
-import type { CallOutcome, HiggsfieldCall } from './transport.ts'
+import {
+	unwrapRawMcpResult,
+	type CallOutcome,
+	type McpCall,
+} from './transport.ts'
 
-// Subprocess transport invoking the `mcpx` CLI (`mcpx repl --code -`) with code
-// on stdin and the account always named explicitly. Kept in its own file and
-// subpath export (`@celados/pica-higgsfield/mcpx`) so the rest of the package
-// stays Web APIs only.
+// Subprocess transport invoking `mcpx repl --code -` with code on stdin,
+// explicit account binding, and `{ raw: true }` so tool errors carry the
+// vendor's raw text without mcpx prefixes.
+//
+// Classification is receipt-only (proposal 2026-12-31 §6): never infer
+// "not sent" from error message text.
 
-const SAFE_TOOL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u
+const SAFE_SERVER_NAME = /^[a-z][A-Za-z0-9_]{0,47}$/u
+const SAFE_TOOL_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/u
 const KILL_GRACE_MS = 2_000
 
-const AUTH_CALL_FAILED_RE = /\bUnknown account\b/iu
-const MISSING_CALL_FAILED_RE = /\bUnknown MCP server\b/iu
-const PREFLIGHT_CONNECT_RE =
-	/\b(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH)\b|Invalid MCP Runtime handshake|Failed to start mcpxd|Unable to connect/iu
+const PRE_DISPATCH_INVALID = new Set([
+	'INVALID_ARGUMENTS',
+	'INVALID_INPUT',
+	'LINT_DENIED',
+	'BAD_PATH',
+])
+const PRE_DISPATCH_MISSING = new Set([
+	'SERVER_NOT_FOUND',
+	'NO_SERVERS',
+	'UNKNOWN_TOOL',
+	'NO_TOOLS',
+])
+const PRE_DISPATCH_CONNECT = new Set(['SERVER_UNREACHABLE', 'SCHEMA_CHANGED'])
 
 export type McpxCallOptions = {
-	/** Named mcpx account for the `higgsfield` server (always passed explicitly). */
+	/** Registered mcpx server name (e.g. `'higgsfield'`, `'tripo'`). */
+	server: string
+	/** Named mcpx account for `server` (always passed explicitly). */
 	account: string
 	/** Path to the `mcpx` executable (defaults to `'mcpx'`). */
 	bin?: string
@@ -74,16 +92,45 @@ function extractOutFile(header: Record<string, unknown>): string | null {
 	return null
 }
 
-function hasRejectedEffect(header: Record<string, unknown>): boolean {
-	if (!Array.isArray(header.effects)) return false
-	return header.effects.some(
-		(entry) => typeof entry === 'string' && entry.startsWith('rejected '),
-	)
+/**
+ * Effect receipt lines in `$mcpx.effects` that refer to `(server, tool)`.
+ * Examples:
+ * - `"unknown tripo.tripo_export_model server=tripo tool=tripo_export_model account=nobody"`
+ * - `"rejected higgsfield.generate_image not_sent"`
+ */
+function effectsForTool(
+	header: Record<string, unknown>,
+	server: string,
+	tool: string,
+): string[] {
+	if (!Array.isArray(header.effects)) return []
+	const op = `${server}.${tool}`
+	const toolTag = `tool=${tool}`
+	return header.effects.filter((entry): entry is string => {
+		if (typeof entry !== 'string') return false
+		const tokens = entry.trim().split(/\s+/u)
+		return tokens.includes(op) || tokens.includes(toolTag)
+	})
 }
 
+function isRejectedNotSent(entry: string): boolean {
+	const tokens = entry.trim().split(/\s+/u)
+	return tokens[0] === 'rejected' && tokens.includes('not_sent')
+}
+
+/**
+ * Receipt-only failure classification:
+ * 1. If `$mcpx.effects` mentions this tool, ONLY `rejected … not_sent` proves
+ *    nothing was sent. Any `unknown` or `applied` entry is strictly `uncertain`.
+ * 2. If `$mcpx.effects` does not mention this tool, ONLY explicit pre-dispatch
+ *    error codes (or exit 64) count as `not_run`.
+ * 3. Everything else — regardless of error message text — is `uncertain`.
+ */
 function classifyFailureHeader(
 	header: Record<string, unknown>,
 	exitCode: number,
+	server: string,
+	tool: string,
 ): CallOutcome {
 	const error = isRecord(header.error) ? header.error : null
 	const code = error && typeof error.code === 'string' ? error.code : undefined
@@ -92,70 +139,56 @@ function classifyFailureHeader(
 			? error.message.trim()
 			: `mcpx exited with status ${exitCode}`
 
+	const toolEffects = effectsForTool(header, server, tool)
+	if (toolEffects.length > 0) {
+		if (toolEffects.every(isRejectedNotSent)) {
+			return {
+				kind: 'not_run',
+				reason: code === 'REAUTH_REQUIRED' ? 'auth' : 'connect',
+				...(code ? { code } : {}),
+				message,
+			}
+		}
+		return {
+			kind: 'uncertain',
+			...(code ? { code } : {}),
+			message,
+		}
+	}
+
 	if (exitCode === 64) {
 		return {
 			kind: 'not_run',
 			reason: 'invalid',
-			message,
 			...(code ? { code } : {}),
+			message,
 		}
 	}
-
-	if (!code) {
-		return { kind: 'uncertain', message }
+	if (!code) return { kind: 'uncertain', message }
+	if (code === 'REAUTH_REQUIRED') {
+		return { kind: 'not_run', reason: 'auth', code, message }
 	}
-
-	switch (code) {
-		case 'MCP_TOOL_ERROR':
-			return { kind: 'tool_error', message }
-		case 'REAUTH_REQUIRED':
-			return { kind: 'not_run', reason: 'auth', code, message }
-		case 'INVALID_ARGUMENTS':
-		case 'INVALID_INPUT':
-		case 'LINT_DENIED':
-		case 'BAD_PATH':
-			return { kind: 'not_run', reason: 'invalid', code, message }
-		case 'SERVER_NOT_FOUND':
-		case 'NO_SERVERS':
-		case 'UNKNOWN_TOOL':
-		case 'NO_TOOLS':
-			return { kind: 'not_run', reason: 'missing', code, message }
-		case 'SERVER_UNREACHABLE':
-		case 'SCHEMA_CHANGED':
-			return { kind: 'not_run', reason: 'connect', code, message }
-		case 'MCP_TIMEOUT':
-		case 'CANCELLED':
-			return hasRejectedEffect(header)
-				? { kind: 'not_run', reason: 'connect', code, message }
-				: { kind: 'uncertain', code, message }
-		case 'MCP_CALL_FAILED':
-		case 'RUNTIME_ERROR':
-			if (hasRejectedEffect(header)) {
-				return { kind: 'not_run', reason: 'connect', code, message }
-			}
-			if (AUTH_CALL_FAILED_RE.test(message)) {
-				return { kind: 'not_run', reason: 'auth', code, message }
-			}
-			if (MISSING_CALL_FAILED_RE.test(message)) {
-				return { kind: 'not_run', reason: 'missing', code, message }
-			}
-			if (PREFLIGHT_CONNECT_RE.test(message)) {
-				return { kind: 'not_run', reason: 'connect', code, message }
-			}
-			return { kind: 'uncertain', code, message }
-		default:
-			if (hasRejectedEffect(header)) {
-				return { kind: 'not_run', reason: 'connect', code, message }
-			}
-			return { kind: 'uncertain', code, message }
+	if (PRE_DISPATCH_INVALID.has(code)) {
+		return { kind: 'not_run', reason: 'invalid', code, message }
 	}
+	if (PRE_DISPATCH_MISSING.has(code)) {
+		return { kind: 'not_run', reason: 'missing', code, message }
+	}
+	if (PRE_DISPATCH_CONNECT.has(code)) {
+		return { kind: 'not_run', reason: 'connect', code, message }
+	}
+	return { kind: 'uncertain', code, message }
 }
 
 /**
- * Creates a `HiggsfieldCall` transport backed by `mcpx repl --code -`,
- * always binding every call to `options.account`.
+ * Creates an `McpCall` transport backed by `mcpx repl --code -`, always
+ * passing `account` explicitly and `{ raw: true }`.
  */
-export function mcpxCall(options: McpxCallOptions): HiggsfieldCall {
+export function mcpxCall(options: McpxCallOptions): McpCall {
+	const server = options.server.trim()
+	if (!SAFE_SERVER_NAME.test(server)) {
+		throw new Error(`Invalid mcpx server name: ${options.server}`)
+	}
 	const account = options.account.trim()
 	if (!account) throw new Error('mcpx account name must not be empty')
 	const bin = options.bin ?? 'mcpx'
@@ -166,7 +199,7 @@ export function mcpxCall(options: McpxCallOptions): HiggsfieldCall {
 			return {
 				kind: 'not_run',
 				reason: 'invalid',
-				message: `Invalid Higgsfield tool name: ${tool}`,
+				message: `Invalid MCP tool name: ${tool}`,
 			}
 		}
 		if (signal.aborted) {
@@ -178,7 +211,7 @@ export function mcpxCall(options: McpxCallOptions): HiggsfieldCall {
 			}
 		}
 
-		const code = `return await mcpx.higgsfield.${tool}(${JSON.stringify(input)}, { account: ${JSON.stringify(account)} })\n`
+		const code = `return await mcpx.${server}.${tool}(${JSON.stringify(input)}, { account: ${JSON.stringify(account)}, raw: true })\n`
 		const env: NodeJS.ProcessEnv = {
 			...process.env,
 			...options.env,
@@ -238,12 +271,21 @@ export function mcpxCall(options: McpxCallOptions): HiggsfieldCall {
 			signal.addEventListener('abort', onAbort, { once: true })
 
 			child.once('error', (error: NodeJS.ErrnoException) => {
-				const missing = error.code === 'ENOENT' || error.code === 'EACCES'
+				// Only a spawn failure with no pid proves the subprocess never started.
+				if (child.pid === undefined) {
+					const missing = error.code === 'ENOENT' || error.code === 'EACCES'
+					finish({
+						kind: 'not_run',
+						reason: missing ? 'missing' : 'connect',
+						...(error.code ? { code: error.code } : {}),
+						message: `Failed to start ${bin}: ${error.message}`,
+					})
+					return
+				}
 				finish({
-					kind: 'not_run',
-					reason: missing ? 'missing' : 'connect',
+					kind: 'uncertain',
 					...(error.code ? { code: error.code } : {}),
-					message: `Failed to run ${bin}: ${error.message}`,
+					message: `mcpx subprocess error after start: ${error.message}`,
 				})
 			})
 
@@ -281,7 +323,7 @@ export function mcpxCall(options: McpxCallOptions): HiggsfieldCall {
 						return
 					}
 					if (!envOut.hasHeader) {
-						finish({ kind: 'ok', value: envOut.bare })
+						finish(unwrapRawMcpResult(envOut.bare))
 						return
 					}
 					const outFile = envOut.header ? extractOutFile(envOut.header) : null
@@ -289,11 +331,11 @@ export function mcpxCall(options: McpxCallOptions): HiggsfieldCall {
 						try {
 							const fullText = await readFile(outFile, 'utf8')
 							const fullRecord: unknown = parseYaml(fullText)
-							if (isRecord(fullRecord) && 'output' in fullRecord) {
-								finish({ kind: 'ok', value: fullRecord.output })
-								return
-							}
-							finish({ kind: 'ok', value: fullRecord })
+							const rawValue =
+								isRecord(fullRecord) && 'output' in fullRecord
+									? fullRecord.output
+									: fullRecord
+							finish(unwrapRawMcpResult(rawValue))
 							return
 						} catch (error) {
 							finish({
@@ -303,13 +345,15 @@ export function mcpxCall(options: McpxCallOptions): HiggsfieldCall {
 							return
 						}
 					}
-					finish({ kind: 'ok', value: envOut.output })
+					finish(unwrapRawMcpResult(envOut.output))
 					return
 				}
 
 				const parsedErr = parseEnvelope(stderr) ?? parseEnvelope(stdout)
 				if (parsedErr?.hasHeader && parsedErr.header) {
-					finish(classifyFailureHeader(parsedErr.header, exitCode))
+					finish(
+						classifyFailureHeader(parsedErr.header, exitCode, server, tool),
+					)
 					return
 				}
 
