@@ -30,14 +30,14 @@
     },
     "packages/cli": {
       "name": "@celados/pica-cli",
-      "version": "3.9.0",
+      "version": "3.10.1",
       "bin": {
         "pica": "./dist/pica",
       },
       "dependencies": {
-        "@celados/argc": "^20.0.0",
+        "@celados/argc": "^20.1.0",
         "@celados/argc-latch": "^3.2.0",
-        "@celados/argc-repl": "^4.2.0",
+        "@celados/argc-repl": "^4.2.1",
         "@celados/pica-core": "workspace:*",
         "@celados/pica-fal": "workspace:*",
         "@celados/pica-higgsfield": "workspace:*",
@@ -123,11 +123,11 @@
 
     "@blazediff/core": ["@blazediff/core@1.10.0", "", {}, "sha512-AOQff0zgR7cGsZL+4E7hVkmujoPUpm0J9xzWGWZj5wCjd3gmxESXAPfKyuzs93VdpQNFhHlBhfOjrcZ+XTERtQ=="],
 
-    "@celados/argc": ["@celados/argc@20.0.0", "https://npm.celados.com/@celados/argc/-/@celados/argc-20.0.0.tgz", { "dependencies": { "json5": "^2.2.3", "oxc-parser": "^0.163.0", "yaml": "^2.9.1" }, "peerDependencies": { "@standard-schema/spec": "^1.0.0", "@valibot/to-json-schema": "^1.8.0", "valibot": "^1.5.0" } }, "sha512-K47teKaVFR7uUiZmce09puDTeKkn40OlIx6sgwwO9dqnkxrSVSPaWJbh+NFCKqfJL3Gxo92RMGqTcYU4upGP+w=="],
+    "@celados/argc": ["@celados/argc@20.1.0", "https://npm.celados.com/@celados/argc/-/@celados/argc-20.1.0.tgz", { "dependencies": { "json5": "^2.2.3", "oxc-parser": "^0.163.0", "yaml": "^2.9.1" }, "peerDependencies": { "@standard-schema/spec": "^1.0.0", "@valibot/to-json-schema": "^1.8.0", "valibot": "^1.5.0" } }, "sha512-YIaG6K5WNi9SW0Q44OCQaAa54FxsO1W2ZtpObn2KFjUgIkmBMpO9TfD810nNA5X1MbQdKSm4tbYSvCH3cd3UAQ=="],
 
     "@celados/argc-latch": ["@celados/argc-latch@3.2.0", "https://npm.celados.com/@celados/argc-latch/-/@celados/argc-latch-3.2.0.tgz", { "dependencies": { "yaml": "^2.9.1" }, "peerDependencies": { "@celados/argc": ">=13.0.0" } }, "sha512-rvO/wlWQzwUxSTKsN4D2cxMW1OC933HbfISbeY3EutFVJZbcKhlIK9/PlQQho9+J9GryZrwkXHCojmIRsM6+fQ=="],
 
-    "@celados/argc-repl": ["@celados/argc-repl@4.2.0", "https://npm.celados.com/@celados/argc-repl/-/@celados/argc-repl-4.2.0.tgz", { "dependencies": { "acorn": "^8.19.2", "acorn-walk": "^8.3.5", "oxc-parser": "^0.163.0", "psychoscript": "0.20.0", "yaml": "^2.9.1" }, "peerDependencies": { "@celados/argc": "^20.0.0", "@valibot/to-json-schema": "^1.8.0", "valibot": "^1.5.0" } }, "sha512-XTPZVOb5+7AJ2ns0yeali73LtkQMuolfG8d2YeBsqiKt/UoWAhQDpIwvr+nGORm+PIjPrvpzsuzIip6fqtZefg=="],
+    "@celados/argc-repl": ["@celados/argc-repl@4.2.1", "https://npm.celados.com/@celados/argc-repl/-/@celados/argc-repl-4.2.1.tgz", { "dependencies": { "acorn": "^8.19.2", "acorn-walk": "^8.3.5", "oxc-parser": "^0.163.0", "psychoscript": "0.20.0", "yaml": "^2.9.1" }, "peerDependencies": { "@celados/argc": "^20.0.0", "@valibot/to-json-schema": "^1.8.0", "valibot": "^1.5.0" } }, "sha512-HKhtlWr80GSoGSlQ1R7+DIpy+YzFTXJKwjSgs7WD8nI/gNjzndSnRdfoa9LUaHz6dsQAwckeZZu8Rif4IXnRpA=="],
 
     "@celados/glaze": ["@celados/glaze@4.2.0", "https://npm.celados.com/@celados/glaze/-/@celados/glaze-4.2.0.tgz", { "dependencies": { "@pierre/words": "^0.3.0", "@radix-ui/colors": "^3.0.0", "@solid-primitives/utils": "7.0.1", "@stylexjs/stylex": "npm:@celados/stylex@^1.0.1", "@types/d3-geo": "^3.1.1", "@types/d3-scale": "^4.0.9", "@types/d3-shape": "^3.2.0", "@types/geojson": "^7946.0.16", "bezier-easing": "^3.2.0", "colorjs.io": "^0.7.1", "d3-geo": "^3.1.2", "d3-scale": "^4.0.3", "d3-shape": "^3.2.1", "motion": "^14.14.0" }, "peerDependencies": { "@solidjs/web": "^2.0.6", "@tanstack/charts": "^1.5.0", "@ui-sdk/core": "0.1.0-beta.26", "@ui-sdk/solid": "0.1.0-beta.26", "number-flow": "^0.6.2", "pdfjs-dist": "^6.5.438", "solid-js": "^2.0.6" }, "optionalPeers": ["@solidjs/web", "@tanstack/charts", "@ui-sdk/core", "@ui-sdk/solid", "number-flow", "pdfjs-dist", "solid-js"], "bin": { "glaze": "src/palette/cli.js" } }, "sha512-bCdRP0SHS1rgQwXG/RJ+gF2IDhLsa9OAj8EnY+yqWFXbpNY0sP7voSj6MEeYVDbN/LfVFAJWglNsQaK/zf0psw=="],
 
