@@ -42,6 +42,7 @@ import {
 } from './assets.ts'
 import { controls, type Controls } from './controls.ts'
 import { description } from './layout.ts'
+import { pager } from './pager.ts'
 import { Actions, type Desk } from './review.tsx'
 import { Wax } from './wax.tsx'
 import { file, model, price, t, generation } from './words.ts'
@@ -415,6 +416,69 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 		} else return
 		e.preventDefault()
 	}
+	const pages = pager()
+	/**
+	 * The one owner of the wheel: scrolling turns the page, pinching zooms, and
+	 * whatever is zoomed in or longer than the screen scrolls first.
+	 */
+	function wheel(e: WheelEvent) {
+		// Glaze reads a vertical wheel anywhere in here as pull to close.
+		e.stopPropagation()
+		const at = e.target
+		if (!(at instanceof Element) || !at.closest('.stage')) return
+		const c = session(),
+			unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? innerHeight : 1,
+			dx = e.deltaX * unit,
+			dy = e.deltaY * unit
+		// Browsers report a trackpad pinch as a wheel with Ctrl held.
+		if (e.ctrlKey || e.metaKey) {
+			e.preventDefault()
+			if (zoomable())
+				c.zoom(Math.exp(-Math.max(-30, Math.min(30, dy)) * 0.01), modelView())
+			return
+		}
+		const surface = at.closest('.picture, canvas')
+		if (surface && modelView() && c.pose().zoom > 1) {
+			e.preventDefault()
+			pages.hold(dy, e.timeStamp)
+			const p = c.pose()
+			c.turn({
+				x: p.x - (dx * 0.005) / p.zoom,
+				y: p.y + (dy * 0.005) / p.zoom,
+			})
+			return
+		}
+		if (surface && !modelView() && c.view().zoom > 1) {
+			e.preventDefault()
+			pages.hold(dy, e.timeStamp)
+			const v = c.view()
+			c.pan(v.x - dx / surface.clientWidth, v.y - dy / surface.clientHeight)
+			return
+		}
+		for (
+			let el: Element | null = at;
+			el && !el.matches('.viewport, .stage');
+			el = el.parentElement
+		) {
+			const room =
+				dy > 0 ? el.scrollHeight - el.clientHeight - el.scrollTop : el.scrollTop
+			if (
+				Math.abs(dy) > Math.abs(dx) &&
+				room > 1 &&
+				/auto|scroll/u.test(getComputedStyle(el).overflowY)
+			) {
+				pages.hold(dy, e.timeStamp)
+				return
+			}
+		}
+		const step = pages.turn(dx, dy, e.timeStamp)
+		if (step === undefined) return
+		e.preventDefault()
+		if (!step) return
+		const list = comparing() ? group() : props.list
+		const next = list[list.indexOf(item()) + step]
+		if (next) pick(next)
+	}
 	let strip!: HTMLElement
 	createEffect(box.activeIndex, (n) => {
 		const button = strip?.children[n]
@@ -426,6 +490,9 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 		<LightboxContent
 			aria-label={t('查看', 'View')}
 			class="gallery"
+			ref={(el: HTMLElement) =>
+				el.addEventListener('wheel', wheel, { capture: true, passive: false })
+			}
 			onKeyDown={shortcut}
 		>
 			<header class="tools">

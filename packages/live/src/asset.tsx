@@ -104,12 +104,6 @@ function Picture(props: View) {
 			data-ramka-no-pull={(state()?.zoom ?? 1) > 1 ? '' : undefined}
 			style={{ 'touch-action': (state()?.zoom ?? 1) > 1 ? 'none' : undefined }}
 			onDblClick={() => zoom(state()?.zoom === 1 ? 2 : 0)}
-			onWheel={(e) => {
-				if (props.controls) {
-					e.preventDefault()
-					zoom(Math.exp(-e.deltaY * 0.002))
-				}
-			}}
 			onPointerDown={(e) => {
 				const v = state()
 				if (!v || v.zoom <= 1) return
@@ -549,12 +543,6 @@ function Scene(props: View) {
 			onPointerMove={(e) => {
 				if (e.currentTarget.hasPointerCapture(e.pointerId))
 					drag(e.movementX, e.movementY, e.shiftKey || e.buttons === 2)
-			}}
-			onWheel={(e) => {
-				if (props.controls) {
-					e.preventDefault()
-					props.controls.zoom(Math.exp(-e.deltaY * 0.002), true)
-				}
 			}}
 		/>
 	)
