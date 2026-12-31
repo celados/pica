@@ -4,8 +4,8 @@ title: 走 MCP 的扩展 — 让扩展接入只有 MCP 的厂商额度
 description: >
   扩展除了 HTTP，还可以走本机 mcpx 里已登录的 MCP 服务。付费的工具调用仍由基座发、只发一次。
   第一个是 Tripo Studio（`tripo-mcp`），用会员额度；原来的 Tripo 扩展改名 `tripo-api`。
-status: draft
-version: 0.1
+status: accepted
+version: 0.2
 generated: { by: claude-code/claude-opus-5-6, at: '2026-12-31T00:00:00+08:00' }
 stale_after: 2027-03-31
 tags: [pica, provider, extension, mcp, tripo]
@@ -13,7 +13,7 @@ tags: [pica, provider, extension, mcp, tripo]
 
 # 走 MCP 的扩展
 
-> 前置：[自定义 provider 扩展](2026-12-30-provider-extensions.md)。没写到的都沿用它。
+> 前置：[自定义 provider 扩展](2026-12-30-provider-extensions.md)。没写到的都沿用它。v0.2 按 GPT Astra 的评审修订，裁决见 §11。
 
 ## 1. 为什么
 
@@ -36,48 +36,44 @@ export const tripoMcp = defineProvider({
 	name: 'Tripo Studio (MCP)',
 	mcp: {
 		server: 'tripo', // mcpx 里的名字
-		url: 'https://msapi.tripo3d.ai/mcp', // 没注册时，提示里给出的地址
+		url: 'https://msapi.tripo3d.ai/mcp', // 只用在提示里：没注册时告诉人该注册哪个
+		// 证明这个账号现在能用的一次免费读取；config.check 和每次付费前都用它
+		probe: { tool: 'tripo_list_model_tasks', input: { page_size: 1 } },
 		// upload、poll、lookup 能调的工具：只读的，和不花 credits 的
-		free: [
-			'tripo_create_image_upload_grant',
-			'tripo_get_model_task',
-			'tripo_get_model_task_by_idempotency_key',
-			'tripo_export_model',
-			'tripo_get_model_export',
-		],
+		free: ['tripo_create_image_upload_grant', 'tripo_get_model_task', …],
 	},
-	models: [ … ],
+	models: [{ id: 'text-to-model', tool: 'tripo_text_to_model', … }],
 	upload: async (file, { mcp, put }) => { … }, // 取授权，再把字节 PUT 到给的地址
-	submit: ({ model, input }) => ({ tool: TOOL[model], input }),
+	submit: ({ model, input }) => input, // 只构造参数；工具由模型静态声明
 	label: 'idempotency_key', // 基座写入尝试 id
 	answer: (reply) => …, // { ok: true, value } 或 { ok: false, message }
-	poll: async ({ id }, { mcp }) => { … },
-	// 应答丢了：用键问厂商。found: false 返回 null，保持 unknown
-	lookup: async ({ label, tool }, { mcp }) => ({ id }),
+	poll: async ({ id }, { mcp }) => { … }, // mcp(tool, input) → value，工具报错则抛出
+	lookup: async ({ label, tool }, { mcp }) => ({ id }), // 没有就返回 null
 })
 ```
 
-| 基座                   | HTTP                          | MCP                                                   |
-| ---------------------- | ----------------------------- | ----------------------------------------------------- |
-| 付费请求               | `POST baseUrl + path` 一次    | `server.tool(input)` 一次，指定账号                   |
-| 确定没发出             | 401                           | mcpx 没装、没注册、没登录、连不上、参数在本地就不合格 |
-| 说不清                 | 断线、超时、5xx、认不出的回答 | 断线、超时、子进程被杀、输出读不懂、认不出的工具错误  |
-| `answer` 被问          | 2xx、4xx                      | 工具返回了数据，或返回了工具错误                      |
-| 恢复时核对“发到了哪里” | `wire.baseUrl`                | `wire.mcp`（服务名与地址）                            |
+| 基座           | HTTP                          | MCP                                                                |
+| -------------- | ----------------------------- | ------------------------------------------------------------------ |
+| 付费请求       | `POST baseUrl + path` 一次    | `server.<模型的 tool>(input)` 一次，指定账号                       |
+| 确定没发出     | 401                           | `probe` 没通过；或 mcpx 回执证明这次调用没送出                     |
+| 说不清         | 断线、超时、5xx、认不出的回答 | 其余一切：断线、超时、子进程被杀、输出读不懂、认不出的工具错误     |
+| `answer` 被问  | 2xx、4xx                      | 工具返回了数据，或返回了工具错误                                   |
+| 恢复时核对目标 | `wire.baseUrl`                | `wire.server`（mcpx 里的服务名）；`wire.tool` 是当时付费的那个工具 |
 
-- **`find` 与 `lookup` 二选一**，都要求有 `label`。`find` 列出任务，由基座比对标签；`lookup` 由厂商按键精确查，返回的就是那一条。它只适合厂商文档写明“键唯一对应一次提交”的情况。
-- **`lookup` 返回 null 不等于没提交**：Tripo 会回答“有记录但未确认执行”。保持 `unknown`，请人看。
-- **`free` 是作者的声明，基座验证不了工具真的免费**，但能保证 `submit` 用到的工具不在里面，也保证 `upload`、`poll`、`lookup` 碰不到名单外的工具。比 HTTP 扩展的防线更强：那边 `http` 能打到任何路径。
-- `put(url, file, headers)` 只上传一个输入文件：只许 https 公网地址，不跟随重定向，不带任何账号信息。
+- **付费工具写在模型上**，加载时就能查出它和 `free` 有没有交集：任何一个模型的付费工具都不能出现在 `free` 里。`upload`、`poll`、`lookup` 调名单外的工具，一律拒绝。工具是否真的免费仍是作者的声明，基座验证不了。
+- **`lookup` 与 `find` 二选一**，都要求有 `label`。`find` 列出任务，由基座比对标签；`lookup` 由厂商按键精确查，只适合厂商写明“一个键对应一次提交”的情况。分开是因为 Tripo 的回答里不带键：硬塞进 `find`，扩展就得自己编一个标签回来，基座的比对成了摆设。
+- **`lookup` 返回 null 不等于没提交**，保持 `unknown`，请人看。Tripo 会回答“有记录但未确认执行”，这种也返回 null；任务类型和当时的工具对不上，同样返回 null。
+- `put(url, file, headers)` 只上传一个输入文件：只许 https 公网地址，不跟随重定向，不带账号信息。
+- **账号名、服务名在 mcpx 里不要改绑给别人**，和 fal 换 key 是同一个约定。改绑了也不会重复付费：查不到就停在 `unknown`。
 
 ## 4. 生成之后还要导出
 
 Studio 的生成任务完成后没有模型地址，要再调一次导出才有。导出不花 credits，但它是一次写操作。
 
-- 放在 `poll` 里做：任务成功 → 用**从任务 id 算出的固定键**请求导出 → 返回 `waiting` → 下次再问，导出好了才算 `done`。同一个键重复请求，厂商返回同一次导出，所以轮询多少次、几个进程一起问都一样。
-- **导出失败不算生成失败。** 钱已经花了、模型还在，报 `no_answer`；报成 `failed` 会让脚本转去付费调用别的模型。
+- 放在 `poll` 里：任务成功 → 用**从任务 id 算出的固定键**请求导出 → 看这次的回答：已成功就当场取地址、返回 `done`；没完成才 `waiting`。实测同一个键返回同一次导出，所以轮询多少次、几个进程一起问都一样，不需要本地记阶段。
+- **导出失败不算生成失败。** 钱已经花了、模型还在，报 `no_answer`，并说清“生成已完成，导出没成”和厂商的原因；报成 `failed` 会让脚本转去付费调用别的模型。不自动换键重试。
 - 下载地址过期后重新 `poll`，得到新地址，走原有的刷新规则。
-- 固定导出 GLB，并附厂商给的预览图。别的格式等用到再加。
+- 固定导出 GLB。不附预览图：它时有时无，会让刷新时的文件位置对不上。
 
 ## 5. 画布
 
@@ -85,7 +81,13 @@ Studio 的生成任务完成后没有模型地址，要再调一次导出才有�
 
 ## 6. 传输层
 
-`packages/higgsfield/src/mcpx.ts` 已经把 mcpx 的结果分成“成功 / 工具报错 / 确定没发出 / 说不清”，但写死了 `higgsfield`。改成接受服务名，搬到单独的 `packages/mcpx`，Higgsfield 和扩展共用。`tool_error` 的分类留在各自的 provider。
+`packages/higgsfield/src/mcpx.ts` 改成接受服务名，搬到单独的 `packages/mcpx`，Higgsfield 和扩展共用。工具错误的含义留在各自的 provider。
+
+**同时修正一处会重复付费的判断。** 现在它凭错误文案（`ECONNREFUSED`、`Unable to connect` 等）认定“没发出”，于是换账号再付一次；可任务受理之后断线，也会是同样的文案，而 mcpx 的回执明明写着 `unknown`。改为：
+
+- **付费前先用同一账号做一次免费读取**，没通过就不过闸门。没装、没注册、没登录、账号名不对、连不上，都在这里现形，这时付费调用根本没有开始。
+- **付费调用只认回执**：子进程没能启动；或错误码属于执行前就拒绝的那几种，且回执里没有这个工具；或回执写明 `rejected … not_sent`。除此之外一律“说不清”。不看错误文案。
+- 工具结果取 `raw`，错误文本是厂商原文，不带 mcpx 加的账号前缀。
 
 ## 7. Tripo Studio
 
@@ -112,11 +114,19 @@ Studio 的生成任务完成后没有模型地址，要再调一次导出才有�
 ## 9. 怎么证明
 
 - 用假 mcpx 跑完整 `providerContract` 和模拟世界。
-- 每个新防线一条变异：名单外的工具、`submit` 工具混进 `free`、说不清被当成没发出、账号没有显式传、换了服务仍去恢复、`lookup` 返回空却重发。
-- 离线自检的 `samples` 支持按工具名给回答，因为一次 `poll` 会连着问几个工具。
+- 每个新防线一条变异：名单外的工具、付费工具混进 `free`、回执 `unknown` 被当成没发出、省掉 `probe`、账号没有显式传、`lookup` 返回空却重发、导出失败报成 `failed`。
+- 离线自检的 `samples` 按**工具名加预期参数**给回答；没有对应样例的调用直接报错，否则传错键、拿生成任务的 id 去查导出都能通过。查四组：付费调用；`lookup` 命中与未命中；`poll` 的生成中、导出中、完成、导出失败；刷新后文件位置不变。
+- 传输故障、并发、换账号由假 mcpx 和执行器的测试覆盖，不写进自检。
+- 过一天用已有的导出再取一次地址，确认同一个键过期后仍能拿到新链接。免费。
 - 接入后做一次最便宜的真实调用，连同画布显示一起核对。
 
 ## 10. 不做
 
 - 扩展直连 MCP 地址、自己做 OAuth：登录和刷新是 mcpx 的事，再做一遍只会多一份凭据。
 - 自动把 MCP 的工具表变成模型：工具里混着上传、查询和编辑，哪个是付费生成、怎么算完成，都要人说明。
+
+## 11. 评审裁决
+
+GPT Astra（2026-12-31，对 v0.1）：八条中七条照改，均已并入上文。
+
+一条没照改：要求每次发送、恢复前核对 mcpx 里实际注册的地址。mcpx 不公开这个地址；而同名服务被改注册到别处时，后果只是查不到任务、停在 `unknown`，不会多付。为此每次多问一遍不值得，写成约定。
