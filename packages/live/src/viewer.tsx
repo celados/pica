@@ -46,6 +46,7 @@ import { controls, type Controls } from './controls.ts'
 import { description } from './layout.ts'
 import { pager } from './pager.ts'
 import { Actions, type Desk } from './review.tsx'
+import { Scroll } from './scroll.tsx'
 import { Wax } from './wax.tsx'
 import { file, model, price, t, generation } from './words.ts'
 
@@ -131,78 +132,82 @@ function Details(props: { item: Item; media: Output | null; version: number }) {
 		...step().attachments,
 	]
 	return (
-		<aside class="details" data-ramka-no-pull="">
-			<Show when={step().prompt}>
-				<p>{step().prompt}</p>
-			</Show>
-			<dl>
-				<dt>{t('模型', 'Model')}</dt>
-				<dd>{step().model}</dd>
-				<For each={Object.entries(step().parameters)} keyed={(e) => e[0]}>
-					{(entry) => (
-						<>
-							<dt>{entry()[0]}</dt>
-							<dd>{entry()[1]}</dd>
-						</>
+		<Scroll class="details" label={t('详情', 'Details')} data-ramka-no-pull="">
+			<div class="fields">
+				<Show when={step().prompt}>
+					<p>{step().prompt}</p>
+				</Show>
+				<dl>
+					<dt>{t('模型', 'Model')}</dt>
+					<dd>{step().model}</dd>
+					<For each={Object.entries(step().parameters)} keyed={(e) => e[0]}>
+						{(entry) => (
+							<>
+								<dt>{entry()[0]}</dt>
+								<dd>{entry()[1]}</dd>
+							</>
+						)}
+					</For>
+				</dl>
+				<Show when={props.item.candidate?.versions[props.version]?.formats}>
+					{(formats) => (
+						<Show
+							when={formats().length > 1}
+							fallback={
+								<Download media={formats()[0]} name={formats()[0].pointer} />
+							}
+						>
+							<Loading fallback={<Download media={formats()[0]} />}>
+								<Formats files={formats()} />
+							</Loading>
+						</Show>
 					)}
-				</For>
-			</dl>
-			<Show when={props.item.candidate?.versions[props.version]?.formats}>
-				{(formats) => (
-					<Show
-						when={formats().length > 1}
-						fallback={
-							<Download media={formats()[0]} name={formats()[0].pointer} />
-						}
-					>
-						<Loading fallback={<Download media={formats()[0]} />}>
-							<Formats files={formats()} />
-						</Loading>
-					</Show>
-				)}
-			</Show>
-			<Show
-				when={props.media && format(props.media) === 'SVG' && props.media.hash}
-				keyed
-			>
-				{(_hash) => <Source media={props.media!} />}
-			</Show>
-			<Show when={attachments().length}>
-				<h3>{t('附件', 'Attachments')}</h3>
-				<For each={attachments()} keyed={(m) => m.hash}>
-					{(m) => (
-						<div class="attachment">
-							<Show when={kind(m()) === 'image'}>
-								<img loading="lazy" src={file(m().hash)} alt="" />
-							</Show>
-							<div>
-								<span>{m().pointer.slice(1)}</span>
-								<Download media={m()} name={m().pointer} />
-							</div>
-						</div>
-					)}
-				</For>
-			</Show>
-			<Show
-				when={
-					step().text &&
-					(props.media ||
-						step().text?.startsWith('{') ||
-						step().text?.startsWith('['))
-				}
-			>
-				<Show when={extra()} fallback={<pre>{step().text}</pre>}>
-					<For each={extra()} keyed={(f) => f.key}>
-						{(f) => (
-							<div>
-								<span>{f().key}</span>
-								<p>{f().value}</p>
+				</Show>
+				<Show
+					when={
+						props.media && format(props.media) === 'SVG' && props.media.hash
+					}
+					keyed
+				>
+					{(_hash) => <Source media={props.media!} />}
+				</Show>
+				<Show when={attachments().length}>
+					<h3>{t('附件', 'Attachments')}</h3>
+					<For each={attachments()} keyed={(m) => m.hash}>
+						{(m) => (
+							<div class="attachment">
+								<Show when={kind(m()) === 'image'}>
+									<img loading="lazy" src={file(m().hash)} alt="" />
+								</Show>
+								<div>
+									<span>{m().pointer.slice(1)}</span>
+									<Download media={m()} name={m().pointer} />
+								</div>
 							</div>
 						)}
 					</For>
 				</Show>
-			</Show>
-		</aside>
+				<Show
+					when={
+						step().text &&
+						(props.media ||
+							step().text?.startsWith('{') ||
+							step().text?.startsWith('['))
+					}
+				>
+					<Show when={extra()} fallback={<pre>{step().text}</pre>}>
+						<For each={extra()} keyed={(f) => f.key}>
+							{(f) => (
+								<div>
+									<span>{f().key}</span>
+									<p>{f().value}</p>
+								</div>
+							)}
+						</For>
+					</Show>
+				</Show>
+			</div>
+		</Scroll>
 	)
 }
 function Toolbar(props: { c: Controls; model: boolean }) {
@@ -636,60 +641,63 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 								</Show>
 							}
 						>
-							<div
-								class={{ comparison: true, tracks: type() === 'audio' }}
-								data-ramka-no-pull=""
-							>
-								<For each={group()} keyed={(i) => i.id}>
-									{(i, n) => (
-										<div
-											class="pair"
-											aria-current={item().id === i().id ? 'true' : 'false'}
-											onPointerDown={() => pick(i())}
-											onFocusIn={() => {
-												if (item().id !== i().id) pick(i())
-											}}
-										>
-											<div
-												class="pairMedia"
-												style={{ '--ratio': String(media(i())?.ratio ?? 1.65) }}
-											>
-												<Asset
-													media={media(i())}
-													controls={session()}
-													selected={item().id === i().id}
-													text={i().step.text}
-													scope={i().candidate?.scope}
-												/>
-												<Wax id={i().id} mark={mark(i())} w={380} h={240} />
-											</div>
-											<button
-												class="pairLabel"
-												onClick={() => pick(i())}
-												title={diff(i())}
-											>
-												<b>{n() + 1}</b>
-												<Show when={diff(i())}>
-													<span>{diff(i())}</span>
-												</Show>
-												<Show when={type() === 'audio'}>
-													{item().id === i().id
-														? t('正在听', 'Listening')
-														: t('切换试听', 'Listen')}
-												</Show>
-											</button>
-											<div class="decide">
-												<Actions
-													desk={props.desk}
-													step={i().step}
-													target={target(i().step, i().index)}
-													large
-													candidate
-												/>
-											</div>
-										</div>
-									)}
-								</For>
+							<div class="comparison" data-ramka-no-pull="">
+								<Scroll class="all" fill>
+									<div class={{ pairs: true, tracks: type() === 'audio' }}>
+										<For each={group()} keyed={(i) => i.id}>
+											{(i, n) => (
+												<div
+													class="pair"
+													aria-current={item().id === i().id ? 'true' : 'false'}
+													onPointerDown={() => pick(i())}
+													onFocusIn={() => {
+														if (item().id !== i().id) pick(i())
+													}}
+												>
+													<div
+														class="pairMedia"
+														style={{
+															'--ratio': String(media(i())?.ratio ?? 1.65),
+														}}
+													>
+														<Asset
+															media={media(i())}
+															controls={session()}
+															selected={item().id === i().id}
+															text={i().step.text}
+															scope={i().candidate?.scope}
+														/>
+														<Wax id={i().id} mark={mark(i())} w={380} h={240} />
+													</div>
+													<button
+														class="pairLabel"
+														onClick={() => pick(i())}
+														title={diff(i())}
+													>
+														<b>{n() + 1}</b>
+														<Show when={diff(i())}>
+															<span>{diff(i())}</span>
+														</Show>
+														<Show when={type() === 'audio'}>
+															{item().id === i().id
+																? t('正在听', 'Listening')
+																: t('切换试听', 'Listen')}
+														</Show>
+													</button>
+													<div class="decide">
+														<Actions
+															desk={props.desk}
+															step={i().step}
+															target={target(i().step, i().index)}
+															large
+															candidate
+														/>
+													</div>
+												</div>
+											)}
+										</For>
+									</div>
+								</Scroll>
 							</div>
 						</Show>
 					</div>

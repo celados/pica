@@ -20,6 +20,7 @@ import { cards, target, kind, type CardItem } from './assets.ts'
 import { commonTitle, candidateCount } from './choices.ts'
 import { description, layout, cardLabel } from './layout.ts'
 import { Actions, createDesk, Handover, dropped, type Desk } from './review.tsx'
+import { Scroll } from './scroll.tsx'
 import { Viewer, poster, Badge } from './viewer.tsx'
 import { Rough, Wax } from './wax.tsx'
 import { elapsed, generation, model, price, t, usd, zh } from './words.ts'
@@ -128,7 +129,14 @@ function Card(props: {
 					when={s().state === 'done'}
 					fallback={
 						<div class="blank">
-							<p title={s().message ?? s().prompt}>{message()}</p>
+							<Show
+								when={['failed', 'unknown', 'trouble'].includes(s().state)}
+								fallback={<p title={s().prompt}>{message()}</p>}
+							>
+								<Scroll class="reason">
+									<p>{message()}</p>
+								</Scroll>
+							</Show>
 							<div class="now">
 								<Switch>
 									<Match when={s().state === 'waiting'}>
@@ -264,19 +272,10 @@ function Board(props: { page: Snapshot }) {
 		if (!script()) return
 		highlight(statement)
 		if (statement !== null) {
-			const code = document.querySelector<HTMLElement>('.script .code')
-			const part = code?.querySelector<HTMLElement>(
-				'[data-statement="' + statement + '"]',
-			)
-			if (
-				part &&
-				code &&
-				(part.offsetTop < code.scrollTop ||
-					part.offsetTop + part.offsetHeight >
-						code.scrollTop + code.clientHeight)
-			)
-				code.scrollTo({
-					top: part.offsetTop - 16,
+			document
+				.querySelector('.script [data-statement="' + statement + '"]')
+				?.scrollIntoView({
+					block: 'nearest',
 					behavior: calm.matches ? 'instant' : 'smooth',
 				})
 		}
@@ -296,17 +295,21 @@ function Board(props: { page: Snapshot }) {
 	const [room, setRoom] = createSignal(innerWidth - 64)
 	const graph = createMemo(() => layout(props.page, room()))
 	const facts = createMemo(() => summary(props.page))
-	let main!: HTMLElement
+	let board!: HTMLElement, main!: HTMLElement
 	onSettled(() => {
+		// The page itself does not scroll, so the keys need somewhere to go.
+		board.focus({ preventScroll: true })
 		let resize = 0
-		const observer = new ResizeObserver((entries) => {
-			const entry = entries[0]
-			if (entry) {
-				cancelAnimationFrame(resize)
-				resize = requestAnimationFrame(() => setRoom(entry.contentRect.width))
-			}
+		const observer = new ResizeObserver(() => {
+			cancelAnimationFrame(resize)
+			resize = requestAnimationFrame(() =>
+				setRoom(
+					board.clientWidth -
+						2 * parseFloat(getComputedStyle(main).paddingLeft),
+				),
+			)
 		})
-		observer.observe(main)
+		observer.observe(board)
 		const timer = setInterval(() => setNow(Date.now()), 1000)
 		return () => {
 			cancelAnimationFrame(resize)
@@ -316,161 +319,171 @@ function Board(props: { page: Snapshot }) {
 		}
 	})
 	return (
-		<div class={{ coding: script() }}>
+		<div class={{ live: true, coding: script() }}>
 			<Rough />
-			<header class="page">
-				<div>
-					<h1>{props.page.name}</h1>
-					<p class="status" aria-live="polite">
-						<b>{facts().status}</b>
-						{facts().detail}
-						<button
-							aria-expanded={script() ? 'true' : 'false'}
-							onClick={() => (script() ? closeScript() : void openScript())}
-						>
-							{script() ? hide : reading}
-						</button>
-						<Show when={props.page.latest}>
-							{(id) => (
-								<a href={'../' + id() + '/'}>
-									{t('有更新的一版', 'A newer version exists')} →
-								</a>
-							)}
-						</Show>
-					</p>
-				</div>
-				<div class="money">
-					<strong>{facts().money}</strong>
-					<span>{facts().limit}</span>
-					<Show when={dropped(props.page)}>
-						<span>{dropped(props.page)}</span>
-					</Show>
-				</div>
-			</header>
-			<Show when={props.page.stopped}>
-				{(stop) => (
-					<p {...stylex.props(styles.notice)}>
-						{t(
-							`计划停在${stop().line ? '第 ' + stop().line + ' 行' : '第 ' + stop().step + ' 步'}，后面的步骤运行后才出现。`,
-							`Plan stopped at ${stop().line ? 'line ' + stop().line : 'step ' + stop().step}. Later steps appear when the script runs.`,
-						)}
-					</p>
-				)}
-			</Show>
-			<Lightbox
-				morphTo="active"
-				onOpenChange={setViewing}
-				viewTransition={!calm.matches}
-				awaitImageDecode={false}
-				scrollTriggerIntoView={[
-					{ type: 'onChange', behavior: 'instant' },
-					{ type: 'onOpenComplete', behavior: 'instant' },
-				]}
+			<Scroll
+				class="board"
+				sideways
+				label={t('画布', 'Board')}
+				viewport={(el) => {
+					board = el
+					el.tabIndex = -1
+				}}
 			>
-				<main ref={main}>
-					<div
-						id="flow"
-						style={{
-							width: graph().width + 'px',
-							height: graph().height + 'px',
-						}}
-					>
-						<svg id="edges" aria-hidden="true">
-							<For each={graph().edges} keyed={(e) => e.id}>
-								{(e) => (
-									<path
-										class={{
-											live: e().live,
-											dim: dim(e().statement),
-											lit: focus() !== null && focus() === e().statement,
-										}}
-										d={e().d}
-									/>
+				<header class="page">
+					<div>
+						<h1>{props.page.name}</h1>
+						<p class="status" aria-live="polite">
+							<b>{facts().status}</b>
+							{facts().detail}
+							<button
+								aria-expanded={script() ? 'true' : 'false'}
+								onClick={() => (script() ? closeScript() : void openScript())}
+							>
+								{script() ? hide : reading}
+							</button>
+							<Show when={props.page.latest}>
+								{(id) => (
+									<a href={'../' + id() + '/'}>
+										{t('有更新的一版', 'A newer version exists')} →
+									</a>
+								)}
+							</Show>
+						</p>
+					</div>
+					<div class="money">
+						<strong>{facts().money}</strong>
+						<span>{facts().limit}</span>
+						<Show when={dropped(props.page)}>
+							<span>{dropped(props.page)}</span>
+						</Show>
+					</div>
+				</header>
+				<Show when={props.page.stopped}>
+					{(stop) => (
+						<p {...stylex.props(styles.notice)}>
+							{t(
+								`计划停在${stop().line ? '第 ' + stop().line + ' 行' : '第 ' + stop().step + ' 步'}，后面的步骤运行后才出现。`,
+								`Plan stopped at ${stop().line ? 'line ' + stop().line : 'step ' + stop().step}. Later steps appear when the script runs.`,
+							)}
+						</p>
+					)}
+				</Show>
+				<Lightbox
+					morphTo="active"
+					onOpenChange={setViewing}
+					viewTransition={!calm.matches}
+					awaitImageDecode={false}
+					scrollTriggerIntoView={[
+						{ type: 'onChange', behavior: 'instant' },
+						{ type: 'onOpenComplete', behavior: 'instant' },
+					]}
+				>
+					<main ref={main}>
+						<div
+							id="flow"
+							style={{
+								width: graph().width + 'px',
+								height: graph().height + 'px',
+							}}
+						>
+							<svg id="edges" aria-hidden="true">
+								<For each={graph().edges} keyed={(e) => e.id}>
+									{(e) => (
+										<path
+											class={{
+												live: e().live,
+												dim: dim(e().statement),
+												lit: focus() !== null && focus() === e().statement,
+											}}
+											d={e().d}
+										/>
+									)}
+								</For>
+							</svg>
+							<For each={props.page.inputs} keyed={(i) => i.id}>
+								{(i) => (
+									<div class="input" style={box(graph().boxes.get(i().id)!)}>
+										<Show when={i().media}>
+											<div class="pin">
+												<Asset media={i().media} small />
+											</div>
+										</Show>
+										<span title={i().name}>{i().name}</span>
+									</div>
 								)}
 							</For>
-						</svg>
-						<For each={props.page.inputs} keyed={(i) => i.id}>
-							{(i) => (
-								<div class="input" style={box(graph().boxes.get(i().id)!)}>
-									<Show when={i().media}>
-										<div class="pin">
-											<Asset media={i().media} small />
-										</div>
-									</Show>
-									<span title={i().name}>{i().name}</span>
-								</div>
-							)}
-						</For>
-						<For each={graph().groups} keyed={(g) => g.id}>
-							{(group) => (
-								<>
-									<div
-										class={{
-											head: true,
-											new: true,
-											dim: dim(group().steps[0]!.statement),
-										}}
-										onPointerEnter={() => point(group().steps[0]!.statement)}
-										onPointerLeave={() => point(null)}
-										style={box(graph().headings.get(group().id)!)}
-									>
-										<b title={heading(group().steps)}>
-											{heading(group().steps)}
-										</b>
-										<Show
-											when={group().steps.every(
-												(s) => s.model === group().steps[0]!.model,
-											)}
+							<For each={graph().groups} keyed={(g) => g.id}>
+								{(group) => (
+									<>
+										<div
+											class={{
+												head: true,
+												new: true,
+												dim: dim(group().steps[0]!.statement),
+											}}
+											onPointerEnter={() => point(group().steps[0]!.statement)}
+											onPointerLeave={() => point(null)}
+											style={box(graph().headings.get(group().id)!)}
 										>
-											<span class="sub" title={group().steps[0]!.model}>
-												{model(group().steps[0]!)}
-											</span>
-										</Show>
-									</div>
-									<For
-										each={group().steps.flatMap(cards)}
-										keyed={(item) => item.id}
-									>
-										{(item) => {
-											const s = () => item().step
-											return (
-												<article
-													data-s={s().state}
-													data-mark={
-														desk.find(target(s(), item().index))?.verdict
-													}
-													class={{
-														shot: true,
-														new: true,
-														fresh: true,
-														dim: dim(s().statement),
-													}}
-													onPointerEnter={() => point(s().statement)}
-													onPointerLeave={() => point(null)}
-													onFocusIn={() => point(s().statement)}
-													onFocusOut={() => point(null)}
-													style={box(graph().boxes.get(item().id)!)}
-												>
-													<Card
-														desk={desk}
-														w={graph().boxes.get(item().id)!.w}
-														h={graph().boxes.get(item().id)!.h}
-														step={s()}
-														group={group().steps}
-														now={now()}
-														item={item()}
-													/>
-												</article>
-											)
-										}}
-									</For>
-								</>
-							)}
-						</For>
-					</div>
-				</main>
-				<Viewer desk={desk} groups={graph().groups} />
-			</Lightbox>
+											<b title={heading(group().steps)}>
+												{heading(group().steps)}
+											</b>
+											<Show
+												when={group().steps.every(
+													(s) => s.model === group().steps[0]!.model,
+												)}
+											>
+												<span class="sub" title={group().steps[0]!.model}>
+													{model(group().steps[0]!)}
+												</span>
+											</Show>
+										</div>
+										<For
+											each={group().steps.flatMap(cards)}
+											keyed={(item) => item.id}
+										>
+											{(item) => {
+												const s = () => item().step
+												return (
+													<article
+														data-s={s().state}
+														data-mark={
+															desk.find(target(s(), item().index))?.verdict
+														}
+														class={{
+															shot: true,
+															new: true,
+															fresh: true,
+															dim: dim(s().statement),
+														}}
+														onPointerEnter={() => point(s().statement)}
+														onPointerLeave={() => point(null)}
+														onFocusIn={() => point(s().statement)}
+														onFocusOut={() => point(null)}
+														style={box(graph().boxes.get(item().id)!)}
+													>
+														<Card
+															desk={desk}
+															w={graph().boxes.get(item().id)!.w}
+															h={graph().boxes.get(item().id)!.h}
+															step={s()}
+															group={group().steps}
+															now={now()}
+															item={item()}
+														/>
+													</article>
+												)
+											}}
+										</For>
+									</>
+								)}
+							</For>
+						</div>
+					</main>
+					<Viewer desk={desk} groups={graph().groups} />
+				</Lightbox>
+			</Scroll>
 			<Show when={panel()} keyed>
 				{(Script) => (
 					<Script

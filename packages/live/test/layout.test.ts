@@ -140,3 +140,22 @@ test('captions show only the difference, with the prompt taking precedence', () 
 	expect(description(a, [a, b])).toBe('seed 1')
 	expect(description(a, [a, { ...b, prompt: 'sea' }])).toBe(a.prompt)
 })
+
+test('the board fits the room whenever one candidate per row would', () => {
+	// Every column has several candidates that share their parent, so each could
+	// use all the spare room alone; together they must not.
+	for (let columns = 1; columns <= 4; columns++)
+		for (let count = 1; count <= 6; count++) {
+			const steps = Array.from({ length: columns }, (_, c) =>
+				Array.from({ length: count }, (_, i) =>
+					step(`${c}-${i}`, c, c ? [`${c - 1}-0`] : []),
+				),
+			).flat()
+			// 130 is the narrowest card of the default 5:4 shape.
+			const least = columns * 130 + (columns - 1) * 60
+			for (let room = least; room < 2200; room += 37)
+				expect(layout({ steps, inputs: [] }, room).width).toBeLessThanOrEqual(
+					room + 0.001,
+				)
+		}
+})

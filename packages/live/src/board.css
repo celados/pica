@@ -25,8 +25,23 @@ body {
 	background: var(--table);
 	color: var(--ink);
 	font-variant-numeric: tabular-nums;
-	min-height: 100dvh;
-	padding-bottom: 120px;
+}
+#root {
+	height: 100dvh;
+	display: flex;
+	flex-direction: column;
+}
+#root > .live {
+	flex: 1;
+	min-height: 0;
+}
+/* The board scrolls, not the page: its bars stop where the script begins. */
+.board {
+	height: 100%;
+}
+.board > [role='region'] {
+	container-type: inline-size;
+	box-shadow: none;
 }
 :where(
 	button:not(.tools button, .transport button, .details button),
@@ -56,6 +71,9 @@ header.page {
 	align-items: flex-end;
 	gap: 12px 32px;
 	padding: 28px 32px 16px;
+	position: sticky;
+	left: 0;
+	width: 100cqw;
 }
 .status {
 	color: var(--soft);
@@ -80,8 +98,7 @@ header.page {
 }
 
 main {
-	overflow-x: auto;
-	padding: 8px 32px 24px;
+	padding: 8px 32px 144px;
 }
 #flow {
 	position: relative;
@@ -174,17 +191,20 @@ main {
 }
 .script .code {
 	position: relative;
-	overflow: auto;
-	overscroll-behavior: contain;
-	padding: 0 8px 40px;
 	flex: 1;
-	min-height: 0;
 	user-select: text;
 	-webkit-user-select: text;
 }
+.script .code > [role='region'] {
+	overscroll-behavior: contain;
+}
+.script .code pre:last-child {
+	margin-bottom: 32px;
+}
 .script pre {
+	scroll-margin-block: 16px;
 	position: relative;
-	margin: 0;
+	margin: 0 10px 0 8px;
 	padding: 6px 12px 6px 46px;
 	border-radius: 8px;
 	font:
@@ -198,8 +218,7 @@ main {
 	transition: background-color 0.3s ease;
 }
 @media (min-width: 1180px) {
-	.coding header.page,
-	.coding main {
+	.coding .board {
 		margin-right: 520px;
 	}
 	.coding .hand {
@@ -389,12 +408,9 @@ a {
 		width 0.55s cubic-bezier(0.3, 0.8, 0.3, 1),
 		height 0.55s cubic-bezier(0.3, 0.8, 0.3, 1);
 }
-.shot[data-s='trouble'] .blank p,
-.shot[data-s='failed'] .blank p,
-.shot[data-s='unknown'] .blank p {
+.blank .reason p {
 	display: block;
-	overflow: auto;
-	overflow-wrap: anywhere;
+	overflow: visible;
 }
 .blank p {
 	overflow-wrap: anywhere;

@@ -15,6 +15,7 @@ import { createEffect, createMemo, For, untrack } from 'solid-js'
 import type { Snapshot } from './protocol.ts'
 
 import { highlight } from './highlight.ts'
+import { Scroll } from './scroll.tsx'
 import { t } from './words.ts'
 
 type Props = {
@@ -66,33 +67,35 @@ function Code(props: Props) {
 		},
 	)
 	return (
-		<div
+		<Scroll
 			class="code"
-			ref={root}
+			label={t('脚本', 'Script')}
 			// Dragging in the text selects it instead of moving the panel.
 			data-drawer-no-drag=""
 			onPointerLeave={() => props.onFocus(null)}
 		>
-			<For each={parts()} keyed={false}>
-				{(p) => (
-					<pre
-						data-statement={p().part?.index}
-						data-line={p().part?.line}
-						class={{
-							on: !!p().part && props.focus === p().part!.index,
-							linked: !!p().part && linked(p().part!.index),
-							added: !!p().part?.fresh,
-						}}
-						onPointerEnter={() => {
-							const i = p().part?.index
-							props.onFocus(i !== undefined && linked(i) ? i : null)
-						}}
-					>
-						{p().text}
-					</pre>
-				)}
-			</For>
-		</div>
+			<div ref={root}>
+				<For each={parts()} keyed={false}>
+					{(p) => (
+						<pre
+							data-statement={p().part?.index}
+							data-line={p().part?.line}
+							class={{
+								on: !!p().part && props.focus === p().part!.index,
+								linked: !!p().part && linked(p().part!.index),
+								added: !!p().part?.fresh,
+							}}
+							onPointerEnter={() => {
+								const i = p().part?.index
+								props.onFocus(i !== undefined && linked(i) ? i : null)
+							}}
+						>
+							{p().text}
+						</pre>
+					)}
+				</For>
+			</div>
+		</Scroll>
 	)
 }
 

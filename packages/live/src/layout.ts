@@ -97,14 +97,25 @@ export function layout(page: Pick<Snapshot, 'steps' | 'inputs'>, room: number) {
 			min * Math.max(...col.flatMap((g) => g.steps.flatMap(cards).map(ratio))),
 	)
 	const extra = Math.max(0, available - minima.reduce((sum, n) => sum + n, 0))
-	const lanes = columns.map((col, i) =>
+	const lanesIn = (col: Group[], room: number) =>
 		col.flatMap((group) =>
-			lanesOf(group, parents, minima[i]! + extra).map((row) => ({
-				group,
-				row,
-			})),
-		),
-	)
+			lanesOf(group, parents, room).map((row) => ({ group, row })),
+		)
+	const lanes = columns.map((col, i) => lanesIn(col, minima[i]! + extra))
+	// Any column may take the spare room, but not all of them: while they do not
+	// fit side by side, the widest one that still can breaks its rows.
+	const rowsWidth = (col: (typeof lanes)[number]) =>
+		Math.max(...col.map((l) => width(l.row, min)))
+	while (lanes.reduce((sum, col) => sum + rowsWidth(col), 0) > available) {
+		const wide = lanes
+			.map((col, i) => ({ i, w: rowsWidth(col) }))
+			.filter(({ i, w }) =>
+				lanes[i]!.some((l) => l.row.length > 1 && width(l.row, min) === w),
+			)
+			.sort((a, b) => b.w - a.w)[0]
+		if (!wide) break
+		lanes[wide.i] = lanesIn(columns[wide.i]!, wide.w - 1)
+	}
 	const widths = (height: number) =>
 		lanes.map((col) => Math.max(...col.map((l) => width(l.row, height))))
 	let h = max

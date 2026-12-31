@@ -5,6 +5,7 @@ import type { Edit, Mark, Snapshot, Step } from './protocol.ts'
 import { primary } from './assets.ts'
 import { unpicked } from './choices.ts'
 import { groupsOf } from './layout.ts'
+import { Scroll } from './scroll.tsx'
 import { t, usd, file, model } from './words.ts'
 
 type Target = Pick<Mark, 'seq' | 'pointer'>
@@ -286,38 +287,44 @@ export function Handover(props: { desk: Desk }) {
 			<Show when={ready() || marks().length || owner()}>
 				<section class="hand">
 					<Show when={open() && marks().length}>
-						<ul>
-							<For each={marks()}>
-								{(m) => {
-									const step = page().steps.find((s) => Number(s.id) === m.seq)!
-									const media = step.outputs
-										.map(primary)
-										.find((o) => m.pointer === null || o?.pointer === m.pointer)
-									return (
-										<li>
-											<Show
-												when={media?.type.startsWith('image/')}
-												fallback={<i />}
-											>
-												<img src={file(media!.hash)} alt="" />
-											</Show>
-											<div>
-												{m.verdict === 'pick'
-													? pick
-													: m.verdict === 'drop'
-														? drop
-														: note}{' '}
-												{step.title || step.prompt}{' '}
-												<span>
-													{model(step)} {m.pointer}
-												</span>
-												<p>{m.note}</p>
-											</div>
-										</li>
-									)
-								}}
-							</For>
-						</ul>
+						<Scroll class="marks">
+							<ul>
+								<For each={marks()}>
+									{(m) => {
+										const step = page().steps.find(
+											(s) => Number(s.id) === m.seq,
+										)!
+										const media = step.outputs
+											.map(primary)
+											.find(
+												(o) => m.pointer === null || o?.pointer === m.pointer,
+											)
+										return (
+											<li>
+												<Show
+													when={media?.type.startsWith('image/')}
+													fallback={<i />}
+												>
+													<img src={file(media!.hash)} alt="" />
+												</Show>
+												<div>
+													{m.verdict === 'pick'
+														? pick
+														: m.verdict === 'drop'
+															? drop
+															: note}{' '}
+													{step.title || step.prompt}{' '}
+													<span>
+														{model(step)} {m.pointer}
+													</span>
+													<p>{m.note}</p>
+												</div>
+											</li>
+										)
+									}}
+								</For>
+							</ul>
+						</Scroll>
 					</Show>
 					<div class="bar" aria-live="polite">
 						<Show

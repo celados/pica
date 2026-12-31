@@ -1,6 +1,7 @@
 import { isRecord, valueAt } from '@celados/pica-core/pointer'
 import { createMemo, For, Show, createEffect } from 'solid-js'
 
+import { Scroll } from './scroll.tsx'
 import { elapsed } from './words.ts'
 
 type Line = { start: number; text: string }
@@ -56,45 +57,54 @@ export function Prose(props: {
 		const time = props.time ?? -1
 		return parsed().timed.findLastIndex((row) => row.start <= time)
 	})
-	let box!: HTMLDivElement
+	let box!: HTMLElement, body!: HTMLDivElement
 	createEffect(current, (index) => {
-		const line = box.children[index]
+		const line = body?.children[index]
 		if (line instanceof HTMLElement)
 			box.scrollTop =
 				line.offsetTop - box.clientHeight / 2 + line.clientHeight / 2
 	})
+	const empty = () => !!props.audio && !parsed().timed.length && !!parsed().json
 	return (
-		<div
-			ref={box}
-			class={{ prose: true, lyrics: props.audio ?? false }}
-			data-ramka-no-pull=""
+		<Show
+			when={!props.compact}
+			fallback={
+				<div class="prose">
+					<p class="excerpt">{excerpt()}</p>
+				</div>
+			}
 		>
-			<Show when={!props.compact} fallback={<p class="excerpt">{excerpt()}</p>}>
-				<Show
-					when={parsed().timed.length}
-					fallback={
-						<Show when={!props.audio || !parsed().json}>
-							<p class={{ json: parsed().json }}>{parsed().body}</p>
-						</Show>
-					}
+			<Show when={!empty()}>
+				<Scroll
+					class={{ prose: true, lyrics: props.audio ?? false }}
+					viewport={(el) => (box = el)}
+					fill
+					data-ramka-no-pull=""
 				>
-					<For each={parsed().timed} keyed={false}>
-						{(line, i) => (
-							<p class={{ line: true, singing: current() === i }}>
-								<Show
-									when={props.audio}
-									fallback={<time>{elapsed(line().start * 1000)}</time>}
-								>
-									<button onClick={() => props.seek?.(line().start)}>
-										{elapsed(line().start * 1000)}
-									</button>
-								</Show>
-								{line().text}
-							</p>
-						)}
-					</For>
-				</Show>
+					<div class="body" ref={body}>
+						<Show
+							when={parsed().timed.length}
+							fallback={<p class={{ json: parsed().json }}>{parsed().body}</p>}
+						>
+							<For each={parsed().timed} keyed={false}>
+								{(line, i) => (
+									<p class={{ line: true, singing: current() === i }}>
+										<Show
+											when={props.audio}
+											fallback={<time>{elapsed(line().start * 1000)}</time>}
+										>
+											<button onClick={() => props.seek?.(line().start)}>
+												{elapsed(line().start * 1000)}
+											</button>
+										</Show>
+										{line().text}
+									</p>
+								)}
+							</For>
+						</Show>
+					</div>
+				</Scroll>
 			</Show>
-		</div>
+		</Show>
 	)
 }

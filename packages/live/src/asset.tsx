@@ -424,7 +424,7 @@ function Model(props: View) {
 					if (!active && e.isIntersecting) observer.disconnect()
 				}
 			},
-			{ rootMargin: active ? '0px' : '150px' },
+			{ scrollMargin: active ? '0px' : '150px' },
 		)
 		observer.observe(frame)
 		return () => observer.disconnect()

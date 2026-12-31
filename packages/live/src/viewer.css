@@ -340,8 +340,9 @@
 .details {
 	border-left: 1px solid var(--line);
 	min-width: 0;
+}
+.fields {
 	padding: 16px 24px;
-	overflow: auto;
 	display: flex;
 	flex-direction: column;
 	gap: 14px;
@@ -546,8 +547,6 @@ canvas,
 	max-width: 36em;
 	max-height: 100%;
 	width: 100%;
-	padding: 32px 16px;
-	overflow: auto;
 	font:
 		19px/1.95 Georgia,
 		'Songti SC',
@@ -555,11 +554,14 @@ canvas,
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 	text-align: left;
-	scrollbar-width: thin;
+}
+.prose .body {
+	position: relative;
+	padding: 32px 16px;
+	align-content: safe center;
 }
 .large > .prose {
 	margin: auto;
-	align-content: safe center;
 	height: 100%;
 }
 .prose .line {
@@ -581,12 +583,11 @@ canvas,
 	max-height: 34%;
 	width: fit-content;
 	max-width: 100%;
-	padding: 0;
 	color: var(--soft);
 	font-size: 17px;
 }
-.lyrics:empty {
-	display: none;
+.lyrics .body {
+	padding: 0;
 }
 .lyrics .singing {
 	color: var(--ink);
@@ -631,14 +632,21 @@ canvas,
 .comparison {
 	position: absolute;
 	inset: 0;
-	display: flex;
+}
+.comparison .all {
+	height: 100%;
+}
+/* Too many to sit side by side: they wrap and scroll down, never sideways. */
+.pairs {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(var(--least), 1fr));
+	grid-auto-rows: minmax(260px, 1fr);
 	gap: 20px;
-	overflow: auto;
 	padding: 12px 32px;
+	--least: 200px;
 }
 .pair {
-	flex: 1;
-	min-width: 190px;
+	min-width: 0;
 	min-height: 0;
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
@@ -653,12 +661,17 @@ canvas,
 	place-items: center;
 	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }
+/* A canvas has a size of its own, which would stretch the row it sits in. */
+.pairMedia:not(:has(.picture)) {
+	contain: size;
+}
 .pairMedia:has(.picture) {
+	width: min(100cqw, calc((100cqh - 90px) * var(--ratio)));
 	height: auto;
 	aspect-ratio: var(--ratio);
-	max-height: 100%;
 }
 .pair:has(.picture) {
+	container-type: size;
 	grid-template-rows: auto 42px auto;
 	align-content: center;
 }
@@ -703,13 +716,13 @@ canvas,
 	background: var(--well);
 }
 .tracks {
-	flex-direction: column;
+	grid-template-columns: minmax(0, 1024px);
+	grid-auto-rows: minmax(182px, 1fr);
+	justify-content: center;
 	gap: 10px;
-	align-items: center;
 }
 .tracks .pair {
-	width: min(1024px, 100%);
-	min-height: 182px;
+	width: 100%;
 	grid-template-rows: 34px minmax(0, 1fr) auto;
 }
 .tracks .pairLabel {
@@ -809,9 +822,10 @@ canvas,
 		padding: 6px 12px 10px;
 		gap: 6px;
 	}
-	.comparison {
+	.pairs {
 		padding: 8px 10px;
 		gap: 8px;
+		--least: 160px;
 	}
 	.pair .decide .act button {
 		padding-inline: 4px;
@@ -822,9 +836,6 @@ canvas,
 	}
 	.tracks .pairLabel {
 		margin-left: 3%;
-	}
-	.pair {
-		min-width: 176px;
 	}
 	.transport {
 		gap: 2px;
