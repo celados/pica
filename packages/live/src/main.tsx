@@ -6,6 +6,8 @@ import {
 	createMemo,
 	createSignal,
 	For,
+	lazy,
+	Loading,
 	Match,
 	onSettled,
 	Show,
@@ -17,17 +19,23 @@ import type { Script as Panel } from './script.tsx'
 
 import { Asset, preview } from './asset.tsx'
 import { cards, target, kind, type CardItem } from './assets.ts'
+import { Badge, poster } from './badge.tsx'
 import { commonTitle, candidateCount } from './choices.ts'
 import { description, layout, cardLabel } from './layout.ts'
 import { Actions, createDesk, Handover, dropped, type Desk } from './review.tsx'
 import { Scroll } from './scroll.tsx'
-import { Viewer, poster, Badge } from './viewer.tsx'
 import { Rough, Wax } from './wax.tsx'
 import { elapsed, generation, model, price, t, usd, zh } from './words.ts'
 
+import './viewer.css'
 import '@stylexjs/stylex/sheet.css'
 import './board.css'
 import './review.css'
+
+// Fetched as soon as the board is up, so that opening a picture never waits.
+const Viewer = lazy(async () => ({
+	default: (await import('./viewer.tsx')).Viewer,
+}))
 
 const styles = stylex.create({
 	notice: {
@@ -481,7 +489,17 @@ function Board(props: { page: Snapshot }) {
 							</For>
 						</div>
 					</main>
-					<Viewer desk={desk} groups={graph().groups} />
+					<Loading
+						fallback={
+							<Show when={viewing()}>
+								<p role="status" class="opening">
+									{t('正在打开…', 'Opening…')}
+								</p>
+							</Show>
+						}
+					>
+						<Viewer desk={desk} groups={graph().groups} />
+					</Loading>
 				</Lightbox>
 			</Scroll>
 			<Show when={panel()} keyed>

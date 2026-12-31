@@ -33,15 +33,8 @@ import {
 import type { Step, Output } from './protocol.ts'
 
 import { Asset, Download, preview } from './asset.tsx'
-import {
-	cards,
-	format,
-	gltf,
-	kind,
-	primary,
-	target,
-	type CardItem,
-} from './assets.ts'
+import { cards, format, gltf, kind, target, type CardItem } from './assets.ts'
+import { Badge, poster } from './badge.tsx'
 import { controls, type Controls } from './controls.ts'
 import { description } from './layout.ts'
 import { pager } from './pager.ts'
@@ -49,8 +42,6 @@ import { Actions, type Desk } from './review.tsx'
 import { Scroll } from './scroll.tsx'
 import { Wax } from './wax.tsx'
 import { file, model, price, t, generation } from './words.ts'
-
-import './viewer.css'
 
 const Transport = lazy(async () => ({
 	default: (await import('./transport.tsx')).Transport,
@@ -60,27 +51,6 @@ const Formats = lazy(async () => ({
 }))
 type Item = CardItem & { group: string }
 type Props = { desk: Desk; groups: { id: string; steps: Step[] }[] }
-export function poster(item: CardItem) {
-	if (kind(primary(item.candidate)) !== 'model') return
-	const image = (f: Output) =>
-		kind(f) === 'image' &&
-		!/(?:texture|base_color|normal_map|roughness|metallic)/iu.test(f.pointer)
-	return (
-		item.candidate?.attachments.find(image) ?? item.step.attachments.find(image)
-	)
-}
-export function Badge(props: { item: CardItem }) {
-	const type = () => kind(primary(props.item.candidate))
-	const count = () => props.item.candidate?.versions.length ?? 0
-	return (
-		<Show when={type() === 'model' || type() === 'video'}>
-			<span class="count">
-				{type() === 'model' ? '3D' : '▶'}
-				{count() > 1 ? ' · ' + count() : ''}
-			</span>
-		</Show>
-	)
-}
 function Source(props: { media: Output }) {
 	const [source, show] = createSignal('')
 	const [copied, copy] = createSignal(false)
@@ -429,7 +399,8 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 	 * whatever is zoomed in or longer than the screen scrolls first.
 	 */
 	function wheel(e: WheelEvent) {
-		// Glaze reads a vertical wheel anywhere in here as pull to close.
+		// Glaze reads a trackpad moving vertically as pull to close. Here it turns
+		// the page, as a mouse wheel does.
 		e.stopPropagation()
 		const at = e.target
 		if (!(at instanceof Element) || !at.closest('.stage')) return

@@ -49,6 +49,16 @@
 .shot .act {
 	z-index: 3;
 }
+/* Asked for before the large view has arrived. */
+.opening {
+	position: fixed;
+	inset: 0;
+	z-index: 50;
+	display: grid;
+	place-items: center;
+	background: var(--table);
+	color: var(--soft);
+}
 .scrim,
 .gallery {
 	position: fixed;
