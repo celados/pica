@@ -5,8 +5,7 @@ import type { Storage } from '@celados/pica-core/storage'
 import {
 	extensionOf,
 	mediaTypeOf,
-	normalizeMediaType,
-	typeOfUrl,
+	typeOfFile,
 } from '@celados/pica-core/media-type'
 import { probeMedia } from '@celados/pica-core/probe'
 import { createHash, randomUUID } from 'node:crypto'
@@ -32,15 +31,6 @@ export type FileStore = Pick<Storage, 'has' | 'get' | 'put'> & {
 }
 
 const ABANDONED_MS = 24 * 60 * 60_000
-
-const OCTET_STREAM = 'application/octet-stream'
-
-/** The declared type, unless it says nothing; then what the URL's extension says. */
-function typeOf(hint: { contentType?: string; url?: string }): string {
-	const declared = normalizeMediaType(hint.contentType ?? '')
-	if (declared && declared !== OCTET_STREAM) return declared
-	return (hint.url && typeOfUrl(hint.url)) || declared || OCTET_STREAM
-}
 
 /**
  * Bytes on this machine by content hash, as `<ab>/<sha256>.<ext>` so a file
@@ -115,7 +105,7 @@ export class LocalFiles implements FileStore, Storage {
 		hint: { contentType?: string; url?: string },
 		signal: AbortSignal,
 	): Promise<FileFacts> {
-		const contentType = typeOf(hint)
+		const contentType = typeOfFile(hint)
 		return await this.#write(body, signal, async (temp, written) => {
 			const probed = await probeMedia(contentType, readerOf(temp, written.size))
 			await this.#publish(temp, written.sha256, contentType)

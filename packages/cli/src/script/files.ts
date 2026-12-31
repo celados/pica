@@ -3,7 +3,7 @@ import type { FileFacts } from '@celados/pica-core/provider'
 import type { Storage } from '@celados/pica-core/storage'
 
 import { domainError } from '@celados/argc'
-import { normalizeMediaType, typeOfUrl } from '@celados/pica-core/media-type'
+import { typeOfFile } from '@celados/pica-core/media-type'
 import { probeMedia } from '@celados/pica-core/probe'
 import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
@@ -13,14 +13,6 @@ import { pathToFileURL } from 'node:url'
 import type { Bench } from '../bench.ts'
 
 import { machine } from '../run/machine.ts'
-
-const OCTET_STREAM = 'application/octet-stream'
-
-const typeOf = (hint: { contentType?: string; url?: string }): string => {
-	const declared = normalizeMediaType(hint.contentType ?? '')
-	if (declared && declared !== OCTET_STREAM) return declared
-	return (hint.url && typeOfUrl(hint.url)) || declared || OCTET_STREAM
-}
 
 const missing = (from: string, why: string, hint: string) =>
 	domainError('FILE_NOT_FOUND', `${from}: ${why}`, { hint })
@@ -133,7 +125,7 @@ export class ScriptFiles {
 				hash.update(chunk)
 				size += chunk.byteLength
 			}
-			const contentType = typeOf({ url })
+			const contentType = typeOfFile({ url })
 			const reader: RangeReader = {
 				size,
 				read: async (start, end) =>
@@ -182,7 +174,7 @@ export class ScriptFiles {
 					size += chunk.byteLength
 				}
 				const bytes = Buffer.concat(chunks, size)
-				const resolvedType = typeOf({
+				const resolvedType = typeOfFile({
 					url,
 					...(contentType ? { contentType } : {}),
 				})
