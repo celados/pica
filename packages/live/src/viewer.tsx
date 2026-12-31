@@ -366,7 +366,8 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 			e.isComposing ||
 			(e.target instanceof HTMLInputElement &&
 				(e.target.type !== 'range' || e.key.startsWith('Arrow'))) ||
-			e.target instanceof HTMLSelectElement
+			e.target instanceof HTMLSelectElement ||
+			e.target instanceof HTMLTextAreaElement
 		)
 			return
 		const key = e.key.toLowerCase(),
@@ -432,6 +433,8 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 		e.stopPropagation()
 		const at = e.target
 		if (!(at instanceof Element) || !at.closest('.stage')) return
+		// A note being written belongs to this page.
+		if (document.querySelector('.note[aria-expanded="true"]')) return
 		const c = session(),
 			unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? innerHeight : 1,
 			dx = e.deltaX * unit,

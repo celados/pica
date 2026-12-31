@@ -15,7 +15,12 @@ const schema = v.variant('kind', [
 		pointer: v.nullable(v.string()),
 		verdict: v.nullable(v.picklist(['pick', 'drop'])),
 		note: v.nullable(
-			v.pipe(v.string(), v.trim(), v.maxLength(500), v.regex(/^[^\r\n]*$/u)),
+			v.pipe(
+				v.string(),
+				v.transform((text) => text.replace(/\r\n?/gu, '\n')),
+				v.trim(),
+				v.maxLength(2000),
+			),
 		),
 	}),
 	v.strictObject({ kind: v.literal('hand'), revision }),

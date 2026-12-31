@@ -43,26 +43,26 @@ body {
 	container-type: inline-size;
 	box-shadow: none;
 }
-:where(
-	button:not(.tools button, .transport button, .details button),
-	.tools > button:last-child
-) {
-	font: inherit;
-	color: inherit;
-	cursor: pointer;
-	border: 0;
-	background: none;
-	padding: 0;
-}
-:focus-visible {
-	outline: 2px solid var(--ink);
-	outline-offset: 3px;
-	border-radius: 4px;
-}
-h1,
-h2,
-p {
-	margin: 0;
+/* Under Glaze: its parts keep their own look, everything else starts plain. */
+@layer reset {
+	button {
+		font: inherit;
+		color: inherit;
+		cursor: pointer;
+		border: 0;
+		background: none;
+		padding: 0;
+	}
+	:focus-visible {
+		outline: 2px solid var(--ink);
+		outline-offset: 3px;
+		border-radius: 4px;
+	}
+	h1,
+	h2,
+	p {
+		margin: 0;
+	}
 }
 
 header.page {

@@ -111,7 +111,7 @@ function summary(
 						.filter(Boolean)
 						.join('  '),
 				)
-				if (m.note) lines.push('  ' + m.note)
+				if (m.note) lines.push(m.note.replace(/^/gmu, '  '))
 			}
 		}
 	}

@@ -252,12 +252,9 @@
 	opacity: 1;
 	background: none;
 }
-.decide .act button {
+.decide .act > button {
 	min-width: 78px;
 	border-radius: 9px;
-}
-.decide .say {
-	width: 100%;
 }
 .decide {
 	container: decide / inline-size;
@@ -715,18 +712,18 @@ canvas,
 	min-width: 0;
 	min-height: 56px;
 }
-.pair .decide .act button {
+.pair .decide .act > button {
 	font-size: 13px;
 	min-width: 0;
 	padding: 5px 9px;
 }
-.pair .decide .act.candidate .pick {
+.pair .decide .act.candidate > .pick {
 	background: var(--table);
 	color: var(--ink);
 	font-weight: 500;
 }
-.pair .decide .act.candidate .pick:hover,
-.pair .decide .act.candidate .pick[aria-pressed='true'] {
+.pair .decide .act.candidate > .pick:hover,
+.pair .decide .act.candidate > .pick[aria-pressed='true'] {
 	background: var(--well);
 }
 .tracks {

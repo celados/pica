@@ -5,16 +5,7 @@ import {
 	IconMessageSquareText,
 	IconX,
 } from '@celados/glaze/icons'
-import {
-	createSignal,
-	For,
-	lazy,
-	Loading,
-	Show,
-	Match,
-	Switch,
-	onSettled,
-} from 'solid-js'
+import { createSignal, For, lazy, Loading, Show, Match, Switch } from 'solid-js'
 
 import type { Edit, Mark, Snapshot, Step } from './protocol.ts'
 import type { Press } from './tip.tsx'
@@ -113,41 +104,15 @@ export function dropped(page: Snapshot) {
 const pick = t('选中', 'Pick'),
 	drop = t('划掉', 'Drop'),
 	note = t('意见', 'Note')
-function Note(props: { value: string; save: (value: string) => void }) {
-	let input!: HTMLInputElement
-	onSettled(() => {
-		input.focus()
-		input.select()
-	})
-	return (
-		<div class="say">
-			<input
-				ref={input}
-				aria-label={note}
-				value={props.value}
-				maxlength={500}
-				placeholder={t('写一句意见', 'Leave a note')}
-				onKeyDown={(e) => {
-					if (e.isComposing) return
-					if (e.key === 'Escape') {
-						e.preventDefault()
-						e.stopPropagation()
-						input.value = props.value
-						input.blur()
-					}
-					if (e.key === 'Enter') input.blur()
-				}}
-				onBlur={() => props.save(input.value.trim())}
-			/>
-		</div>
-	)
-}
 // Not in the first load: a button works without its tooltip.
+const NoteBox = lazy(async () => ({
+	default: (await import('./note.tsx')).NoteBox,
+}))
 const Tip = lazy(async () => ({ default: (await import('./tip.tsx')).Tip }))
 /** An icon and a word; where there is no room for the word, the tooltip has it. */
 function Action(
 	props: Press & {
-		kind: 'pick' | 'drop' | 'note'
+		kind: 'pick' | 'drop'
 		face: string
 		icon: typeof IconX
 	},
@@ -198,7 +163,6 @@ export function Actions(props: {
 	large?: boolean
 	candidate?: boolean
 }) {
-	const [writing, write] = createSignal(false)
 	const mark = () => props.desk.find(props.target)
 	const picked = () => mark()?.verdict === 'pick'
 	const can = () =>
@@ -218,6 +182,17 @@ export function Actions(props: {
 							: note) +
 					(m.note ? ' · ' + m.note : '')
 	}
+	const noteFace = () => (
+		<>
+			<Show
+				when={mark()?.note}
+				fallback={<IconMessageSquare size={16} aria-hidden="true" />}
+			>
+				<IconMessageSquareText size={16} aria-hidden="true" />
+			</Show>
+			<span class="word">{note}</span>
+		</>
+	)
 	const details = () => {
 		const children =
 			props.large || props.target.pointer !== null
@@ -268,34 +243,31 @@ export function Actions(props: {
 							run={() => props.desk.toggle(props.target, 'drop')}
 						/>
 					</Show>
-					<Action
-						kind="note"
-						label={note}
-						face={note}
-						shortcut={props.large ? 'N' : undefined}
-						icon={mark()?.note ? IconMessageSquareText : IconMessageSquare}
-						run={() => write(true)}
-					/>
+					<Loading
+						fallback={
+							<button class="note" aria-label={note}>
+								{noteFace()}
+							</button>
+						}
+					>
+						<NoteBox
+							label={note}
+							shortcut={props.large ? 'N' : undefined}
+							value={mark()?.note ?? ''}
+							save={(value) => {
+								if (value !== (mark()?.note ?? ''))
+									props.desk.change(props.target, { note: value || null })
+							}}
+						>
+							{noteFace()}
+						</NoteBox>
+					</Loading>
 				</div>
 			</Show>
-			<Show
-				when={writing() && can()}
-				fallback={
-					<Show when={details()}>
-						<p title={details()} class="said">
-							{details()}
-						</p>
-					</Show>
-				}
-			>
-				<Note
-					value={mark()?.note ?? ''}
-					save={(value) => {
-						write(false)
-						if (value !== (mark()?.note ?? ''))
-							props.desk.change(props.target, { note: value || null })
-					}}
-				/>
+			<Show when={details()}>
+				<p title={details()} class="said">
+					{details()}
+				</p>
 			</Show>
 		</>
 	)
