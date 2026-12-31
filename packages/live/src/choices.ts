@@ -1,8 +1,10 @@
 import type { Step, Mark } from './protocol.ts'
 
+import { cards, target } from './assets.ts'
+
 export function candidateCount(group: Step[]) {
 	return group.reduce(
-		(n, s) => (s.state === 'done' ? n + Math.max(1, s.outputs.length) : n),
+		(n, s) => (s.state === 'done' ? n + cards(s).length : n),
 		0,
 	)
 }
@@ -14,7 +16,12 @@ export function unpicked(group: Step[], marks: Mark[]) {
 	return group.some(
 		(s) =>
 			s.state === 'done' &&
-			marks.some((m) => m.seq === Number(s.id) && m.verdict === 'pick'),
+			marks.some(
+				(m) =>
+					m.seq === Number(s.id) &&
+					m.verdict === 'pick' &&
+					cards(s).some((i) => target(s, i.index).pointer === m.pointer),
+			),
 	)
 		? 0
 		: count

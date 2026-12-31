@@ -6,13 +6,17 @@
 		"build": "vp build"
 	},
 	"dependencies": {
-		"@celados/glaze": "^4.1.1",
+		"@celados/glaze": "^4.1.2",
+		"@celados/pica-core": "workspace:*",
+		"@pierre/highlights": "^0.7.0",
 		"@solidjs/web": "^2.0.6",
 		"@stylexjs/stylex": "npm:@celados/stylex@^1.0.1",
 		"@ui-sdk/solid": "^0.1.0-beta.26",
-		"solid-js": "^2.0.6"
+		"solid-js": "^2.0.6",
+		"three": "^0.188.0"
 	},
 	"devDependencies": {
-		"@solidjs/vite-plugin": "^3.0.1"
+		"@solidjs/vite-plugin": "^3.0.1",
+		"@types/three": "^0.188.0"
 	}
 }

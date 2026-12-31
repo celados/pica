@@ -4,6 +4,15 @@ export type Media = {
 	type: string
 	bytes: number | null
 	ratio: number | null
+	fps: number | null
+}
+
+export type Output = Media & { pointer: string }
+export type Version = { label: string; formats: [Output, ...Output[]] }
+export type Candidate = {
+	scope: string
+	versions: Version[]
+	attachments: Output[]
 }
 
 export type Input = { id: string; name: string; media: Media | null }
@@ -34,7 +43,8 @@ export type Step = {
 		| 'trouble'
 	message: string | null
 	mayCharge: boolean
-	outputs: (Media & { pointer: string })[]
+	outputs: Candidate[]
+	attachments: Output[]
 	text: string | null
 }
 

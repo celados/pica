@@ -41,7 +41,9 @@ export async function link(
 				ended = true
 			})
 			child.unref()
-			const until = performance.now() + 450
+			// Concurrent cold starts can spend over a second loading the embedded
+			// viewer before one process publishes. Stop as soon as it answers.
+			const until = performance.now() + 2000
 			do {
 				await Bun.sleep(12)
 				server = await connect(home)

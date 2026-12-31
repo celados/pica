@@ -25,26 +25,44 @@ body {
 	background: var(--table);
 	color: var(--ink);
 	font-variant-numeric: tabular-nums;
-	min-height: 100dvh;
-	padding-bottom: 120px;
 }
-button {
-	font: inherit;
-	color: inherit;
-	cursor: pointer;
-	border: 0;
-	background: none;
-	padding: 0;
+#root {
+	height: 100dvh;
+	display: flex;
+	flex-direction: column;
 }
-:focus-visible {
-	outline: 2px solid var(--ink);
-	outline-offset: 3px;
-	border-radius: 4px;
+#root > .live {
+	flex: 1;
+	min-height: 0;
 }
-h1,
-h2,
-p {
-	margin: 0;
+/* The board scrolls, not the page: its bars stop where the script begins. */
+.board {
+	height: 100%;
+}
+.board > [role='region'] {
+	container-type: inline-size;
+	box-shadow: none;
+}
+/* Under Glaze: its parts keep their own look, everything else starts plain. */
+@layer reset {
+	button {
+		font: inherit;
+		color: inherit;
+		cursor: pointer;
+		border: 0;
+		background: none;
+		padding: 0;
+	}
+	:focus-visible {
+		outline: 2px solid var(--ink);
+		outline-offset: 3px;
+		border-radius: 4px;
+	}
+	h1,
+	h2,
+	p {
+		margin: 0;
+	}
 }
 
 header.page {
@@ -53,6 +71,9 @@ header.page {
 	align-items: flex-end;
 	gap: 12px 32px;
 	padding: 28px 32px 16px;
+	position: sticky;
+	left: 0;
+	width: 100cqw;
 }
 .status {
 	color: var(--soft);
@@ -77,8 +98,7 @@ header.page {
 }
 
 main {
-	overflow-x: auto;
-	padding: 8px 32px 24px;
+	padding: 8px 32px 144px;
 }
 #flow {
 	position: relative;
@@ -90,10 +110,12 @@ main {
 	top: 0;
 	transition:
 		transform 0.55s cubic-bezier(0.3, 0.8, 0.3, 1),
-		opacity 0.25s;
+		opacity 0.3s ease;
 }
+/* No forwards fill: an animation that still holds opacity stops Chrome from
+   running the transition above, and the script panel's dimming would jump. */
 #flow > .new {
-	animation: appear 0.4s 0.15s both;
+	animation: appear 0.4s 0.15s backwards;
 }
 @keyframes appear {
 	from {
@@ -112,8 +134,9 @@ main {
 	stroke-width: 1.5;
 	transition:
 		d 0.55s cubic-bezier(0.3, 0.8, 0.3, 1),
-		stroke 0.15s,
-		opacity 0.25s;
+		stroke 0.3s ease,
+		stroke-width 0.3s ease,
+		opacity 0.3s ease;
 }
 #edges path.live {
 	stroke-dasharray: 5 5;
@@ -154,51 +177,35 @@ main {
 	color: var(--soft);
 	white-space: nowrap;
 }
-.input img {
-	display: block;
-	width: 72px;
-	height: 72px;
-	object-fit: cover;
-	border-radius: 3px;
-	box-shadow: var(--print);
-	margin-bottom: 7px;
-}
-
-.script {
-	position: fixed;
-	z-index: 8;
-	inset: 0 0 0 auto;
-	width: min(520px, 100vw);
-	background: var(--pop);
-	box-shadow: -10px 0 40px #0002;
-	display: flex;
-	flex-direction: column;
-}
-.script header {
-	padding: 16px 20px;
+.script > header {
+	padding: 18px 16px 6px 20px;
 	display: flex;
 	align-items: center;
-	gap: 12px;
+	justify-content: space-between;
 }
-.script header b {
-	font-size: 15px;
-	font-weight: 600;
-}
-
-.script p {
+.script > p {
+	margin: 0;
 	padding: 0 20px 14px;
 	color: var(--soft);
 	font-size: 13px;
 }
 .script .code {
 	position: relative;
-	overflow: auto;
-	padding: 0 8px 120px;
 	flex: 1;
+	user-select: text;
+	-webkit-user-select: text;
+}
+.script .code > [role='region'] {
+	overscroll-behavior: contain;
+}
+.script .code pre:last-child {
+	margin-bottom: 32px;
 }
 .script pre {
-	margin: 0;
-	padding: 6px 12px;
+	scroll-margin-block: 16px;
+	position: relative;
+	margin: 0 10px 0 8px;
+	padding: 6px 12px 6px 46px;
 	border-radius: 8px;
 	font:
 		12.5px/1.65 ui-monospace,
@@ -208,11 +215,14 @@ main {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 	border-left: 3px solid transparent;
+	transition: background-color 0.3s ease;
 }
 @media (min-width: 1180px) {
-	.coding header.page,
-	.coding main {
+	.coding .board {
 		margin-right: 520px;
+	}
+	.coding .hand {
+		left: calc(50% - 260px);
 	}
 }
 .frame {
@@ -237,8 +247,8 @@ main {
 	border-radius: 3px;
 	text-align: left;
 }
-.frame img,
-.frame video {
+.surface img,
+.surface video {
 	display: block;
 	width: 100%;
 	height: 100%;
@@ -344,98 +354,6 @@ main {
 .cap .m {
 	margin-right: auto;
 }
-dialog {
-	border: 0;
-	padding: 0;
-	margin: 0;
-	width: 100vw;
-	height: 100dvh;
-	max-width: none;
-	max-height: none;
-	background: var(--table);
-	color: var(--ink);
-}
-.look {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) 320px;
-	height: 100dvh;
-}
-.stage {
-	display: flex;
-	flex-direction: column;
-	min-width: 0;
-	padding: 20px 24px 16px;
-	background: var(--well);
-	min-height: 0;
-}
-.view {
-	flex: 1;
-	min-height: 0;
-	display: grid;
-	gap: 18px;
-	place-items: center;
-	align-content: center;
-}
-.film {
-	display: flex;
-	gap: 8px;
-	justify-content: center;
-	margin-top: 14px;
-	min-height: 46px;
-}
-.film button {
-	height: 46px;
-	min-width: 32px;
-	border-radius: 3px;
-	overflow: hidden;
-	opacity: 0.55;
-	position: relative;
-}
-.film button[aria-current='true'] {
-	opacity: 1;
-	box-shadow:
-		0 0 0 2px var(--table),
-		0 0 0 4px var(--ink);
-}
-.film img {
-	height: 100%;
-	display: block;
-}
-.side {
-	padding: 20px 24px;
-	display: flex;
-	flex-direction: column;
-	gap: 18px;
-	overflow: auto;
-}
-.side .top {
-	display: flex;
-	gap: 8px;
-	align-items: center;
-}
-
-.side h2 {
-	font-size: 17px;
-	font-weight: 600;
-}
-.side .words {
-	font-size: 14px;
-	line-height: 1.6;
-}
-.side dl {
-	display: grid;
-	grid-template-columns: auto 1fr;
-	gap: 5px 18px;
-	margin: 0;
-	font-size: 13px;
-}
-.side dt {
-	color: var(--soft);
-}
-.side dd {
-	margin: 0;
-	overflow-wrap: anywhere;
-}
 @media (max-width: 760px) {
 	header.page {
 		padding: 20px 16px 16px;
@@ -446,14 +364,6 @@ dialog {
 	.money {
 		margin-left: 0;
 		text-align: left;
-	}
-	.look {
-		grid-template-columns: 1fr;
-		grid-template-rows: minmax(0, 1fr) auto;
-		overflow: auto;
-	}
-	.stage {
-		min-height: 58dvh;
 	}
 }
 @media (prefers-reduced-motion: reduce) {
@@ -498,12 +408,9 @@ a {
 		width 0.55s cubic-bezier(0.3, 0.8, 0.3, 1),
 		height 0.55s cubic-bezier(0.3, 0.8, 0.3, 1);
 }
-.shot[data-s='trouble'] .blank p,
-.shot[data-s='failed'] .blank p,
-.shot[data-s='unknown'] .blank p {
+.blank .reason p {
 	display: block;
-	overflow: auto;
-	overflow-wrap: anywhere;
+	overflow: visible;
 }
 .blank p {
 	overflow-wrap: anywhere;
@@ -521,45 +428,6 @@ a {
 }
 .cap .t {
 	margin-left: auto;
-}
-.view img,
-.view video {
-	max-width: 100%;
-	max-height: 100%;
-	border-radius: 3px;
-	box-shadow: var(--print);
-	object-fit: contain;
-	min-height: 0;
-	min-width: 0;
-}
-.view {
-	grid-template-rows: minmax(0, 1fr);
-	grid-template-columns: minmax(0, 1fr);
-}
-.view pre {
-	white-space: pre-wrap;
-	overflow: auto;
-	max-height: 100%;
-	max-width: 100%;
-}
-.film {
-	overflow: auto;
-	padding: 5px;
-	min-height: 56px;
-	justify-content: safe center;
-}
-.film button {
-	flex-shrink: 0;
-}
-.side .top,
-.script header {
-	justify-content: space-between;
-}
-.side .top {
-	flex-wrap: wrap;
-}
-.side {
-	overflow-wrap: anywhere;
 }
 .count {
 	position: absolute;
@@ -579,9 +447,9 @@ a {
 }
 .script pre::before {
 	content: attr(data-line);
-	display: inline-block;
-	min-width: 3ch;
-	margin-right: 12px;
+	position: absolute;
+	left: 0;
+	width: 34px;
 	color: var(--soft);
 	user-select: none;
 	text-align: right;
@@ -590,10 +458,20 @@ a {
 .input img[hidden] {
 	display: none;
 }
-.script header button,
-.side .top button {
-	padding-inline: 12px;
-	min-width: 36px;
+::highlight(code-comment) {
+	color: var(--soft);
+}
+::highlight(code-string) {
+	color: var(--code-string);
+}
+::highlight(code-keyword) {
+	color: var(--code-keyword);
+}
+::highlight(code-constant) {
+	color: var(--code-constant);
+}
+::highlight(code-entity) {
+	color: var(--code-entity);
 }
 
 #flow .dim,
@@ -612,11 +490,6 @@ a {
 	border-left-color: var(--ink);
 }
 @media (max-width: 760px) {
-	.coding .script {
-		top: 52dvh;
-		width: 100%;
-		border-top: 1px solid var(--line);
-	}
 	.coding main {
 		padding-bottom: 55dvh;
 	}

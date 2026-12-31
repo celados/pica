@@ -339,9 +339,9 @@ test('run timeout returns output, collecting twice never loads the project or se
 		kind: 'mark',
 		revision: 0,
 		seq: Number(page.steps[0]!.id),
-		pointer: page.steps[0]!.outputs[0]!.pointer,
+		pointer: null,
 		verdict: 'pick',
-		note: 'more fog',
+		note: 'more fog\r\nand no birds\n',
 	})
 	await edit(url, { kind: 'hand', revision: 1 })
 	const plain = await start('plan', '42').done
@@ -354,9 +354,8 @@ test('run timeout returns output, collecting twice never loads the project or se
 	for (const part of [
 		'1 picked',
 		'job_',
-		'/images/0',
 		'.png',
-		'more fog',
+		'  more fog\n  and no birds\n',
 		'Next:',
 	])
 		expect(a.out).toContain(part)

@@ -26,6 +26,7 @@ function step(id: string, statement: number, parents: string[] = []): Step {
 		message: null,
 		mayCharge: false,
 		outputs: [],
+		attachments: [],
 		text: null,
 	}
 }
@@ -91,22 +92,70 @@ test('a note, a drop and a pick in a different group all leave the choice open',
 			{ ...note, seq: 4, verdict: 'pick' },
 		]),
 	).toBe(3)
-	expect(
-		unpicked(steps, [{ ...note, pointer: '/images/0', verdict: 'pick' }]),
-	).toBe(0)
+	expect(unpicked(steps, [{ ...note, pointer: null, verdict: 'pick' }])).toBe(0)
 	expect(unpicked([steps[0]!], [])).toBe(0)
-	const pair = {
+	const pair: Step = {
 		...steps[0]!,
 		outputs: ['/a', '/b'].map((pointer) => ({
-			hash: 'hash',
-			type: 'image/png',
-			bytes: null,
-			ratio: null,
-			pointer,
+			scope: pointer,
+			attachments: [],
+			versions: [
+				{
+					label: 'image',
+					formats: [
+						{
+							hash: pointer,
+							type: 'image/png',
+							bytes: null,
+							fps: null,
+							ratio: null,
+							pointer,
+						},
+					],
+				},
+			],
 		})),
 	}
 	expect(unpicked([pair], [])).toBe(2)
+	expect(
+		unpicked([pair], [{ ...note, pointer: '/mask', verdict: 'pick' }]),
+	).toBe(2)
+	const graph = layout(
+		{ steps: [pair, step('2', 1, ['1:1'])], inputs: [] },
+		980,
+	)
+	expect(graph.groups[1]!.column).toBe(2)
+	expect(graph.boxes.get('1:1')!.x).toBeGreaterThan(graph.boxes.get('1')!.x)
+	expect(graph.edges[0]?.id).toStartWith('1:1>')
 	expect(unpicked([pair], [{ ...note, pointer: '/a', verdict: 'pick' }])).toBe(
 		0,
 	)
+})
+
+test('captions show only the difference, with the prompt taking precedence', () => {
+	const a = step('1', 1),
+		b = step('2', 1)
+	expect(description(a, [a])).toBe('')
+	expect(description(a, [a, { ...a, model: 'other' }])).toBe('')
+	expect(description(a, [a, b])).toBe('seed 1')
+	expect(description(a, [a, { ...b, prompt: 'sea' }])).toBe(a.prompt)
+})
+
+test('the board fits the room whenever one candidate per row would', () => {
+	// Every column has several candidates that share their parent, so each could
+	// use all the spare room alone; together they must not.
+	for (let columns = 1; columns <= 4; columns++)
+		for (let count = 1; count <= 6; count++) {
+			const steps = Array.from({ length: columns }, (_, c) =>
+				Array.from({ length: count }, (_, i) =>
+					step(`${c}-${i}`, c, c ? [`${c - 1}-0`] : []),
+				),
+			).flat()
+			// 130 is the narrowest card of the default 5:4 shape.
+			const least = columns * 130 + (columns - 1) * 60
+			for (let room = least; room < 2200; room += 37)
+				expect(layout({ steps, inputs: [] }, room).width).toBeLessThanOrEqual(
+					room + 0.001,
+				)
+		}
 })

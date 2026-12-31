@@ -7,6 +7,7 @@ import { join } from 'node:path'
 
 import { BoardStore } from '../src/boards/store.ts'
 import { SCHEMA } from '../src/ledger/schema.ts'
+import { applyEdit } from '../src/live/edit.ts'
 import { serveFile } from '../src/live/file.ts'
 import { Reader } from '../src/live/read.ts'
 import { find, recordPath } from '../src/live/registry.ts'
@@ -43,7 +44,13 @@ test('even a known hash in the file store needs a reference on this board', asyn
 		[
 			hash,
 			{
-				media: { hash, type: 'image/svg+xml', ratio: null, bytes: 10 },
+				media: {
+					hash,
+					type: 'image/svg+xml',
+					fps: null,
+					ratio: null,
+					bytes: 10,
+				},
 				local: null,
 			},
 		],
@@ -69,6 +76,9 @@ test('even a known hash in the file store needs a reference on this board', asyn
 			dir,
 			files,
 			hash,
+		)
+		expect(res.headers.get('cache-control')).toBe(
+			'private, max-age=31536000, immutable',
 		)
 		expect(res.status).toBe(206)
 		expect(await res.text()).toBe(expected)
@@ -149,6 +159,47 @@ test('a dismissed attempt stays on its own trace. Ledger changes update card sta
 			`UPDATE attempts SET state='done',failure=NULL,result='"old result"',cost_nano_usd=7 WHERE id='old'`,
 		)
 		expect(card()).toMatchObject({ state: 'done', text: 'old result', cost: 7 })
+		const media = (name: string, type: string) => {
+			const hash = createHash('sha256').update(name).digest('hex')
+			db.run(
+				'INSERT INTO files(sha256,content_type,bytes,created_at) VALUES (?,?,10,1)',
+				[hash, type],
+			)
+			return { $file: hash }
+		}
+		const audio = media('first', 'audio/mpeg')
+		function mark(pointer: string | null) {
+			return applyEdit(reader, board.id, trace.id, {
+				kind: 'mark',
+				seq: 1,
+				revision: 0,
+				pointer,
+				verdict: 'pick',
+				note: null,
+			})
+		}
+		const songs = [
+			{
+				audio,
+				cover: media('cover', 'image/jpeg'),
+				wav_audio: media('wav', 'audio/wav'),
+			},
+			{ audio: media('second', 'audio/mpeg') },
+		]
+		db.run("UPDATE attempts SET result=? WHERE id='old'", [
+			JSON.stringify({ audio, songs }),
+		])
+		for (const pointer of [
+			null,
+			'/audio',
+			'/songs/0/cover',
+			'/songs/0/wav_audio',
+		])
+			expect(mark(pointer)).toBe(400)
+		expect(mark('/songs/0/audio')).toBe(204)
+		expect(
+			reader.page(board.id, trace.id)?.snapshot.review?.marks[0]?.pointer,
+		).toBe('/songs/0/audio')
 	} finally {
 		reader.close()
 		store.close()

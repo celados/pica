@@ -3,6 +3,7 @@ import * as v from 'valibot'
 import type { Edit } from '../../../live/src/protocol.ts'
 import type { Reader } from './read.ts'
 
+import { target } from '../../../live/src/assets.ts'
 import { ReviewConflict } from '../boards/reviews.ts'
 
 const revision = v.pipe(v.number(), v.integer(), v.minValue(0))
@@ -14,7 +15,12 @@ const schema = v.variant('kind', [
 		pointer: v.nullable(v.string()),
 		verdict: v.nullable(v.picklist(['pick', 'drop'])),
 		note: v.nullable(
-			v.pipe(v.string(), v.trim(), v.maxLength(500), v.regex(/^[^\r\n]*$/u)),
+			v.pipe(
+				v.string(),
+				v.transform((text) => text.replace(/\r\n?/gu, '\n')),
+				v.trim(),
+				v.maxLength(2000),
+			),
 		),
 	}),
 	v.strictObject({ kind: v.literal('hand'), revision }),
@@ -37,8 +43,9 @@ export function applyEdit(
 		const step = page.steps.find((s) => s.id === String(edit.seq))
 		if (!step || !['planned', 'done', 'failed'].includes(step.state)) return 409
 		if (
-			edit.pointer !== null &&
-			!step.outputs.some((o) => o.pointer === edit.pointer)
+			step.outputs.length > 1
+				? !step.outputs.some((_, i) => target(step, i).pointer === edit.pointer)
+				: edit.pointer !== null
 		)
 			return 400
 		if (

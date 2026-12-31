@@ -25,16 +25,23 @@
 	opacity: 0;
 	transition: opacity 0.12s;
 }
-.act button {
+.act > button {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
 	padding: 3px 7px;
 	border-radius: 6px;
 	font-size: 13px;
 	white-space: nowrap;
 }
-.act button:hover {
+.act svg {
+	flex: none;
+}
+.act > button:hover {
 	background: var(--well);
 }
-.act button[aria-pressed='true'] {
+.act > button[aria-pressed='true'] {
 	background: var(--well);
 	font-weight: 600;
 }
@@ -86,20 +93,6 @@
 	text-decoration: line-through;
 }
 
-.say {
-	margin-top: 6px;
-	display: flex;
-}
-.say input {
-	width: 100%;
-	padding: 5px 9px;
-	border: 0;
-	border-radius: 7px;
-	background: var(--card);
-	box-shadow: inset 0 0 0 1px var(--line);
-	font-size: 13px;
-}
-
 /* 交接条 */
 .hand {
 	position: fixed;
@@ -145,8 +138,9 @@
 	list-style: none;
 	margin: 0;
 	padding: 12px 18px 4px;
+}
+.hand .marks {
 	max-height: 240px;
-	overflow: auto;
 	border-bottom: 1px solid var(--line);
 }
 .hand li {
@@ -167,18 +161,52 @@
 .hand li span {
 	color: var(--soft);
 }
+/* On a card: icons only, one dot at rest, the rest when pointed at. */
+.shot {
+	container: card / inline-size;
+}
 .shot .act {
 	bottom: auto;
-	top: calc(var(--h) - 39px);
-	max-width: calc(100% - 12px);
+	top: calc(var(--h) - 6px);
+	translate: 0 -100%;
+	gap: 0;
+	padding: 2px;
+	border-radius: 15px;
 }
-.shot .act button {
-	padding-inline: clamp(2px, 0.5vw, 7px);
-	font-size: 12px;
+.shot .act > button {
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	overflow: hidden;
+	border-radius: 13px;
+	transition:
+		width 0.16s ease,
+		height 0.16s ease,
+		opacity 0.16s ease,
+		background-color 0.12s;
+}
+.shot .act .word {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+/* A card can be narrower than three buttons, never lower. */
+@container card (max-width: 99px) {
+	.shot .act {
+		flex-direction: column;
+	}
+}
+/* The time is in the details too; the price stays. */
+@container card (max-width: 139px) {
+	.shot .cap .c + .t {
+		display: none;
+	}
 }
 .shot:hover .act,
-.shot:focus-within .act,
-.side .act {
+.shot:has(:focus-visible, .note[aria-expanded='true']) .act,
+.decide .act {
 	opacity: 1;
 }
 .shot .said {
@@ -189,22 +217,25 @@
 .hand li {
 	overflow-wrap: anywhere;
 }
+.hand li p {
+	white-space: pre-line;
+}
 .hand a {
 	color: inherit;
 }
-.side .act {
+.decide .act {
 	position: static;
 	display: flex;
 	gap: 8px;
 	box-shadow: none;
 	padding: 0;
 }
-.side .act button {
+.decide .act > button {
 	padding: 7px 13px;
 	border: 1px solid var(--line);
 	font-size: 14px;
 }
-.side .act button:last-child {
+.decide .act > button:last-child {
 	color: var(--ink);
 }
 .saveError {
@@ -217,40 +248,6 @@
 	background: var(--ink);
 	color: white;
 	border-radius: 8px;
-}
-.film .wax {
-	inset: 0;
-	width: 100%;
-	height: 100%;
-}
-.view {
-	position: relative;
-}
-.view.compare {
-	padding: 8px;
-	display: flex;
-	overflow: auto;
-	align-items: center;
-	justify-content: safe center;
-}
-.compare .pair {
-	position: relative;
-	flex: 1;
-	min-width: 180px;
-	max-width: 50%;
-	max-height: 100%;
-	display: grid;
-	place-items: center;
-}
-.compare .pair img,
-.compare .pair video {
-	width: 100%;
-	max-height: 70vh;
-}
-.pair[aria-current='true'] {
-	box-shadow:
-		0 0 0 3px var(--well),
-		0 0 0 5px var(--ink);
 }
 @media (prefers-reduced-motion: reduce) {
 	.wax path {
@@ -273,21 +270,6 @@
 	margin-left: 12px;
 }
 
-.focusMedia {
-	position: relative;
-	display: grid;
-	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-	max-height: 100%;
-	max-width: 100%;
-}
-.view .focusMedia .wax {
-	inset: -7px;
-	width: calc(100% + 14px);
-	height: calc(100% + 14px);
-}
-.side .said {
-	overflow-wrap: anywhere;
-}
 .candidateName {
 	margin: 7px 0 0;
 	line-height: 18px;
@@ -300,32 +282,34 @@
 .shot .candidate {
 	opacity: 1;
 }
-.shot .candidate .pick {
-	font-weight: 550;
-	padding: 3px 8px;
-}
-.pick span {
-	font-size: 1.1em;
-	line-height: 1;
-}
 @media (hover: hover) {
-	.shot:not(:hover):not(:focus-within) .candidate button:not(.pick) {
-		position: absolute;
+	.shot:not(:hover):not(:has(:focus-visible, .note[aria-expanded='true']))
+		.candidate
+		button:not(.pick) {
+		width: 0;
 		opacity: 0;
 		pointer-events: none;
 	}
+	@container card (max-width: 99px) {
+		.shot:not(:hover):not(:has(:focus-visible, .note[aria-expanded='true']))
+			.candidate
+			button:not(.pick) {
+			width: 26px;
+			height: 0;
+		}
+	}
 }
-.side .act .pick {
+.decide .act.candidate > .pick {
 	background: var(--solid);
 	color: var(--on-solid);
 	font-weight: 600;
 	flex: 1;
 }
-.side .act .pick[aria-pressed='true'] {
+.decide .act.candidate > .pick[aria-pressed='true'] {
 	background: var(--well);
 	color: var(--ink);
 }
-.side .act button {
+.decide .act > button {
 	white-space: nowrap;
 }
 @media (prefers-color-scheme: dark) {
@@ -347,31 +331,4 @@
 }
 .saveError {
 	color: var(--table);
-}
-.say input {
-	color: var(--ink);
-}
-.play {
-	display: flex;
-	align-items: center;
-	gap: 16px;
-	width: min(460px, 100%);
-	margin: 14px auto 0;
-	font-variant-numeric: tabular-nums;
-}
-.play input {
-	accent-color: var(--ink);
-	flex: 1;
-	min-width: 0;
-	cursor: pointer;
-}
-.play button {
-	min-width: 54px;
-	background: var(--pop);
-	padding: 5px 10px;
-	border-radius: 8px;
-	box-shadow: var(--print);
-}
-.play span {
-	color: var(--soft);
 }
