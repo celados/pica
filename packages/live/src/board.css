@@ -93,10 +93,12 @@ main {
 	top: 0;
 	transition:
 		transform 0.55s cubic-bezier(0.3, 0.8, 0.3, 1),
-		opacity 0.25s;
+		opacity 0.3s ease;
 }
+/* No forwards fill: an animation that still holds opacity stops Chrome from
+   running the transition above, and the script panel's dimming would jump. */
 #flow > .new {
-	animation: appear 0.4s 0.15s both;
+	animation: appear 0.4s 0.15s backwards;
 }
 @keyframes appear {
 	from {
@@ -115,8 +117,9 @@ main {
 	stroke-width: 1.5;
 	transition:
 		d 0.55s cubic-bezier(0.3, 0.8, 0.3, 1),
-		stroke 0.15s,
-		opacity 0.25s;
+		stroke 0.3s ease,
+		stroke-width 0.3s ease,
+		opacity 0.3s ease;
 }
 #edges path.live {
 	stroke-dasharray: 5 5;
@@ -201,6 +204,7 @@ main {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 	border-left: 3px solid transparent;
+	transition: background-color 0.3s ease;
 }
 @media (min-width: 1180px) {
 	.coding header.page,

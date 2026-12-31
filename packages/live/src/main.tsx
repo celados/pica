@@ -241,7 +241,14 @@ function Card(props: {
 function Board(props: { page: Snapshot }) {
 	const desk = createDesk(() => props.page)
 	const [script, setScript] = createSignal(false)
-	const [focus, highlight] = createSignal<number | null>(null)
+	const [focus, setFocus] = createSignal<number | null>(null)
+	let leaving: ReturnType<typeof setTimeout> | undefined
+	/** Lets go a moment late: crossing the gap to the next one must not flash. */
+	function highlight(statement: number | null) {
+		clearTimeout(leaving)
+		if (statement === null) leaving = setTimeout(() => setFocus(null), 120)
+		else setFocus(statement)
+	}
 	const dim = (statement: number | null) =>
 		script() && focus() !== null && focus() !== statement
 	function point(statement: number | null) {
@@ -273,7 +280,8 @@ function Board(props: { page: Snapshot }) {
 			: model(steps[0]!))
 	const linked = (i: number) => props.page.steps.some((s) => s.statement === i)
 	const closeScript = () => {
-		highlight(null)
+		clearTimeout(leaving)
+		setFocus(null)
 		setScript(false)
 	}
 	const [now, setNow] = createSignal(Date.now())
@@ -296,6 +304,7 @@ function Board(props: { page: Snapshot }) {
 			cancelAnimationFrame(resize)
 			observer.disconnect()
 			clearInterval(timer)
+			clearTimeout(leaving)
 		}
 	})
 	return (
