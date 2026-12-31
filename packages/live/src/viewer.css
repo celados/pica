@@ -300,6 +300,10 @@
 .pin .asset-state strong {
 	font-size: 9px;
 }
+.strip .excerpt,
+.pin .excerpt {
+	-webkit-line-clamp: 2;
+}
 .strip button .prose,
 .pin .prose {
 	font-size: 8px;
@@ -532,7 +536,8 @@ canvas,
 }
 .prose .line {
 	display: grid;
-	grid-template-columns: 6ch minmax(0, 1fr);
+	/* Not ch: the line being sung is bold, and its digits are wider. */
+	grid-template-columns: 3.6em minmax(0, 1fr);
 	gap: 16px;
 	padding: 5px 0;
 	text-align: left;
@@ -569,10 +574,10 @@ canvas,
 }
 .excerpt {
 	display: -webkit-box;
-	-webkit-line-clamp: 2;
+	-webkit-line-clamp: 4;
 	-webkit-box-orient: vertical;
 	overflow: hidden;
-	white-space: normal;
+	white-space: pre-line;
 	line-height: 1.45;
 	text-align: left;
 }
@@ -829,4 +834,8 @@ canvas,
 .gallery:has([data-active] .asset-state[data-failed])
 	:is(.adjustments, .transport) {
 	visibility: hidden;
+}
+/* The full set of actions reaches the corner the badge sits in. */
+.shot:has(.act):is(:hover, :focus-within) .count {
+	opacity: 0;
 }

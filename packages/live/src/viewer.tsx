@@ -366,9 +366,10 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 		const key = e.key.toLowerCase(),
 			c = session()
 		if (key === 'escape') {
-			if (comparing()) toggleCompare()
-			else if (c.view().zoom !== 1 || c.pose().zoom !== 1)
-				c.zoom(0, modelView())
+			// Innermost first: leaving a comparison while zoomed would carry the zoom
+			// along, and the arrow keys would then pan instead of turning the page.
+			if (c.view().zoom !== 1 || c.pose().zoom !== 1) c.zoom(0, modelView())
+			else if (comparing()) toggleCompare()
 			else return
 		} else if (key === 'i') inspect()
 		else if (key === 'n')

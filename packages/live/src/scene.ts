@@ -108,7 +108,7 @@ function shadow() {
 	canvas.width = canvas.height = 128
 	const ctx = canvas.getContext('2d')!
 	for (let i = 64; i > 0; i--) {
-		ctx.fillStyle = 'rgba(0,0,0,0.004)'
+		ctx.fillStyle = 'rgba(0,0,0,0.007)'
 		ctx.beginPath()
 		ctx.arc(64, 64, i, 0, 2 * Math.PI)
 		ctx.fill()

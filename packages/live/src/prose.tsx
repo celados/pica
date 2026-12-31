@@ -48,8 +48,10 @@ export function Prose(props: {
 		parsed().timed.length
 			? parsed()
 					.timed.map((l) => l.text)
-					.join(' ')
-			: parsed().body.replace(/\s+/gu, ' ').trim()
+					.join('\n')
+			: parsed()
+					.body.trim()
+					.replace(/\n\s*\n/gu, '\n')
 	const current = createMemo(() => {
 		const time = props.time ?? -1
 		return parsed().timed.findLastIndex((row) => row.start <= time)
