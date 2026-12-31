@@ -4,6 +4,7 @@ import * as v from 'valibot'
 
 import type { Mark } from '../../../live/src/protocol.ts'
 
+import { cards, primary, target } from '../../../live/src/assets.ts'
 import { commonTitle, unpicked } from '../../../live/src/choices.ts'
 import { groupsOf } from '../../../live/src/layout.ts'
 import { BoardStore } from '../boards/store.ts'
@@ -83,12 +84,15 @@ function summary(
 				node.variable || node.title || step.prompt.slice(0, 48) || step.model
 			const entries = marks.filter((m) => m.seq === node.seq)
 			if (!entries.some((m) => m.pointer === null))
-				unmarked += Math.max(1, step.outputs.length) - entries.length
+				unmarked += cards(step).length - entries.length
 			for (const m of entries) {
-				const media =
-					m.pointer === null
-						? step.outputs
-						: step.outputs.filter((o) => o.pointer === m.pointer)
+				const media = cards(step).flatMap(({ index, candidate }) => {
+					const file = primary(candidate)
+					return file &&
+						(m.pointer === null || target(step, index).pointer === m.pointer)
+						? [file]
+						: []
+				})
 				const verdict =
 					m.verdict === 'pick'
 						? 'picked'

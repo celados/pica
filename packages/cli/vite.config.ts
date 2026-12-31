@@ -10,17 +10,44 @@ import { defineConfig } from 'vite-plus'
 function page() {
 	const root = join(import.meta.dirname, '../live/dist')
 	const assets: Record<string, string> = {}
-	let size = 0
+	const sizes = new Map<string, number>()
 	for (const file of [
 		'index.html',
 		...readdirSync(join(root, 'assets')).map((name) => 'assets/' + name),
 	]) {
 		const bytes = gzipSync(readFileSync(join(root, file)))
-		size += bytes.length
+		sizes.set(file, bytes.length)
 		assets[file] = bytes.toString('base64')
 	}
-	if (size > 300_000) throw new Error('Live page exceeds 300 KB gzipped')
-	console.log('Live page (gzip):', size, 'bytes')
+	// Count the static closure of each entry once, including its styles.
+	const manifest: Record<
+		string,
+		{ file: string; imports?: string[]; css?: string[] }
+	> = JSON.parse(readFileSync(join(root, '.vite/manifest.json'), 'utf8'))
+	const seen = new Set<string>()
+	function cost(key: string): number {
+		if (seen.has(key)) return 0
+		seen.add(key)
+		const chunk = manifest[key]
+		if (!chunk) {
+			const size = sizes.get(key)
+			if (size === undefined) throw new Error('Missing live asset ' + key)
+			return size
+		}
+		return [chunk.file, ...(chunk.css ?? []), ...(chunk.imports ?? [])].reduce(
+			(total, id) => total + cost(id),
+			0,
+		)
+	}
+	const initial = sizes.get('index.html')! + cost('index.html')
+	const scene = cost('src/scene.ts')
+	console.log('Live gzip bytes', {
+		initial,
+		scene,
+		deferred: [...sizes.values()].reduce((a, b) => a + b, 0) - initial - scene,
+	})
+	if (initial > 150_000 || scene > 200_000)
+		throw new Error('Live page exceeds gzip budget (150 KB initial, 200 KB 3D)')
 	return assets
 }
 

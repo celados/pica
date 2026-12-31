@@ -28,7 +28,10 @@ body {
 	min-height: 100dvh;
 	padding-bottom: 120px;
 }
-button {
+:where(
+	button:not(.tools button, .transport button, .details button),
+	.tools > button:last-child
+) {
 	font: inherit;
 	color: inherit;
 	cursor: pointer;
@@ -154,16 +157,6 @@ main {
 	color: var(--soft);
 	white-space: nowrap;
 }
-.input img {
-	display: block;
-	width: 72px;
-	height: 72px;
-	object-fit: cover;
-	border-radius: 3px;
-	box-shadow: var(--print);
-	margin-bottom: 7px;
-}
-
 .script {
 	position: fixed;
 	z-index: 8;
@@ -237,8 +230,8 @@ main {
 	border-radius: 3px;
 	text-align: left;
 }
-.frame img,
-.frame video {
+.surface img,
+.surface video {
 	display: block;
 	width: 100%;
 	height: 100%;
@@ -344,98 +337,6 @@ main {
 .cap .m {
 	margin-right: auto;
 }
-dialog {
-	border: 0;
-	padding: 0;
-	margin: 0;
-	width: 100vw;
-	height: 100dvh;
-	max-width: none;
-	max-height: none;
-	background: var(--table);
-	color: var(--ink);
-}
-.look {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) 320px;
-	height: 100dvh;
-}
-.stage {
-	display: flex;
-	flex-direction: column;
-	min-width: 0;
-	padding: 20px 24px 16px;
-	background: var(--well);
-	min-height: 0;
-}
-.view {
-	flex: 1;
-	min-height: 0;
-	display: grid;
-	gap: 18px;
-	place-items: center;
-	align-content: center;
-}
-.film {
-	display: flex;
-	gap: 8px;
-	justify-content: center;
-	margin-top: 14px;
-	min-height: 46px;
-}
-.film button {
-	height: 46px;
-	min-width: 32px;
-	border-radius: 3px;
-	overflow: hidden;
-	opacity: 0.55;
-	position: relative;
-}
-.film button[aria-current='true'] {
-	opacity: 1;
-	box-shadow:
-		0 0 0 2px var(--table),
-		0 0 0 4px var(--ink);
-}
-.film img {
-	height: 100%;
-	display: block;
-}
-.side {
-	padding: 20px 24px;
-	display: flex;
-	flex-direction: column;
-	gap: 18px;
-	overflow: auto;
-}
-.side .top {
-	display: flex;
-	gap: 8px;
-	align-items: center;
-}
-
-.side h2 {
-	font-size: 17px;
-	font-weight: 600;
-}
-.side .words {
-	font-size: 14px;
-	line-height: 1.6;
-}
-.side dl {
-	display: grid;
-	grid-template-columns: auto 1fr;
-	gap: 5px 18px;
-	margin: 0;
-	font-size: 13px;
-}
-.side dt {
-	color: var(--soft);
-}
-.side dd {
-	margin: 0;
-	overflow-wrap: anywhere;
-}
 @media (max-width: 760px) {
 	header.page {
 		padding: 20px 16px 16px;
@@ -446,14 +347,6 @@ dialog {
 	.money {
 		margin-left: 0;
 		text-align: left;
-	}
-	.look {
-		grid-template-columns: 1fr;
-		grid-template-rows: minmax(0, 1fr) auto;
-		overflow: auto;
-	}
-	.stage {
-		min-height: 58dvh;
 	}
 }
 @media (prefers-reduced-motion: reduce) {
@@ -522,45 +415,6 @@ a {
 .cap .t {
 	margin-left: auto;
 }
-.view img,
-.view video {
-	max-width: 100%;
-	max-height: 100%;
-	border-radius: 3px;
-	box-shadow: var(--print);
-	object-fit: contain;
-	min-height: 0;
-	min-width: 0;
-}
-.view {
-	grid-template-rows: minmax(0, 1fr);
-	grid-template-columns: minmax(0, 1fr);
-}
-.view pre {
-	white-space: pre-wrap;
-	overflow: auto;
-	max-height: 100%;
-	max-width: 100%;
-}
-.film {
-	overflow: auto;
-	padding: 5px;
-	min-height: 56px;
-	justify-content: safe center;
-}
-.film button {
-	flex-shrink: 0;
-}
-.side .top,
-.script header {
-	justify-content: space-between;
-}
-.side .top {
-	flex-wrap: wrap;
-}
-.side {
-	overflow-wrap: anywhere;
-}
 .count {
 	position: absolute;
 	bottom: 6px;
@@ -590,8 +444,7 @@ a {
 .input img[hidden] {
 	display: none;
 }
-.script header button,
-.side .top button {
+.script header button {
 	padding-inline: 12px;
 	min-width: 36px;
 }

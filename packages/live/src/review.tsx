@@ -2,6 +2,7 @@ import { createSignal, For, Show, Match, Switch, onSettled } from 'solid-js'
 
 import type { Edit, Mark, Snapshot, Step } from './protocol.ts'
 
+import { primary } from './assets.ts'
 import { unpicked } from './choices.ts'
 import { groupsOf } from './layout.ts'
 import { t, usd, file, model } from './words.ts'
@@ -150,11 +151,12 @@ export function Actions(props: {
 					(m.note ? ' · ' + m.note : '')
 	}
 	const details = () => {
-		const children = props.large
-			? []
-			: props.desk
-					.marks()
-					.filter((m) => m.seq === props.target.seq && m.pointer !== null)
+		const children =
+			props.large || props.target.pointer !== null
+				? []
+				: props.desk
+						.marks()
+						.filter((m) => m.seq === props.target.seq && m.pointer !== null)
 		return [
 			props.large && !can() && mark()?.verdict
 				? mark()?.verdict === 'pick'
@@ -194,7 +196,9 @@ export function Actions(props: {
 							{drop}
 						</button>
 					</Show>
-					<button onClick={() => write(true)}>{note}</button>
+					<button class="note" onClick={() => write(true)}>
+						{note}
+					</button>
 				</div>
 			</Show>
 			<Show
@@ -286,9 +290,9 @@ export function Handover(props: { desk: Desk }) {
 							<For each={marks()}>
 								{(m) => {
 									const step = page().steps.find((s) => Number(s.id) === m.seq)!
-									const media = step.outputs.find(
-										(o) => m.pointer === null || o.pointer === m.pointer,
-									)
+									const media = step.outputs
+										.map(primary)
+										.find((o) => m.pointer === null || o?.pointer === m.pointer)
 									return (
 										<li>
 											<Show

@@ -339,7 +339,7 @@ test('run timeout returns output, collecting twice never loads the project or se
 		kind: 'mark',
 		revision: 0,
 		seq: Number(page.steps[0]!.id),
-		pointer: page.steps[0]!.outputs[0]!.pointer,
+		pointer: null,
 		verdict: 'pick',
 		note: 'more fog',
 	})
@@ -351,14 +351,7 @@ test('run timeout returns output, collecting twice never loads the project or se
 	const b = await review('live', '', id)
 	expect(a.code).toBe(0)
 	expect(a.out).toBe(b.out)
-	for (const part of [
-		'1 picked',
-		'job_',
-		'/images/0',
-		'.png',
-		'more fog',
-		'Next:',
-	])
+	for (const part of ['1 picked', 'job_', '.png', 'more fog', 'Next:'])
 		expect(a.out).toContain(part)
 	expect(fake.sent).toHaveLength(1)
 }, 10000)

@@ -39,9 +39,12 @@ export async function serveFile(
 		'Content-Disposition': safe || image ? 'inline' : 'attachment',
 		'X-Content-Type-Options': 'nosniff',
 		'Content-Security-Policy': "default-src 'none'; sandbox",
-		'Cache-Control': 'no-store',
+		'Cache-Control': access.local
+			? 'no-store'
+			: 'private, max-age=31536000, immutable',
 		'Cross-Origin-Resource-Policy': 'same-origin',
 	})
+	if (type === 'image/svg+xml') headers.set('Vary', 'Sec-Fetch-Dest')
 	const range = request.headers.get('range')
 	if (range) {
 		const match = /^bytes=(\d*)-(\d*)$/u.exec(range)

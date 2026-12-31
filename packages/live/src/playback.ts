@@ -10,13 +10,14 @@ export function synchronize(
 	clips: Clip[],
 	update: (playing: boolean, position: number, duration: number) => void,
 	autoPlay: boolean,
+	loop: () => boolean = () => true,
 ) {
 	let clock: Clip | undefined
 	let playing = false
 	let disposed = false
 	let generation = 0
 	function report() {
-		if (clock) update(playing, clock.currentTime, clock.duration)
+		if (!disposed && clock) update(playing, clock.currentTime, clock.duration)
 	}
 	function pause() {
 		generation++
@@ -49,6 +50,10 @@ export function synchronize(
 		}
 		report()
 	}
+	function end() {
+		if (loop()) play()
+		else pause()
+	}
 	function ready() {
 		if (
 			clock ||
@@ -57,7 +62,7 @@ export function synchronize(
 			return
 		clock = clips.reduce((a, b) => (a.duration >= b.duration ? a : b))
 		clock.addEventListener('timeupdate', tick)
-		clock.addEventListener('ended', play)
+		clock.addEventListener('ended', end)
 		position(0)
 		if (autoPlay) play()
 		else report()
@@ -69,10 +74,11 @@ export function synchronize(
 			if (playing) pause()
 			else play()
 		},
-		seek(time: number) {
+		seek(time: number, resume = false) {
 			if (clock) {
 				pause()
 				position(time)
+				if (resume) play()
 				report()
 			}
 		},
@@ -80,7 +86,7 @@ export function synchronize(
 			disposed = true
 			pause()
 			clock?.removeEventListener('timeupdate', tick)
-			clock?.removeEventListener('ended', play)
+			clock?.removeEventListener('ended', end)
 			for (const clip of clips)
 				clip.removeEventListener('loadedmetadata', ready)
 		},

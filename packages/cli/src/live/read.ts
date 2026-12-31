@@ -1,8 +1,9 @@
-import { filesAt } from '@celados/pica-core/result'
+import { typeOfUrl } from '@celados/pica-core/media-type'
 import { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import type {
 	Input,
@@ -12,6 +13,7 @@ import type {
 } from '../../../live/src/protocol.ts'
 import type { Attempt } from '../ledger/ledger.ts'
 
+import { assets, cardId } from '../../../live/src/assets.ts'
 import { extractEdges } from '../boards/provenance.ts'
 import { BoardStore, traceStatus } from '../boards/store.ts'
 import { sourceMapOf, typicalTime } from './history.ts'
@@ -50,7 +52,7 @@ function stored(db: Database | null, hash: string): Media | null {
 	return (
 		db
 			?.query<Media, [string]>(
-				`SELECT sha256 AS hash, content_type AS type, bytes, 1.0 * width / height AS ratio
+				`SELECT sha256 AS hash, content_type AS type, bytes, fps, 1.0 * width / height AS ratio
                  FROM files WHERE sha256 = ?`,
 			)
 			.get(hash) ?? null
@@ -95,6 +97,7 @@ export class Reader {
 		const latest = this.boards.latest(board)
 		const status = traceStatus(trace)
 		const durations = new Map<string, number | null>()
+		const origins = new Map<string, string>()
 		const steps = this.boards.nodes(id).map((node): Step => {
 			const parents = new Set<string>()
 			for (const { from, fromSha256: hash } of extractEdges(
@@ -102,7 +105,12 @@ export class Reader {
 				node.params,
 			)) {
 				if (from.kind === 'step') {
-					parents.add(String(from.step))
+					const source = String(from.step)
+					parents.add(
+						origins.get(source + from.pointer) ??
+							origins.get(source + ':' + hash) ??
+							source,
+					)
 					continue
 				}
 				const name = from.kind === 'job' ? from.jobId : basename(from.from)
@@ -119,7 +127,13 @@ export class Reader {
 						: null
 				const media =
 					hash && local
-						? { hash, type: Bun.file(local).type, bytes: null, ratio: null }
+						? {
+								hash,
+								type: typeOfUrl(pathToFileURL(local).href),
+								bytes: Bun.file(local).size,
+								fps: null,
+								ratio: null,
+							}
 						: hash
 							? stored(db, hash)
 							: null
@@ -129,12 +143,21 @@ export class Reader {
 			const a = attempt(db, node.attemptId)
 			const reused = a !== null && a.run_id !== trace.runId
 			const result: unknown = a?.result ? JSON.parse(a.result) : null
-			const outputs = filesAt(result).flatMap((entry) => {
-				const media = stored(db, entry.file.$file)
-				if (!media) return []
-				files.set(media.hash, { media, local: null })
-				return [{ ...media, pointer: entry.pointer }]
+			const classified = assets(result, (hash) => {
+				const media = stored(db, hash)
+				if (media) files.set(hash, { media, local: null })
+				return media
 			})
+			for (const [index, candidate] of classified.outputs.entries()) {
+				const source = String(node.seq)
+				for (const file of [
+					...candidate.attachments,
+					...candidate.versions.flatMap((v) => v.formats),
+				]) {
+					origins.set(source + file.pointer, cardId(source, index))
+					origins.set(source + ':' + file.hash, cardId(source, index))
+				}
+			}
 			const state = !a
 				? trace.command === 'plan'
 					? 'planned'
@@ -185,13 +208,8 @@ export class Reader {
 				state,
 				message: a?.failure ?? a?.trouble ?? null,
 				mayCharge: a?.failure_kind === 'failed' || state === 'unknown',
-				outputs,
-				text:
-					state === 'done' && !outputs.length
-						? typeof result === 'string'
-							? result
-							: JSON.stringify(result, null, 2)
-						: null,
+				...classified,
+				text: state === 'done' ? classified.text : null,
 			}
 		})
 		const snapshot: Snapshot = {

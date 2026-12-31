@@ -26,6 +26,7 @@ function step(id: string, statement: number, parents: string[] = []): Step {
 		message: null,
 		mayCharge: false,
 		outputs: [],
+		attachments: [],
 		text: null,
 	}
 }
@@ -91,21 +92,41 @@ test('a note, a drop and a pick in a different group all leave the choice open',
 			{ ...note, seq: 4, verdict: 'pick' },
 		]),
 	).toBe(3)
-	expect(
-		unpicked(steps, [{ ...note, pointer: '/images/0', verdict: 'pick' }]),
-	).toBe(0)
+	expect(unpicked(steps, [{ ...note, pointer: null, verdict: 'pick' }])).toBe(0)
 	expect(unpicked([steps[0]!], [])).toBe(0)
-	const pair = {
+	const pair: Step = {
 		...steps[0]!,
 		outputs: ['/a', '/b'].map((pointer) => ({
-			hash: 'hash',
-			type: 'image/png',
-			bytes: null,
-			ratio: null,
-			pointer,
+			scope: pointer,
+			attachments: [],
+			versions: [
+				{
+					label: 'image',
+					formats: [
+						{
+							hash: pointer,
+							type: 'image/png',
+							bytes: null,
+							fps: null,
+							ratio: null,
+							pointer,
+						},
+					],
+				},
+			],
 		})),
 	}
 	expect(unpicked([pair], [])).toBe(2)
+	expect(
+		unpicked([pair], [{ ...note, pointer: '/mask', verdict: 'pick' }]),
+	).toBe(2)
+	const graph = layout(
+		{ steps: [pair, step('2', 1, ['1:1'])], inputs: [] },
+		980,
+	)
+	expect(graph.groups[1]!.column).toBe(2)
+	expect(graph.boxes.get('1:1')!.x).toBeGreaterThan(graph.boxes.get('1')!.x)
+	expect(graph.edges[0]?.id).toStartWith('1:1>')
 	expect(unpicked([pair], [{ ...note, pointer: '/a', verdict: 'pick' }])).toBe(
 		0,
 	)

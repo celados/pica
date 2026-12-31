@@ -178,7 +178,7 @@
 }
 .shot:hover .act,
 .shot:focus-within .act,
-.side .act {
+.decide .act {
 	opacity: 1;
 }
 .shot .said {
@@ -192,19 +192,19 @@
 .hand a {
 	color: inherit;
 }
-.side .act {
+.decide .act {
 	position: static;
 	display: flex;
 	gap: 8px;
 	box-shadow: none;
 	padding: 0;
 }
-.side .act button {
+.decide .act button {
 	padding: 7px 13px;
 	border: 1px solid var(--line);
 	font-size: 14px;
 }
-.side .act button:last-child {
+.decide .act button:last-child {
 	color: var(--ink);
 }
 .saveError {
@@ -217,40 +217,6 @@
 	background: var(--ink);
 	color: white;
 	border-radius: 8px;
-}
-.film .wax {
-	inset: 0;
-	width: 100%;
-	height: 100%;
-}
-.view {
-	position: relative;
-}
-.view.compare {
-	padding: 8px;
-	display: flex;
-	overflow: auto;
-	align-items: center;
-	justify-content: safe center;
-}
-.compare .pair {
-	position: relative;
-	flex: 1;
-	min-width: 180px;
-	max-width: 50%;
-	max-height: 100%;
-	display: grid;
-	place-items: center;
-}
-.compare .pair img,
-.compare .pair video {
-	width: 100%;
-	max-height: 70vh;
-}
-.pair[aria-current='true'] {
-	box-shadow:
-		0 0 0 3px var(--well),
-		0 0 0 5px var(--ink);
 }
 @media (prefers-reduced-motion: reduce) {
 	.wax path {
@@ -273,21 +239,6 @@
 	margin-left: 12px;
 }
 
-.focusMedia {
-	position: relative;
-	display: grid;
-	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-	max-height: 100%;
-	max-width: 100%;
-}
-.view .focusMedia .wax {
-	inset: -7px;
-	width: calc(100% + 14px);
-	height: calc(100% + 14px);
-}
-.side .said {
-	overflow-wrap: anywhere;
-}
 .candidateName {
 	margin: 7px 0 0;
 	line-height: 18px;
@@ -315,17 +266,17 @@
 		pointer-events: none;
 	}
 }
-.side .act .pick {
+.decide .act .pick {
 	background: var(--solid);
 	color: var(--on-solid);
 	font-weight: 600;
 	flex: 1;
 }
-.side .act .pick[aria-pressed='true'] {
+.decide .act .pick[aria-pressed='true'] {
 	background: var(--well);
 	color: var(--ink);
 }
-.side .act button {
+.decide .act button {
 	white-space: nowrap;
 }
 @media (prefers-color-scheme: dark) {
@@ -350,28 +301,4 @@
 }
 .say input {
 	color: var(--ink);
-}
-.play {
-	display: flex;
-	align-items: center;
-	gap: 16px;
-	width: min(460px, 100%);
-	margin: 14px auto 0;
-	font-variant-numeric: tabular-nums;
-}
-.play input {
-	accent-color: var(--ink);
-	flex: 1;
-	min-width: 0;
-	cursor: pointer;
-}
-.play button {
-	min-width: 54px;
-	background: var(--pop);
-	padding: 5px 10px;
-	border-radius: 8px;
-	box-shadow: var(--print);
-}
-.play span {
-	color: var(--soft);
 }

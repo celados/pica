@@ -1,5 +1,6 @@
 import type { Snapshot, Step } from './protocol.ts'
 
+import { cards, primary, type CardItem } from './assets.ts'
 import { commonTitle } from './choices.ts'
 
 type Group = { id: string; column: number; steps: Step[] }
@@ -13,7 +14,7 @@ const max = 148
 
 /** A statement can make several generations along the same path. */
 export function groupsOf(steps: Step[]) {
-	const byId = new Map(steps.map((step) => [step.id, step]))
+	const byId = new Map(steps.flatMap(cards).map((item) => [item.id, item.step]))
 	const depths = new Map<string, number>()
 	function depth(id: string): number {
 		const step = byId.get(id)
@@ -36,28 +37,30 @@ export function groupsOf(steps: Step[]) {
 	return [...groups.values()].sort((a, b) => a.column - b.column)
 }
 
-function ratio(step: Step) {
+function ratio(item: CardItem) {
+	const step = item.step
 	if (step.state === 'failed' || step.state === 'unknown') return 1.25
-	const ar = step.outputs[0]?.ratio
+	const ar = primary(item.candidate)?.ratio
 	if (ar) return Math.max(0.75, Math.min(ar, 2))
 	const [w, h] = (step.parameters.aspect_ratio ?? '').split(':').map(Number)
 	return w && h ? Math.max(0.75, Math.min(w / h, 2)) : 1.25
 }
 
-const units = (lane: Step[]) => lane.reduce((sum, s) => sum + ratio(s), 0)
-const width = (lane: Step[], height: number) =>
+const units = (lane: CardItem[]) => lane.reduce((sum, s) => sum + ratio(s), 0)
+const width = (lane: CardItem[], height: number) =>
 	units(lane) * height + gap * (lane.length - 1)
 function lanesOf(group: Group, parents: Set<string>, room: number) {
-	const { steps, column } = group
+	const { column } = group
+	const steps = group.steps.flatMap(cards)
 	if (
 		column > 1 &&
-		new Set(steps.map((step) => step.parents[0])).size === steps.length
+		new Set(steps.map((item) => item.step.parents[0])).size === steps.length
 	)
 		return steps.map((step) => [step])
 	const ends = steps.filter((s) => parents.has(s.id))
 	const rest = steps.filter((s) => !parents.has(s.id))
-	const rows: Step[][] = []
-	let row: Step[] = []
+	const rows: CardItem[][] = []
+	let row: CardItem[] = []
 	for (const step of [...rest, ...ends]) {
 		if (row.length && width([...row, step], min) > room) {
 			rows.push(row)
@@ -84,7 +87,8 @@ export function layout(page: Pick<Snapshot, 'steps' | 'inputs'>, room: number) {
 	)
 	// Reserve one candidate in each other column before allowing a row to grow.
 	const minima = columns.map(
-		(col) => min * Math.max(...col.flatMap((g) => g.steps.map(ratio))),
+		(col) =>
+			min * Math.max(...col.flatMap((g) => g.steps.flatMap(cards).map(ratio))),
 	)
 	const extra = Math.max(0, available - minima.reduce((sum, n) => sum + n, 0))
 	const lanes = columns.map((col, i) =>
@@ -108,7 +112,7 @@ export function layout(page: Pick<Snapshot, 'steps' | 'inputs'>, room: number) {
 		const rows = col
 			.map((lane) => {
 				const ys = lane.row.flatMap((s) =>
-					s.parents.flatMap((id) => boxes.get(id)?.y ?? []),
+					s.step.parents.flatMap((id) => boxes.get(id)?.y ?? []),
 				)
 				return {
 					...lane,
@@ -151,6 +155,7 @@ export function layout(page: Pick<Snapshot, 'steps' | 'inputs'>, room: number) {
 			),
 		)
 		const first = group.steps
+			.flatMap(cards)
 			.map((s) => boxes.get(s.id)!)
 			.sort((a, b) => a.y - b.y || a.x - b.x)[0]!
 		for (const step of group.steps) {

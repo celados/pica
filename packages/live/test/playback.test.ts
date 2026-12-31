@@ -50,3 +50,26 @@ test('compare waits for metadata, matches the longest clock, seeks together and 
 	b.dispatchEvent(new Event('ended'))
 	expect([a.paused, b.paused]).toEqual([true, true])
 })
+
+test('a non-looping clock holds the end and never publishes after disposal', () => {
+	const track = clip(9)
+	const reports: boolean[] = []
+	const player = synchronize(
+		[track],
+		(playing) => reports.push(playing),
+		true,
+		() => false,
+	)
+	track.currentTime = track.duration
+	track.ended = true
+	track.dispatchEvent(new Event('ended'))
+	expect([track.currentTime, track.paused, reports]).toEqual([
+		9,
+		true,
+		[true, false],
+	])
+	player.dispose()
+	track.dispatchEvent(new Event('timeupdate'))
+	track.dispatchEvent(new Event('ended'))
+	expect(reports).toEqual([true, false])
+})

@@ -1,4 +1,6 @@
 import { Button } from '@celados/glaze/button'
+import { Lightbox, LightboxTrigger } from '@celados/glaze/primitives/lightbox'
+import { themes } from '@celados/glaze/tokens/themes.stylex'
 import { render } from '@solidjs/web'
 import * as stylex from '@stylexjs/stylex'
 import {
@@ -13,12 +15,14 @@ import {
 
 import type { Snapshot, Step } from './protocol.ts'
 
+import { Asset, preview } from './asset.tsx'
+import { cards, target, kind, type CardItem } from './assets.ts'
 import { commonTitle, candidateCount } from './choices.ts'
 import { description, layout } from './layout.ts'
 import { Actions, createDesk, Handover, dropped, type Desk } from './review.tsx'
-import { items, Viewer } from './viewer.tsx'
+import { Viewer, poster } from './viewer.tsx'
 import { Rough, Wax } from './wax.tsx'
-import { elapsed, file, model, price, t, usd, zh } from './words.ts'
+import { elapsed, model, price, t, usd, zh } from './words.ts'
 
 import '@stylexjs/stylex/sheet.css'
 import './board.css'
@@ -92,66 +96,6 @@ function summary(page: Snapshot) {
 	}
 }
 
-function Preview(props: { step: Step; open: () => void }) {
-	const media = () => props.step.outputs[0]
-	const src = () => file(media()!.hash)
-	return (
-		<button
-			class="open"
-			onClick={() => props.open()}
-			aria-label={t('查看大图', 'Open result') + ' · ' + props.step.prompt}
-		>
-			<Switch
-				fallback={
-					<div class="blank">
-						<p>{media()?.type ?? props.step.text}</p>
-						{media()?.bytes ??
-							new TextEncoder().encode(props.step.text ?? '').length}{' '}
-						B · {t('打开', 'Open')}
-					</div>
-				}
-			>
-				<Match when={media()?.type.startsWith('image/')}>
-					<img src={src()} alt={props.step.prompt} />
-				</Match>
-				<Match when={media()?.type.startsWith('video/')}>
-					<video
-						src={src()}
-						muted
-						playsinline
-						preload="metadata"
-						onLoadedMetadata={(event) => {
-							event.currentTarget.currentTime = Math.max(
-								0,
-								event.currentTarget.duration - 0.05,
-							)
-						}}
-						onPointerEnter={(e) => {
-							if (!calm.matches) {
-								const v = e.currentTarget
-								v.currentTime = 0
-								v.loop = true
-								void v.play().catch(() => {})
-							}
-						}}
-						onPointerLeave={(e) => {
-							const v = e.currentTarget
-							v.pause()
-							v.currentTime = Math.max(0, v.duration - 0.05)
-						}}
-					/>
-				</Match>
-			</Switch>
-			<Show when={media()?.type.startsWith('video/')}>
-				<span class="count">▶</span>
-			</Show>
-			<Show when={props.step.outputs.length > 1}>
-				<span class="count">× {props.step.outputs.length}</span>
-			</Show>
-		</button>
-	)
-}
-
 function Card(props: {
 	desk: Desk
 	w: number
@@ -159,10 +103,14 @@ function Card(props: {
 	step: Step
 	group: Step[]
 	now: number
-	open: () => void
+	item: CardItem
 }) {
 	const s = () => props.step
-	const target = () => ({ seq: Number(s().id), pointer: null })
+	const mark = () => target(s(), props.item.index)
+	const media = () => preview(props.item.candidate)
+	const [playing, setPlaying] = createSignal(false)
+	const [duration, setDuration] = createSignal(0)
+	let surface!: HTMLDivElement
 	const message = () =>
 		s().state === 'unknown'
 			? t(
@@ -205,11 +153,56 @@ function Card(props: {
 						</div>
 					}
 				>
-					<Preview step={s()} open={props.open} />
+					<div class="surface" ref={surface}>
+						<LightboxTrigger
+							class="open"
+							itemId={props.item.id}
+							aria-label={
+								t('查看大图', 'Open result') +
+								' · ' +
+								(s().title || s().prompt) +
+								' ' +
+								(props.item.index + 1)
+							}
+							onClick={() => surface.querySelector('audio')?.pause()}
+						>
+							{(state) => (
+								<div class="tile" ref={state.morphRef}>
+									<Asset
+										media={media()}
+										poster={poster(props.item)}
+										text={s().text}
+										onSound={(playing, seconds) => {
+											setPlaying(playing)
+											setDuration(seconds)
+										}}
+									/>
+									<Show when={kind(media()) === 'video'}>
+										<span class="count">▶</span>
+									</Show>
+								</div>
+							)}
+						</LightboxTrigger>
+						<Show when={kind(media()) === 'audio'}>
+							<button
+								class="audition"
+								aria-label={
+									playing() ? t('暂停', 'Pause') : t('试听', 'Listen')
+								}
+								onClick={() => {
+									const clip = surface.querySelector('audio')
+									if (clip?.paused) void clip.play().catch(() => {})
+									else clip?.pause()
+								}}
+							>
+								{playing() ? 'Ⅱ' : '▶'}　{elapsed(duration() * 1000)}
+							</button>
+						</Show>
+					</div>
 				</Show>
 				<Wax
 					id={s().id}
-					mark={props.desk.find(target())?.verdict}
+					mark={props.desk.find(mark())?.verdict}
 					w={props.w}
 					h={props.h}
 				/>
@@ -240,7 +233,7 @@ function Card(props: {
 				candidate={candidateCount(props.group) >= 2}
 				desk={props.desk}
 				step={s()}
-				target={target()}
+				target={mark()}
 			/>
 		</>
 	)
@@ -285,27 +278,22 @@ function Board(props: { page: Snapshot }) {
 	}
 	const [now, setNow] = createSignal(Date.now())
 	const [room, setRoom] = createSignal(innerWidth - 64)
-	const [selected, choose] = createSignal<
-		ReturnType<typeof items>[number] | null
-	>(null)
 	const graph = createMemo(() => layout(props.page, room()))
 	const facts = createMemo(() => summary(props.page))
-	const list = createMemo(() =>
-		items(
-			graph().groups.find((g) =>
-				g.steps.some((s) => s.id === selected()?.step.id),
-			)?.steps ?? [],
-		),
-	)
 	let main!: HTMLElement
 	onSettled(() => {
+		let resize = 0
 		const observer = new ResizeObserver((entries) => {
 			const entry = entries[0]
-			if (entry) setRoom(entry.contentRect.width)
+			if (entry) {
+				cancelAnimationFrame(resize)
+				resize = requestAnimationFrame(() => setRoom(entry.contentRect.width))
+			}
 		})
 		observer.observe(main)
 		const timer = setInterval(() => setNow(Date.now()), 1000)
 		return () => {
+			cancelAnimationFrame(resize)
 			observer.disconnect()
 			clearInterval(timer)
 		}
@@ -352,102 +340,119 @@ function Board(props: { page: Snapshot }) {
 					</p>
 				)}
 			</Show>
-			<main ref={main}>
-				<div
-					id="flow"
-					style={{ width: graph().width + 'px', height: graph().height + 'px' }}
-				>
-					<svg id="edges" aria-hidden="true">
-						<For each={graph().edges} keyed={(e) => e.id}>
-							{(e) => (
-								<path
-									class={{
-										live: e().live,
-										dim: dim(e().statement),
-										lit: focus() !== null && focus() === e().statement,
-									}}
-									d={e().d}
-								/>
+			<Lightbox
+				morphTo="active"
+				viewTransition={!calm.matches}
+				awaitImageDecode={false}
+				scrollTriggerIntoView={[
+					{ type: 'onChange', behavior: 'instant' },
+					{ type: 'onOpenComplete', behavior: 'instant' },
+				]}
+			>
+				<main ref={main}>
+					<div
+						id="flow"
+						style={{
+							width: graph().width + 'px',
+							height: graph().height + 'px',
+						}}
+					>
+						<svg id="edges" aria-hidden="true">
+							<For each={graph().edges} keyed={(e) => e.id}>
+								{(e) => (
+									<path
+										class={{
+											live: e().live,
+											dim: dim(e().statement),
+											lit: focus() !== null && focus() === e().statement,
+										}}
+										d={e().d}
+									/>
+								)}
+							</For>
+						</svg>
+						<For each={props.page.inputs} keyed={(i) => i.id}>
+							{(i) => (
+								<div class="input" style={box(graph().boxes.get(i().id)!)}>
+									<Show when={i().media}>
+										<div class="pin">
+											<Asset media={i().media} small />
+										</div>
+									</Show>
+									<span title={i().name}>{i().name}</span>
+								</div>
 							)}
 						</For>
-					</svg>
-					<For each={props.page.inputs} keyed={(i) => i.id}>
-						{(i) => (
-							<div class="input" style={box(graph().boxes.get(i().id)!)}>
-								<Show when={i().media?.type.startsWith('image/')}>
-									<img
-										src={file(i().media!.hash)}
-										alt=""
-										onError={(e) => {
-											e.currentTarget.hidden = true
+						<For each={graph().groups} keyed={(g) => g.id}>
+							{(group) => (
+								<>
+									<div
+										class={{
+											head: true,
+											new: true,
+											dim: dim(group().steps[0]!.statement),
 										}}
-									/>
-								</Show>
-								<span title={i().name}>{i().name}</span>
-							</div>
-						)}
-					</For>
-					<For each={graph().groups} keyed={(g) => g.id}>
-						{(group) => (
-							<>
-								<div
-									class={{
-										head: true,
-										new: true,
-										dim: dim(group().steps[0]!.statement),
-									}}
-									onPointerEnter={() => point(group().steps[0]!.statement)}
-									onPointerLeave={() => point(null)}
-									style={box(graph().headings.get(group().id)!)}
-								>
-									<b title={heading(group().steps)}>{heading(group().steps)}</b>
-									<Show
-										when={group().steps.every(
-											(s) => s.model === group().steps[0]!.model,
-										)}
+										onPointerEnter={() => point(group().steps[0]!.statement)}
+										onPointerLeave={() => point(null)}
+										style={box(graph().headings.get(group().id)!)}
 									>
-										<span class="sub" title={group().steps[0]!.model}>
-											{model(group().steps[0]!)}
-										</span>
-									</Show>
-								</div>
-								<For each={group().steps} keyed={(s) => s.id}>
-									{(s) => (
-										<article
-											data-s={s().state}
-											data-mark={
-												desk.find({ seq: Number(s().id), pointer: null })
-													?.verdict
-											}
-											class={{
-												shot: true,
-												new: true,
-												fresh: true,
-												dim: dim(s().statement),
-											}}
-											onPointerEnter={() => point(s().statement)}
-											onPointerLeave={() => point(null)}
-											onFocusIn={() => point(s().statement)}
-											onFocusOut={() => point(null)}
-											style={box(graph().boxes.get(s().id)!)}
+										<b title={heading(group().steps)}>
+											{heading(group().steps)}
+										</b>
+										<Show
+											when={group().steps.every(
+												(s) => s.model === group().steps[0]!.model,
+											)}
 										>
-											<Card
-												desk={desk}
-												w={graph().boxes.get(s().id)!.w}
-												h={graph().boxes.get(s().id)!.h}
-												step={s()}
-												group={group().steps}
-												now={now()}
-												open={() => choose(items([s()])[0]!)}
-											/>
-										</article>
-									)}
-								</For>
-							</>
-						)}
-					</For>
-				</div>
-			</main>
+											<span class="sub" title={group().steps[0]!.model}>
+												{model(group().steps[0]!)}
+											</span>
+										</Show>
+									</div>
+									<For
+										each={group().steps.flatMap(cards)}
+										keyed={(item) => item.id}
+									>
+										{(item) => {
+											const s = () => item().step
+											return (
+												<article
+													data-s={s().state}
+													data-mark={
+														desk.find(target(s(), item().index))?.verdict
+													}
+													class={{
+														shot: true,
+														new: true,
+														fresh: true,
+														dim: dim(s().statement),
+													}}
+													onPointerEnter={() => point(s().statement)}
+													onPointerLeave={() => point(null)}
+													onFocusIn={() => point(s().statement)}
+													onFocusOut={() => point(null)}
+													style={box(graph().boxes.get(item().id)!)}
+												>
+													<Card
+														desk={desk}
+														w={graph().boxes.get(item().id)!.w}
+														h={graph().boxes.get(item().id)!.h}
+														step={s()}
+														group={group().steps}
+														now={now()}
+														item={item()}
+													/>
+												</article>
+											)
+										}}
+									</For>
+								</>
+							)}
+						</For>
+					</div>
+				</main>
+				<Viewer desk={desk} groups={graph().groups} />
+			</Lightbox>
 			<Show when={script()}>
 				<aside class="script">
 					<header>
@@ -502,17 +507,6 @@ function Board(props: { page: Snapshot }) {
 				</aside>
 			</Show>
 			<Handover desk={desk} />
-			<Show when={selected()}>
-				{(item) => (
-					<Viewer
-						desk={desk}
-						list={list()}
-						selected={item()}
-						choose={choose}
-						close={() => choose(null)}
-					/>
-				)}
-			</Show>
 		</div>
 	)
 }
@@ -521,6 +515,17 @@ function App() {
 	const [page, update] = createSignal<Snapshot | null>(null)
 	const [offline, setOffline] = createSignal(false)
 	onSettled(() => {
+		const onlyOne = (event: Event) => {
+			const clip = event.target
+			if (!(clip instanceof HTMLMediaElement) || clip.muted || clip.paused)
+				return
+			for (const other of document.querySelectorAll<HTMLMediaElement>(
+				'audio,video',
+			))
+				if (other !== clip && !other.muted && !other.paused) other.pause()
+		}
+		document.addEventListener('play', onlyOne, true)
+		document.addEventListener('volumechange', onlyOne, true)
 		const stream = new EventSource('events')
 		stream.onmessage = (e) => {
 			const next: Snapshot = JSON.parse(e.data)
@@ -529,7 +534,11 @@ function App() {
 			setOffline(false)
 		}
 		stream.onerror = () => setOffline(true)
-		return () => stream.close()
+		return () => {
+			stream.close()
+			document.removeEventListener('play', onlyOne, true)
+			document.removeEventListener('volumechange', onlyOne, true)
+		}
 	})
 	return (
 		<>
@@ -545,5 +554,6 @@ function App() {
 		</>
 	)
 }
+document.documentElement.className = stylex.props(...themes.system).class ?? ''
 document.documentElement.lang = zh ? 'zh-CN' : 'en'
 render(() => <App />, document.getElementById('root')!)

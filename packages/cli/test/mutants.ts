@@ -136,6 +136,36 @@ const review = (
 })
 const MUTANTS: Mutant[] = [
 	{
+		breaks: 'viewer: every choice writes a step mark',
+		file: 'live/src/assets.ts',
+		test: 'live/test/assets.test.ts',
+		find: 'step.outputs.length > 1',
+		put: 'false',
+	},
+	{
+		breaks: 'viewer: accept whole-step marks on a multi-candidate step',
+		file: 'cli/src/live/edit.ts',
+		test: 'cli/test/live-access.test.ts',
+		find: 'step.outputs.length > 1',
+		put: 'edit.pointer !== null && step.outputs.length > 1',
+	},
+
+	{
+		breaks: 'viewer: duplicate alias steals a candidate pointer',
+		file: 'live/src/assets.ts',
+		test: 'live/test/assets.test.ts',
+		find: '!previous.scope && scope',
+		put: 'false',
+	},
+	{
+		breaks: 'viewer: lose step attachments',
+		file: 'live/src/assets.ts',
+		test: 'live/test/assets.test.ts',
+		find: 'else attachments.push(file)',
+		put: 'else continue',
+	},
+
+	{
 		breaks: 'live: candidate titles are shifted',
 		file: 'cli/src/boards/statements.ts',
 		test: 'cli/test/boards.test.ts',
