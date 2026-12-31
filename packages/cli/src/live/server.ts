@@ -169,7 +169,7 @@ export async function startServer(
 						'Cache-Control': 'no-store',
 						'Referrer-Policy': 'no-referrer',
 						'Content-Security-Policy':
-							"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; connect-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'",
+							"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; connect-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'",
 					},
 				})
 			},

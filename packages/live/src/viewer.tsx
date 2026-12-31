@@ -1,5 +1,5 @@
 import { Button } from '@celados/glaze/button'
-import { IconRotateCcw } from '@celados/glaze/icons'
+import { IconRotateCcw, IconX } from '@celados/glaze/icons'
 import {
 	LightboxPortal,
 	LightboxBackdrop,
@@ -10,6 +10,9 @@ import {
 	LightboxItem,
 	LightboxNext,
 	LightboxPrevious,
+	LightboxThumbnail,
+	LightboxThumbnailStrip,
+	LightboxThumbnailStripTrack,
 	useLightboxContext,
 } from '@celados/glaze/primitives/lightbox'
 import {
@@ -20,7 +23,6 @@ import { isRecord } from '@celados/pica-core/pointer'
 import {
 	createMemo,
 	createSignal,
-	createEffect,
 	For,
 	Show,
 	onSettled,
@@ -301,7 +303,8 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 	const diff = (i: Item) => description(i.step, siblings())
 	const boundary = (n: number) =>
 		n > 0 && props.list[n - 1]?.group !== props.list[n]?.group
-	const [compare, setCompare] = createSignal(false)
+	/** The group being compared: turning to another one leaves the comparison. */
+	const [compare, setCompare] = createSignal<string | null>(null)
 	const [details, setDetails] = createSignal(
 		localStorage.getItem('pica-details') === 'open',
 	)
@@ -316,7 +319,7 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 			(i) =>
 				kind(media(i)) === type() && (type() !== 'model' || gltf(media(i)!)),
 		)
-	const comparing = createMemo(() => compare() && canCompare())
+	const comparing = createMemo(() => compare() === item().group && canCompare())
 	const key = createMemo(() =>
 		comparing()
 			? item().group +
@@ -333,7 +336,7 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 	})
 	function toggleCompare() {
 		resume = session().snapshot()
-		setCompare(!comparing())
+		setCompare(comparing() ? null : item().group)
 		queueMicrotask(() => {
 			resume = undefined
 		})
@@ -344,10 +347,7 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 	const modelView = () => type() === 'model'
 	const zoomable = () => type() === 'image' || modelView()
 	const title = (i: Item) => i.step.title || model(i.step)
-	const pick = (i: Item) => {
-		if (i.group !== item().group) setCompare(false)
-		box.navigate(props.list.indexOf(i), 'button')
-	}
+	const pick = (i: Item) => box.navigate(props.list.indexOf(i), 'button')
 	function inspect() {
 		localStorage.setItem('pica-details', details() ? 'closed' : 'open')
 		setDetails(!details())
@@ -417,6 +417,7 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 		e.preventDefault()
 	}
 	const pages = pager()
+	let drift = 0
 	/**
 	 * The one owner of the wheel: scrolling turns the page, pinching zooms, and
 	 * whatever is zoomed in or longer than the screen scrolls first.
@@ -471,6 +472,21 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 				return
 			}
 		}
+		if (at.closest('.strip') && Math.abs(dx) > Math.abs(dy)) {
+			// The strip has nothing to scroll: it follows the fingers one
+			// thumbnail at a time, and the row glides under the frame.
+			e.preventDefault()
+			pages.hold(dy, e.timeStamp)
+			if (dx * drift < 0) drift = 0
+			drift += dx
+			const steps = Math.trunc(drift / 66)
+			drift -= steps * 66
+			const last = props.list.length - 1
+			const to = props.list.indexOf(item()) + steps
+			const next = props.list[Math.max(0, Math.min(last, to))]
+			if (steps && next) pick(next)
+			return
+		}
 		const step = pages.turn(dx, dy, e.timeStamp)
 		if (step === undefined) return
 		e.preventDefault()
@@ -479,13 +495,6 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 		const next = list[list.indexOf(item()) + step]
 		if (next) pick(next)
 	}
-	let strip!: HTMLElement
-	createEffect(box.activeIndex, (n) => {
-		const button = strip?.children[n]
-		if (button instanceof HTMLElement)
-			strip.scrollLeft =
-				button.offsetLeft - (strip.clientWidth - button.clientWidth) / 2
-	})
 	return (
 		<LightboxContent
 			aria-label={t('查看', 'View')}
@@ -549,7 +558,9 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 					label={t('详情', 'Details')}
 					onClick={inspect}
 				/>
-				<LightboxClose aria-label={t('关闭', 'Close')}>×</LightboxClose>
+				<LightboxClose aria-label={t('关闭', 'Close')}>
+					<IconX />
+				</LightboxClose>
 			</header>
 			<div class={{ workspace: true, expanded: details() }}>
 				<div class="stage">
@@ -724,27 +735,32 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 							<p role="alert">{props.desk.error()}</p>
 						</Show>
 						<Show when={props.list.length > 1}>
-							<nav class="strip" ref={strip} data-ramka-no-pull="">
-								<For each={props.list} keyed={(i) => i.id}>
-									{(i, n) => (
-										<button
-											class={{ boundary: boundary(n()) }}
-											aria-label={title(i()) + ' ' + (n() + 1)}
-											aria-current={i().id === item().id ? 'true' : 'false'}
-											onClick={() => pick(i())}
-										>
-											<Asset
-												media={preview(i().candidate)}
-												poster={poster(i())}
-												small
-												text={i().step.text}
-											/>
-											<Badge item={i()} />
-											<Wax id={i().id} mark={mark(i())} w={60} h={40} />
-										</button>
-									)}
-								</For>
-							</nav>
+							<LightboxThumbnailStrip class="strip" data-ramka-no-pull="">
+								<LightboxThumbnailStripTrack
+									class="track"
+									aria-label={t('全部结果', 'All results')}
+								>
+									<For each={props.list} keyed={(i) => i.id}>
+										{(i, n) => (
+											<LightboxThumbnail
+												index={n()}
+												class={boundary(n()) ? 'thumb boundary' : 'thumb'}
+												aria-label={title(i()) + ' ' + (n() + 1)}
+											>
+												<Asset
+													media={preview(i().candidate)}
+													poster={poster(i())}
+													small
+													text={i().step.text}
+												/>
+												<Badge item={i()} />
+												<Wax id={i().id} mark={mark(i())} w={60} h={40} />
+											</LightboxThumbnail>
+										)}
+									</For>
+								</LightboxThumbnailStripTrack>
+								<span class="current" aria-hidden="true" />
+							</LightboxThumbnailStrip>
 						</Show>
 					</div>
 				</div>

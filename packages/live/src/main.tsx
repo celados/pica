@@ -1,4 +1,3 @@
-import { Button } from '@celados/glaze/button'
 import { Lightbox, LightboxTrigger } from '@celados/glaze/primitives/lightbox'
 import { themes } from '@celados/glaze/tokens/themes.stylex'
 import { render } from '@solidjs/web'
@@ -14,6 +13,7 @@ import {
 } from 'solid-js'
 
 import type { Snapshot, Step } from './protocol.ts'
+import type { Script as Panel } from './script.tsx'
 
 import { Asset, preview } from './asset.tsx'
 import { cards, target, kind, type CardItem } from './assets.ts'
@@ -43,7 +43,7 @@ const box = (b: { x: number; y: number; w: number; h: number }) => ({
 	width: b.w + 'px',
 	'--h': b.h + 'px',
 })
-const close = t('关闭', 'Close')
+const hide = t('收起脚本', 'Hide script')
 const reading = t('看脚本', 'View script')
 
 function summary(page: Snapshot) {
@@ -241,6 +241,15 @@ function Card(props: {
 function Board(props: { page: Snapshot }) {
 	const desk = createDesk(() => props.page)
 	const [script, setScript] = createSignal(false)
+	/** Loaded on first use, then kept so that it can slide out. */
+	const [panel, setPanel] = createSignal<typeof Panel>()
+	async function openScript() {
+		const { Script } = await import('./script.tsx')
+		setPanel(() => Script)
+		setScript(true)
+	}
+	/** The panel is in the top layer: it steps aside for the large view. */
+	const [viewing, setViewing] = createSignal(false)
 	const [focus, setFocus] = createSignal<number | null>(null)
 	let leaving: ReturnType<typeof setTimeout> | undefined
 	/** Lets go a moment late: crossing the gap to the next one must not flash. */
@@ -278,7 +287,6 @@ function Board(props: { page: Snapshot }) {
 		(steps.length > 1
 			? t(steps.length + ' 张候选', steps.length + ' candidates')
 			: model(steps[0]!))
-	const linked = (i: number) => props.page.steps.some((s) => s.statement === i)
 	const closeScript = () => {
 		clearTimeout(leaving)
 		setFocus(null)
@@ -318,9 +326,9 @@ function Board(props: { page: Snapshot }) {
 						{facts().detail}
 						<button
 							aria-expanded={script() ? 'true' : 'false'}
-							onClick={() => (script() ? closeScript() : setScript(true))}
+							onClick={() => (script() ? closeScript() : void openScript())}
 						>
-							{script() ? close : reading}
+							{script() ? hide : reading}
 						</button>
 						<Show when={props.page.latest}>
 							{(id) => (
@@ -351,6 +359,7 @@ function Board(props: { page: Snapshot }) {
 			</Show>
 			<Lightbox
 				morphTo="active"
+				onOpenChange={setViewing}
 				viewTransition={!calm.matches}
 				awaitImageDecode={false}
 				scrollTriggerIntoView={[
@@ -462,58 +471,16 @@ function Board(props: { page: Snapshot }) {
 				</main>
 				<Viewer desk={desk} groups={graph().groups} />
 			</Lightbox>
-			<Show when={script()}>
-				<aside class="script">
-					<header>
-						<b>{t('脚本', 'Script')}</b>
-						<Button
-							label={close}
-							variant="secondary"
-							size="compact"
-							onClick={closeScript}
-						/>
-					</header>
-					<p>
-						{t(
-							'指向语句或图片，查看它们的对应关系。左侧竖线标出这一版新增或改过的语句。',
-							'Hover over a statement or image to see its counterpart. A bar marks new or changed statements.',
-						)}
-					</p>
-					<div class="code" onPointerLeave={() => highlight(null)}>
-						<Show
-							when={props.page.source.length}
-							fallback={<pre>{props.page.code}</pre>}
-						>
-							<For each={props.page.source} keyed={(part) => part.index}>
-								{(part) => (
-									<pre
-										data-statement={part().index}
-										data-line={part().line}
-										class={{
-											on: focus() === part().index,
-											linked: linked(part().index),
-											added: part().fresh,
-										}}
-										onPointerEnter={() =>
-											highlight(linked(part().index) ? part().index : null)
-										}
-									>
-										{props.page.code
-											.slice(
-												part().index === 0
-													? 0
-													: props.page.source[part().index - 1]!.end,
-												props.page.source[part().index + 1]
-													? part().end
-													: undefined,
-											)
-											.trim()}
-									</pre>
-								)}
-							</For>
-						</Show>
-					</div>
-				</aside>
+			<Show when={panel()} keyed>
+				{(Script) => (
+					<Script
+						page={props.page}
+						open={script() && !viewing()}
+						focus={focus()}
+						onFocus={highlight}
+						onClose={closeScript}
+					/>
+				)}
 			</Show>
 			<Handover desk={desk} />
 		</div>

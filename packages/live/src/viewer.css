@@ -114,10 +114,10 @@
 }
 .tools [data-ramka-close],
 .tools > button:last-child {
-	font-size: 24px;
+	display: grid;
+	place-items: center;
 	width: 36px;
-	line-height: 34px;
-	font-weight: 300;
+	height: 36px;
 }
 .workspace {
 	display: grid;
@@ -265,30 +265,58 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+/* The current thumbnail sits in the middle: the row moves, the frame does not. */
 .strip {
+	--fade: 40px;
+	align-self: stretch;
+	min-width: 0;
+	padding-block: 7px;
+	mask-image: linear-gradient(
+		to right,
+		#0000,
+		#000 var(--fade),
+		#000 calc(100% - var(--fade)),
+		#0000
+	);
+}
+.strip:not([data-positioned]) {
+	opacity: 0;
+}
+.strip[data-positioned] {
+	transition: opacity 0.2s ease-out;
+}
+.track {
 	display: flex;
-	gap: 6px;
-	max-width: 100%;
-	overflow: auto;
-	position: relative;
-	scrollbar-width: none;
-	padding: 7px;
+	width: max-content;
+	gap: 10px;
 	align-items: center;
 }
-.strip button {
+.strip .thumb {
+	position: relative;
 	width: 56px;
 	height: 38px;
 	flex: none;
 	border-radius: 4px;
 	overflow: hidden;
-	opacity: 0.64;
 	box-shadow: var(--print);
 }
-.strip button[aria-current='true'] {
-	box-shadow:
-		0 0 0 2px var(--table),
-		0 0 0 4px var(--ink);
-	opacity: 1;
+.strip .thumb:focus-visible {
+	outline: none;
+}
+.strip .current {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	width: 66px;
+	height: 48px;
+	translate: -50% -50%;
+	border: 2px solid var(--ink);
+	border-radius: 8px;
+	pointer-events: none;
+}
+.strip:has(.thumb:focus-visible) .current {
+	outline: 2px solid var(--soft);
+	outline-offset: 1px;
 }
 
 .strip .wax {
@@ -304,7 +332,7 @@
 .pin .excerpt {
 	-webkit-line-clamp: 2;
 }
-.strip button .prose,
+.strip .thumb .prose,
 .pin .prose {
 	font-size: 8px;
 	padding: 4px;

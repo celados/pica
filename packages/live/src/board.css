@@ -160,28 +160,14 @@ main {
 	color: var(--soft);
 	white-space: nowrap;
 }
-.script {
-	position: fixed;
-	z-index: 8;
-	inset: 0 0 0 auto;
-	width: min(520px, 100vw);
-	background: var(--pop);
-	box-shadow: -10px 0 40px #0002;
-	display: flex;
-	flex-direction: column;
-}
-.script header {
-	padding: 16px 20px;
+.script > header {
+	padding: 18px 16px 6px 20px;
 	display: flex;
 	align-items: center;
-	gap: 12px;
+	justify-content: space-between;
 }
-.script header b {
-	font-size: 15px;
-	font-weight: 600;
-}
-
-.script p {
+.script > p {
+	margin: 0;
 	padding: 0 20px 14px;
 	color: var(--soft);
 	font-size: 13px;
@@ -189,12 +175,17 @@ main {
 .script .code {
 	position: relative;
 	overflow: auto;
-	padding: 0 8px 120px;
+	overscroll-behavior: contain;
+	padding: 0 8px 40px;
 	flex: 1;
+	min-height: 0;
+	user-select: text;
+	-webkit-user-select: text;
 }
 .script pre {
+	position: relative;
 	margin: 0;
-	padding: 6px 12px;
+	padding: 6px 12px 6px 46px;
 	border-radius: 8px;
 	font:
 		12.5px/1.65 ui-monospace,
@@ -210,6 +201,9 @@ main {
 	.coding header.page,
 	.coding main {
 		margin-right: 520px;
+	}
+	.coding .hand {
+		left: calc(50% - 260px);
 	}
 }
 .frame {
@@ -437,9 +431,9 @@ a {
 }
 .script pre::before {
 	content: attr(data-line);
-	display: inline-block;
-	min-width: 3ch;
-	margin-right: 12px;
+	position: absolute;
+	left: 0;
+	width: 34px;
 	color: var(--soft);
 	user-select: none;
 	text-align: right;
@@ -448,9 +442,20 @@ a {
 .input img[hidden] {
 	display: none;
 }
-.script header button {
-	padding-inline: 12px;
-	min-width: 36px;
+::highlight(code-comment) {
+	color: var(--soft);
+}
+::highlight(code-string) {
+	color: var(--code-string);
+}
+::highlight(code-keyword) {
+	color: var(--code-keyword);
+}
+::highlight(code-constant) {
+	color: var(--code-constant);
+}
+::highlight(code-entity) {
+	color: var(--code-entity);
 }
 
 #flow .dim,
@@ -469,11 +474,6 @@ a {
 	border-left-color: var(--ink);
 }
 @media (max-width: 760px) {
-	.coding .script {
-		top: 52dvh;
-		width: 100%;
-		border-top: 1px solid var(--line);
-	}
 	.coding main {
 		padding-bottom: 55dvh;
 	}

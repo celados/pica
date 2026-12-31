@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { BoardStore } from '../../packages/cli/src/boards/store.ts'
+import { sourceMapOf } from '../../packages/cli/src/live/history.ts'
 import { typeOfUrl } from '../../packages/core/src/media-type.ts'
 import { convert, landscape, seal, surf, vessel } from './art.ts'
+import { script } from './script.ts'
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'pica-viewer-')))
 const name = '潮间 · Intertidal'
@@ -106,7 +108,6 @@ type Row = {
 	pointer?: string
 	prompt?: string
 	seed?: number
-	statement?: number
 }
 const data: Row[] = [
 	...[
@@ -116,7 +117,6 @@ const data: Row[] = [
 	].map((prompt, i) => ({
 		title: '山海之间',
 		model: 'Woodcut',
-		statement: 0,
 		result: { image: images[i] },
 		prompt,
 	})),
@@ -146,7 +146,6 @@ const data: Row[] = [
 	...pottery.map((glb, i) => ({
 		title: '陶器习作',
 		model: 'Stoneware',
-		statement: 6,
 		seed: [17, 83][i],
 		prompt: '以远山的轮廓为釉色，做一只收口的陶瓶。',
 		result: {
@@ -179,13 +178,11 @@ const data: Row[] = [
 		title: '图与文字',
 		model: 'Draft',
 		result: { image: images[2] },
-		statement: 90,
 	},
 	{
 		title: '图与文字',
 		model: 'Draft',
 		result: '海风吹到了山的另一面。',
-		statement: 90,
 	},
 	{
 		title: '附件与版本',
@@ -212,14 +209,17 @@ const trace = boards.startTrace({
 	boardId: board.id,
 	command: 'run',
 	cwd: home,
-	code: '',
-	codeSha256: hash(''),
+	code: script,
+	codeSha256: hash(script),
 	perRunNanoUsd: 1e9,
 	pid: process.pid,
 	startedAt: now,
 	runId: 'sample',
 })
+const statements = sourceMapOf(script, null)
 for (const [index, row] of data.entries()) {
+	const statement = statements.find((s) => s.title === row.title)
+	if (!statement) throw new Error('The sample script lacks ' + row.title)
 	const seq = index + 1
 	const params = {
 		prompt: row.prompt ?? row.title,
@@ -247,8 +247,8 @@ for (const [index, row] of data.entries()) {
 		model: row.model,
 		take: 0,
 		paramsJson: JSON.stringify(params),
-		statement: row.statement ?? index,
-		line: index + 1,
+		statement: statement.index,
+		line: statement.line,
 		title: row.title,
 		variable: null,
 		planKind: null,
