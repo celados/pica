@@ -12,7 +12,10 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import type { ExtensionDefinition } from '../src/docs/extension.d.ts'
+import type {
+	ExtensionDefinition,
+	HttpExtensionDefinition,
+} from '../src/docs/extension.d.ts'
 import type { Machine } from '../src/run/executor.ts'
 
 import { buildCatalogDbFile, writeCacheState } from '../src/catalog/cache.ts'
@@ -25,6 +28,7 @@ import {
 } from '../src/extension/define.ts'
 import {
 	ANSWER_KINDS,
+	MCP_SAMPLE_POLL_KEYS,
 	POLL_KINDS,
 	SAMPLE_ANSWER_KEYS,
 	SAMPLE_POLL_KEYS,
@@ -41,8 +45,8 @@ const tempDir = mkdtempSync(join(tmpdir(), 'pica-ext-check-'))
 afterAll(() => rmSync(tempDir, { recursive: true, force: true }))
 
 function makeCompleteDef(
-	overrides: Partial<ExtensionDefinition> = {},
-): ExtensionDefinition {
+	overrides: Partial<Omit<HttpExtensionDefinition, 'lookup'>> = {},
+): HttpExtensionDefinition {
 	return {
 		prefix: 'checkext',
 		name: 'CheckExt',
@@ -175,7 +179,10 @@ function makeCompleteDef(
 
 async function selfCheckOf(def: ExtensionDefinition) {
 	const factory = defineProvider(def)
-	const account = factory({ apiKey: 'env:TEST_KEY', usdPerCredit: 0.01 })
+	const account =
+		'mcp' in def
+			? factory({ account: 'main', usdPerCredit: 0.01 })
+			: factory({ apiKey: 'env:TEST_KEY', usdPerCredit: 0.01 })
 	const vendor = extensionVendorOf(account)!
 	return await vendor.selfCheck!()
 }
@@ -1145,10 +1152,13 @@ export default definePica({
 			expect(extDts).toContain(`kind: '${kind}'`)
 		}
 		for (const key of SAMPLE_ANSWER_KEYS) {
-			expect(extDts).toContain(`${key}?: ExtensionSampleResponse`)
+			expect(extDts).toContain(`${key}?: T`)
 		}
 		for (const key of SAMPLE_POLL_KEYS) {
 			expect(extDts).toContain(`${key}?: unknown`)
+		}
+		for (const key of MCP_SAMPLE_POLL_KEYS) {
+			expect(extDts).toContain(`${key}?: McpPollSample`)
 		}
 	})
 })

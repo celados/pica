@@ -8,6 +8,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import type { ExtensionUploadFile } from '../src/docs/extension.d.ts'
+
 import { buildCatalogDbFile, writeCacheState } from '../src/catalog/cache.ts'
 import {
 	defineProvider,
@@ -74,9 +76,7 @@ const sharedHandlers = {
 		authorization: `Bearer ${String(apiKey)}`,
 	}),
 	upload: async (
-		uploadFile: Parameters<
-			NonNullable<Parameters<typeof defineProvider>[0]['upload']>
-		>[0],
+		uploadFile: ExtensionUploadFile,
 		{
 			http,
 		}: {

@@ -4,7 +4,7 @@ import type {
 	CatalogSnapshot,
 } from '@celados/pica-core/catalog'
 import type { FetchLike } from '@celados/pica-fal/client'
-import type { HiggsfieldCall } from '@celados/pica-higgsfield/transport'
+import type { McpCall } from '@celados/pica-mcpx/transport'
 
 import { canonical } from '@celados/pica-core/canonical'
 import {
@@ -450,7 +450,7 @@ type PublishCatalogOptions = {
 	baseUrl?: string
 	falApiKey?: string
 	falFetch?: FetchLike
-	hfCall?: HiggsfieldCall
+	hfCall?: McpCall
 	/** Extra forbidden values (account names, keys) checked by pre-upload scrub. */
 	forbiddenValues?: readonly string[]
 	dryRun?: boolean

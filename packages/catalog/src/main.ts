@@ -1,6 +1,6 @@
-import type { HiggsfieldCall } from '@celados/pica-higgsfield/transport'
+import type { McpCall } from '@celados/pica-mcpx/transport'
 
-import { mcpxCall } from '@celados/pica-higgsfield/mcpx'
+import { mcpxCall } from '@celados/pica-mcpx'
 
 import {
 	parseBuildArgs,
@@ -191,7 +191,7 @@ async function main(): Promise<void> {
 		)
 	}
 
-	let hfCall: HiggsfieldCall | undefined
+	let hfCall: McpCall | undefined
 	let hfHttpSession: HiggsfieldHttpSession | null = null
 	if (args.vendors.includes('hf')) {
 		if (hfTokenCfg && hfAccount) {
@@ -215,7 +215,7 @@ async function main(): Promise<void> {
 			})
 			hfCall = hfHttpSession.call
 		} else if (hfAccount) {
-			hfCall = mcpxCall({ account: hfAccount })
+			hfCall = mcpxCall({ server: 'higgsfield', account: hfAccount })
 		} else {
 			throw new Error(
 				'Higgsfield collection requires either HF_TOKEN_* (private R2 encrypted OAuth token) or HF_ACCOUNT (local mcpx).',

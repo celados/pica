@@ -1,6 +1,6 @@
-import { mcpxCall } from '@celados/pica-higgsfield/mcpx'
 import { createHiggsfieldProvider } from '@celados/pica-higgsfield/provider'
 import { isValidHiggsfieldModel } from '@celados/pica-higgsfield/schema'
+import { mcpxCall } from '@celados/pica-mcpx'
 import * as v from 'valibot'
 
 import type { Vendor, VendorAccount, VendorCheckEntry } from './vendor.ts'
@@ -26,7 +26,7 @@ async function checkHiggsfieldAccount(
 ): Promise<VendorCheckEntry> {
 	const account = asHiggsfieldAccount(raw)
 	const id = `hf:${account.account}`
-	const call = mcpxCall({ account: account.account })
+	const call = mcpxCall({ server: 'higgsfield', account: account.account })
 	const outcome = await call(
 		'models_explore',
 		{ action: 'list', limit: 1 },
@@ -86,7 +86,7 @@ export const hfVendor: Vendor = {
 		const account = asHiggsfieldAccount(raw)
 		return createHiggsfieldProvider({
 			account: account.account,
-			call: mcpxCall({ account: account.account }),
+			call: mcpxCall({ server: 'higgsfield', account: account.account }),
 			usdPerCredit: account.usdPerCredit,
 		})
 	},

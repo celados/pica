@@ -9,14 +9,13 @@ import type {
 	Submitted,
 	Wire,
 } from '@celados/pica-core/provider'
+import type { CallOutcome, McpCall } from '@celados/pica-mcpx/transport'
 
 import { isFileRef } from '@celados/pica-core/file'
 import { extensionOf, normalizeMediaType } from '@celados/pica-core/media-type'
 import { isRecord } from '@celados/pica-core/pointer'
 import { costNanoUsd, quoteOf } from '@celados/pica-core/pricing'
 import { isSafePublicHttpsUrl } from '@celados/pica-core/public-url'
-
-import type { CallOutcome, HiggsfieldCall } from './transport.ts'
 
 import { parseJobStatus } from './delivery.ts'
 import {
@@ -44,7 +43,7 @@ export type HiggsfieldProviderOptions = {
 	/** Account label (e.g. `'main'`), forming `Provider.id = 'hf:<account>'`. */
 	account: string
 	/** Injected transport bound to this single account. */
-	call: HiggsfieldCall
+	call: McpCall
 	/** Conversion factor from Higgsfield credits to USD. */
 	usdPerCredit: number
 	/** Injectable fetch for presigned HTTP PUT uploads (defaults to global fetch). */
@@ -264,7 +263,7 @@ type ResolvedInputs =
 async function resolveInputFiles(args: {
 	input: Record<string, unknown>
 	turn: SubmitTurn
-	call: HiggsfieldCall
+	call: McpCall
 	fetchImpl: FetchLike
 }): Promise<ResolvedInputs> {
 	const { input, turn, call, fetchImpl } = args
@@ -699,23 +698,42 @@ export function createHiggsfieldProvider(
 	}
 
 	/**
-	 * Says so when the account cannot pay. What Higgsfield answers to a request
-	 * it has no credits for is not known, and an answer nobody recognizes stops
-	 * the job as `unknown` instead of passing it to the next account.
+	 * One free read before the gate, or why this account cannot take the job.
+	 * Signed out, no mcpx, no network: it shows here, while nothing is sent. It
+	 * also opens the session, which can take 20 s the first time.
+	 *
+	 * And says so when the account cannot pay: what Higgsfield answers to a
+	 * request it has no credits for is not known, and an answer nobody recognizes
+	 * stops the job as `unknown` instead of passing it to the next account.
 	 */
-	const shortOf = async (
+	const refusalOf = async (
 		credits: number | null,
 		signal: AbortSignal,
 	): Promise<Submitted | null> => {
-		if (credits === null || credits === 0) return null
-		const left = await balance(signal)
-		if (left.kind === 'account') return left
-		if (left.kind !== 'ok' || left.credits === null || left.credits >= credits)
-			return null
-		return {
-			kind: 'account',
-			scope: 'request',
-			message: `Not enough credits: it costs ${credits}, ${left.credits} are left.`,
+		const outcome = await read('balance', {}, signal)
+		switch (outcome.kind) {
+			case 'uncertain':
+				return { kind: 'busy', message: outcome.message }
+			case 'not_run':
+				return outcome.reason === 'connect'
+					? { kind: 'busy', message: outcome.message }
+					: { kind: 'account', message: outcome.message }
+			case 'tool_error':
+				return null
+			case 'ok': {
+				const left = isRecord(outcome.value) ? outcome.value.credits : null
+				if (credits === null || typeof left !== 'number' || left >= credits)
+					return null
+				return {
+					kind: 'account',
+					scope: 'request',
+					message: `Not enough credits: it costs ${credits}, ${left} are left.`,
+				}
+			}
+			default: {
+				const _exhaustive: never = outcome
+				return _exhaustive
+			}
 		}
 	}
 
@@ -726,8 +744,8 @@ export function createHiggsfieldProvider(
 		const { model, outputType, input, credits } = parsePrepared(prepared)
 		abortIfNeeded(turn.signal)
 
-		const short = await shortOf(credits, turn.signal)
-		if (short) return short
+		const refusal = await refusalOf(credits, turn.signal)
+		if (refusal) return refusal
 		abortIfNeeded(turn.signal)
 
 		const resolved = await resolveInputFiles({

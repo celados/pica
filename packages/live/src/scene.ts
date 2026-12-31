@@ -37,6 +37,7 @@ async function decode(data: ArrayBuffer) {
 	const json = new TextDecoder().decode(
 		binary ? new Uint8Array(data, 20, view.getUint32(12, true)) : data,
 	)
+	let packed = false
 	JSON.parse(json, (key, value: unknown) => {
 		if (
 			key === 'uri' &&
@@ -44,20 +45,21 @@ async function decode(data: ArrayBuffer) {
 			!value.startsWith('data:')
 		)
 			throw new Unsupported('External')
-		if (
-			[
-				'KHR_draco_mesh_compression',
-				'EXT_meshopt_compression',
-				'KHR_meshopt_compression',
-				'KHR_texture_basisu',
-			].includes(key)
-		)
+		if (['KHR_draco_mesh_compression', 'KHR_texture_basisu'].includes(key))
 			throw new Unsupported(key)
+		if (['EXT_meshopt_compression', 'KHR_meshopt_compression'].includes(key))
+			packed = true
 		if (key === 'mimeType' && value === 'image/ktx2')
 			throw new Unsupported('KTX2')
 		return value
 	})
 	const loader = new GLTFLoader(new LoadingManager())
+	// Tripo Studio only exports GLB packed this way; others never load the decoder.
+	if (packed) {
+		const { MeshoptDecoder } =
+			await import('three/addons/libs/meshopt_decoder.module.js')
+		loader.setMeshoptDecoder(MeshoptDecoder)
+	}
 	const urls: string[] = []
 	let damaged = false
 	loader.manager.onError = () => {

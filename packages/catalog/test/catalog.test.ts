@@ -1,9 +1,6 @@
 import type { CatalogSnapshot } from '@celados/pica-core/catalog'
 import type { FetchLike } from '@celados/pica-fal/client'
-import type {
-	CallOutcome,
-	HiggsfieldCall,
-} from '@celados/pica-higgsfield/transport'
+import type { CallOutcome, McpCall } from '@celados/pica-mcpx/transport'
 
 import { validateSchema } from '@celados/pica-core/schema'
 import { renderSpec } from '@celados/pica-core/spec'
@@ -689,10 +686,7 @@ describe('incremental builder, races, cut-short lists, and pruning', () => {
 		})!
 
 		const calledTools: string[] = []
-		const mockCall: HiggsfieldCall = async (
-			tool,
-			input,
-		): Promise<CallOutcome> => {
+		const mockCall: McpCall = async (tool, input): Promise<CallOutcome> => {
 			calledTools.push(
 				`${tool}:${String(input.action ?? (input.params as Record<string, unknown> | undefined)?.model ?? '')}`,
 			)
@@ -778,10 +772,7 @@ describe('incremental builder, races, cut-short lists, and pruning', () => {
 		let failEstimates = false
 		const estimatedPerRun: string[][] = []
 		let currentEstimated: string[] = []
-		const mockCall: HiggsfieldCall = async (
-			tool,
-			input,
-		): Promise<CallOutcome> => {
+		const mockCall: McpCall = async (tool, input): Promise<CallOutcome> => {
 			if (tool === 'models_explore' && input.action === 'list') {
 				if (input.type === 'image') {
 					return { kind: 'ok', value: { items: rawItems, has_more: false } }
