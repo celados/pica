@@ -22,7 +22,8 @@ import { requireVendor } from '../vendors/vendor.ts'
 const base = defineBase({ jsonSchema: toStandardJsonSchema })
 
 const CONFIG_FILE = 'pica.config.ts'
-const CHECK_TIMEOUT_MS = 15_000
+// The first call to a Higgsfield account opens its session: 22 s measured.
+const CHECK_TIMEOUT_MS = 40_000
 const MCPX_LIST_TIMEOUT_MS = 10_000
 const HF_ACCOUNT_RE = /^[\w.@-]+$/u
 

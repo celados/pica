@@ -549,6 +549,14 @@ const MUTANTS: Mutant[] = [
 		'const submitSignal = AbortSignal.timeout(SUBMIT_TIMEOUT_MS)',
 		'const submitSignal = turn.signal',
 	),
+	{
+		...higgsfield(
+			'an account that is signed out is asked to pay anyway',
+			'if (refusal) return refusal',
+			'',
+		),
+		test: 'higgsfield/test/higgsfield.test.ts',
+	},
 	higgsfield(
 		'something is awaited after the gate',
 		'turn.send(wire)\n',

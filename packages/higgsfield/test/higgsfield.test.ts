@@ -57,7 +57,7 @@ function fixtureCall(
 		recorded.push({ tool, input })
 		const custom = await overrides(tool, input, signal)
 		if (custom) return custom
-		if (tool === 'models_explore') {
+		if (tool === 'balance') {
 			return { kind: 'ok', value: { items: [{ id: 'nano_banana_3' }] } }
 		}
 		if (tool.startsWith('estimate_') && tool.endsWith('_cost')) {
@@ -439,11 +439,11 @@ describe('submit', () => {
 		})
 	})
 
-	test('probes models_explore before the gate and stops without calling turn.send when probe fails', async () => {
+	test('reads the balance before the gate and stops without calling turn.send when probe fails', async () => {
 		let sendCalls = 0
 		let generateCalls = 0
 		const { call, recorded } = fixtureCall((tool) => {
-			if (tool === 'models_explore') {
+			if (tool === 'balance') {
 				return {
 					kind: 'not_run',
 					reason: 'auth',
@@ -484,7 +484,7 @@ describe('submit', () => {
 		expect(res).toEqual({ kind: 'account', message: 'sign in again' })
 		expect(sendCalls).toBe(0)
 		expect(generateCalls).toBe(0)
-		expect(recorded.map((e) => e.tool)).toEqual(['models_explore'])
+		expect(recorded.map((e) => e.tool)).toEqual(['balance'])
 	})
 
 	test('sends nothing when turn.send throws', async () => {
@@ -575,7 +575,7 @@ describe('submit', () => {
 		const provider2 = createHiggsfieldProvider({
 			account: 'acct-a',
 			call: (tool, _input, signal) => {
-				if (tool === 'models_explore') {
+				if (tool === 'balance') {
 					return Promise.resolve({ kind: 'ok', value: { items: [] } })
 				}
 				signal.addEventListener('abort', () => {
@@ -777,7 +777,7 @@ describe('submit', () => {
 			const provider = createHiggsfieldProvider({
 				account: 'acct-a',
 				call: async (tool) => {
-					if (tool === 'models_explore') {
+					if (tool === 'balance') {
 						return { kind: 'ok', value: { items: [] } }
 					}
 					calls += 1

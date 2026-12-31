@@ -57,7 +57,9 @@ type ParsedEnvelope = {
 }
 
 function parseEnvelope(text: string): ParsedEnvelope | null {
-	const trimmed = text.trim()
+	// mcpx may print progress first (`mcpx: tripo: refreshing OAuth token`).
+	const receipt = text.search(/^\$mcpx:/mu)
+	const trimmed = (receipt > 0 ? text.slice(receipt) : text).trim()
 	if (!trimmed) return null
 	try {
 		const parsed: unknown = parseYaml(trimmed)

@@ -90,6 +90,7 @@ if (mode === 'raw_tool_error') {
 
 if (mode === 'reauth_rejected') {
 	process.stderr.write([
+		'mcpx: tripo: refreshing OAuth token',
 		'$mcpx:',
 		'  error:',
 		'    code: REAUTH_REQUIRED',

@@ -698,59 +698,43 @@ export function createHiggsfieldProvider(
 	}
 
 	/**
-	 * Says so when the account cannot pay. What Higgsfield answers to a request
-	 * it has no credits for is not known, and an answer nobody recognizes stops
-	 * the job as `unknown` instead of passing it to the next account.
+	 * One free read before the gate, or why this account cannot take the job.
+	 * Signed out, no mcpx, no network: it shows here, while nothing is sent. It
+	 * also opens the session, which can take 20 s the first time.
+	 *
+	 * And says so when the account cannot pay: what Higgsfield answers to a
+	 * request it has no credits for is not known, and an answer nobody recognizes
+	 * stops the job as `unknown` instead of passing it to the next account.
 	 */
-	const shortOf = async (
+	const refusalOf = async (
 		credits: number | null,
 		signal: AbortSignal,
 	): Promise<Submitted | null> => {
-		if (credits === null || credits === 0) return null
-		const left = await balance(signal)
-		if (left.kind === 'account') return left
-		if (left.kind !== 'ok' || left.credits === null || left.credits >= credits)
-			return null
-		return {
-			kind: 'account',
-			scope: 'request',
-			message: `Not enough credits: it costs ${credits}, ${left.credits} are left.`,
-		}
-	}
-
-	/**
-	 * Free read before the gate (same probe as `config.check`): catches
-	 * missing mcpx/server, signed-out or bad account, and connection issues
-	 * before any paid tool call is attempted.
-	 */
-	const probeBeforeSend = async (
-		signal: AbortSignal,
-	): Promise<Submitted | null> => {
-		const outcome = await read(
-			'models_explore',
-			{ action: 'list', limit: 1 },
-			signal,
-		)
-		if (outcome.kind === 'ok') return null
-		if (outcome.kind === 'not_run') {
-			switch (outcome.reason) {
-				case 'auth':
-				case 'missing':
-					return { kind: 'account', message: outcome.message }
-				case 'connect':
-					return { kind: 'busy', message: outcome.message }
-				case 'invalid':
-					return { kind: 'rejected', message: outcome.message }
-				default: {
-					const _exhaustive: never = outcome.reason
-					return _exhaustive
+		const outcome = await read('balance', {}, signal)
+		switch (outcome.kind) {
+			case 'uncertain':
+				return { kind: 'busy', message: outcome.message }
+			case 'not_run':
+				return outcome.reason === 'connect'
+					? { kind: 'busy', message: outcome.message }
+					: { kind: 'account', message: outcome.message }
+			case 'tool_error':
+				return null
+			case 'ok': {
+				const left = isRecord(outcome.value) ? outcome.value.credits : null
+				if (credits === null || typeof left !== 'number' || left >= credits)
+					return null
+				return {
+					kind: 'account',
+					scope: 'request',
+					message: `Not enough credits: it costs ${credits}, ${left} are left.`,
 				}
 			}
+			default: {
+				const _exhaustive: never = outcome
+				return _exhaustive
+			}
 		}
-		if (outcome.kind === 'tool_error') {
-			return { kind: 'account', message: outcome.message }
-		}
-		return { kind: 'busy', message: outcome.message }
 	}
 
 	const submit = async (
@@ -760,12 +744,8 @@ export function createHiggsfieldProvider(
 		const { model, outputType, input, credits } = parsePrepared(prepared)
 		abortIfNeeded(turn.signal)
 
-		const probed = await probeBeforeSend(turn.signal)
-		if (probed) return probed
-		abortIfNeeded(turn.signal)
-
-		const short = await shortOf(credits, turn.signal)
-		if (short) return short
+		const refusal = await refusalOf(credits, turn.signal)
+		if (refusal) return refusal
 		abortIfNeeded(turn.signal)
 
 		const resolved = await resolveInputFiles({
