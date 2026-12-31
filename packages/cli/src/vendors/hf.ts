@@ -92,7 +92,9 @@ export const hfVendor: Vendor = {
 	},
 	check: checkHiggsfieldAccount,
 	offlineCredentials: { kind: 'none' },
-	explainUnpriced: async () => 'provider could not price this request',
+	explainUnpriced: async () => ({
+		reason: 'provider could not price this request',
+	}),
 	usdPerCredit: (raw) => asHiggsfieldAccount(raw).usdPerCredit,
 	isModelId: isValidHiggsfieldModel,
 	defaultCallUsd(model, usdPerCredit) {

@@ -201,7 +201,9 @@ export async function fetchPricing(
 	}
 	if (!response.ok) {
 		await response.text().catch(() => '')
-		throw new Error(`fal pricing HTTP ${response.status}`, {
+		const refused = response.status === 401 || response.status === 403
+		const what = refused ? 'fal refused the key: pricing' : 'fal pricing'
+		throw new Error(`${what} HTTP ${response.status}`, {
 			cause: response.status,
 		})
 	}

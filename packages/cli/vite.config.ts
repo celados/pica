@@ -59,6 +59,7 @@ export default defineConfig({
 		ssr: 'src/main.ts',
 		outDir: 'dist',
 		minify: true,
+		license: { fileName: 'licenses.md' },
 		rolldownOptions: {
 			external: [/^bun:/],
 			output: { entryFileNames: 'pica', codeSplitting: false },

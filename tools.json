@@ -5,7 +5,7 @@
 			"method": "gh-release",
 			"repo": "celados/pica",
 			"verify": "pica --version",
-			"note": "Generate images, video and audio with the team's fal and Higgsfield accounts. Needs ~/.pica/pica.config.ts -> ~/workspace/config/pica/pica.config.ts, and mcpx signed in to higgsfield."
+			"note": "Generate images, video, audio and 3D from a script an agent writes. On Celados machines ~/.pica/pica.config.ts -> ~/workspace/config/pica/pica.config.ts, with mcpx signed in to higgsfield and tripo."
 		}
 	]
 }

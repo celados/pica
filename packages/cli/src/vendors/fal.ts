@@ -139,18 +139,21 @@ export const falVendor: Vendor = {
 	},
 	async explainUnpriced(context) {
 		if (hasPricingSupplement(context.model)) {
-			return 'pricing supplement does not cover these parameters'
+			return { reason: 'pricing supplement does not cover these parameters' }
 		}
 		try {
 			await firstFalKey(context.accounts)
 		} catch (error) {
-			return mask(
-				error instanceof Error
-					? error.message
-					: 'API key unavailable for live pricing',
-			)
+			return {
+				reason: mask(
+					error instanceof Error
+						? error.message
+						: 'API key unavailable for live pricing',
+				),
+				unread: true,
+			}
 		}
-		if (!context.listPrice) return 'provider published no price'
+		if (!context.listPrice) return { reason: 'provider published no price' }
 		const price = { ...context.listPrice, currency: 'USD' }
 		const card = externalRateCard({
 			endpoint: context.model,
@@ -158,7 +161,7 @@ export const falVendor: Vendor = {
 			now: new Date(),
 		})
 		const billed = `billed by ${price.unit} (${formatExternalPrice(price)})`
-		return card ? `${billed}: ${externalAdvice(card)}` : billed
+		return { reason: card ? `${billed}: ${externalAdvice(card)}` : billed }
 	},
 	usdPerCredit: () => null,
 	isModelId: isValidEndpoint,

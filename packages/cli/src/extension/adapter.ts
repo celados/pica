@@ -720,15 +720,19 @@ export function createExtensionVendor(
 		async explainUnpriced(context) {
 			const model = modelById.get(context.model)
 			if (!model?.price) {
-				return `${def.name} model "${context.model}" has no price function`
+				return {
+					reason: `${def.name} model "${context.model}" has no price function`,
+				}
 			}
 			const hasCreditRate = context.accounts.some(
 				(each) => asAccount(each).usdPerCredit !== undefined,
 			)
 			if (!hasCreditRate) {
-				return `set usdPerCredit on ${def.prefix} in pica.config.ts to price credit-based models`
+				return {
+					reason: `set usdPerCredit on ${def.prefix} in pica.config.ts to price credit-based models`,
+				}
 			}
-			return 'provider could not price this request'
+			return { reason: 'provider could not price this request' }
 		},
 		usdPerCredit(raw) {
 			return asAccount(raw).usdPerCredit ?? null

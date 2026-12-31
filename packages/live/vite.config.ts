@@ -8,5 +8,10 @@ export default defineConfig({
 	base: './',
 	plugins: [stylex({ layers }), solid({ extensions: ['.jsx', '.tsx'] })],
 	optimizeDeps: { exclude: ['solid-js', '@solidjs/web', '@celados/glaze'] },
-	build: { manifest: true, target: 'esnext', modulePreload: false },
+	build: {
+		manifest: true,
+		license: { fileName: 'licenses.md' },
+		target: 'esnext',
+		modulePreload: false,
+	},
 })
