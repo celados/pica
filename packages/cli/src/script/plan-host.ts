@@ -29,7 +29,7 @@ import type { CatalogModelRecord } from '../catalog/db.ts'
 import type { CatalogSession } from '../catalog/merged.ts'
 import type { PicaConfig } from '../config/define.ts'
 import type { Attempt } from '../ledger/ledger.ts'
-import type { Vendor, VendorAccount } from '../vendors/vendor.ts'
+import type { Unpriced, Vendor, VendorAccount } from '../vendors/vendor.ts'
 import type { PlanNode } from './placeholder.ts'
 
 import {
@@ -209,6 +209,8 @@ type PlanStep =
 			ledgerState: 'hit' | 'running' | null
 			quote: Quote | null
 			unpricedReason: string | null
+			/** The vendor could not be asked: allowing an unpriced model does not help. */
+			priceUnread?: boolean
 			allowedUnpriced: boolean
 			dependsOnUpstream: boolean
 			duplicate: boolean
@@ -466,9 +468,9 @@ async function explainUnpriced(
 	provider: Provider,
 	endpoint: string,
 	listPrice: ReturnType<typeof listPriceOf>,
-): Promise<string> {
+): Promise<Unpriced> {
 	const vendor = vendorOf(env.vendors, provider.prefix)
-	if (!vendor) return 'provider could not price this request'
+	if (!vendor) return { reason: 'provider could not price this request' }
 	const accounts = env.config.providers.filter(
 		(each) => each.kind === provider.prefix,
 	)
@@ -551,6 +553,7 @@ async function quoteNewJob(
 ): Promise<{
 	quote: Quote | null
 	unpricedReason: string | null
+	priceUnread: boolean
 	dependsOnUpstream: boolean
 }> {
 	const listPrice = listPriceOf(described)
@@ -579,6 +582,7 @@ async function quoteNewJob(
 	let provider = accounts[0]!
 	let quote: Quote | null = null
 	let unpricedReason: string | null = null
+	let priceUnread = false
 	try {
 		const first = await askInOrder(accounts, async (each) => ({
 			provider: each,
@@ -590,6 +594,7 @@ async function quoteNewJob(
 		unpricedReason = mask(
 			error instanceof Error ? error.message : String(error),
 		)
+		priceUnread = true
 	}
 
 	let dependsOnUpstream = false
@@ -621,15 +626,12 @@ async function quoteNewJob(
 	}
 
 	if (quote === null && unpricedReason === null) {
-		unpricedReason = await explainUnpriced(
-			turn.env,
-			provider,
-			endpoint,
-			listPrice,
-		)
+		const why = await explainUnpriced(turn.env, provider, endpoint, listPrice)
+		unpricedReason = why.reason
+		priceUnread = why.unread ?? false
 	}
 
-	return { quote, unpricedReason, dependsOnUpstream }
+	return { quote, unpricedReason, priceUnread, dependsOnUpstream }
 }
 
 function recordDuplicateStep(
@@ -1067,20 +1069,22 @@ async function planGenerate(call: Call<PlanTurn>, args: readonly unknown[]) {
 			newJob.model.startsWith(`${each.prefix}:`),
 		)
 		const endpoint = newJob.model.slice(newJob.model.indexOf(':') + 1)
-		const { quote, unpricedReason, dependsOnUpstream } = await quoteNewJob(
-			turn,
-			accounts,
-			endpoint,
-			newJob.described,
-			newJob.request,
-			newJob.placeholderShas,
-			turn.quoteSignal,
-		)
+		const { quote, unpricedReason, priceUnread, dependsOnUpstream } =
+			await quoteNewJob(
+				turn,
+				accounts,
+				endpoint,
+				newJob.described,
+				newJob.request,
+				newJob.placeholderShas,
+				turn.quoteSignal,
+			)
 
 		if (!turn.state.sealed) {
 			unfinishedQuotes.delete(newJob.nodeSeq)
 			newJob.step.quote = quote
 			newJob.step.unpricedReason = unpricedReason
+			newJob.step.priceUnread = priceUnread
 			newJob.step.dependsOnUpstream = dependsOnUpstream
 			newJob.step.quotePending = false
 			turn.recorder?.recordNode({
@@ -1386,6 +1390,7 @@ function detailOf(step: PlanStep): string {
 				return `${formatUsd(step.quote.nanoUsd)} (${notes.join(', ')})`
 			}
 			const why = step.unpricedReason ?? 'no price'
+			if (step.priceUnread) return `no price: ${why}`
 			const policy = step.allowedUnpriced
 				? 'allowed by budget.allowUnpriced'
 				: 'blocked (not in budget.allowUnpriced)'
@@ -1454,6 +1459,7 @@ export function formatPlanReport(state: PlanState): string {
 	let estimatedCount = 0
 	let unpricedCount = 0
 	const blockedModels = new Set<string>()
+	const unreadModels = new Set<string>()
 
 	for (const step of newSteps) {
 		if (step.kind === 'known') knownCount += 1
@@ -1461,8 +1467,9 @@ export function formatPlanReport(state: PlanState): string {
 		if (step.quote) totalNano += step.quote.nanoUsd
 		else {
 			unpricedCount += 1
-			if (!step.allowedUnpriced && !step.quotePending)
-				blockedModels.add(step.model)
+			if (step.quotePending) continue
+			if (step.priceUnread) unreadModels.add(step.model)
+			else if (!step.allowedUnpriced) blockedModels.add(step.model)
 		}
 	}
 
@@ -1518,6 +1525,12 @@ export function formatPlanReport(state: PlanState): string {
 				? `fits perDayUsd (${formatUsd(totalNano)} / ${formatUsd(dayLeftNano)} left of ${formatUsd(perDayNano)})`
 				: `EXCEEDS perDayUsd (${formatUsd(totalNano)} > ${formatUsd(dayLeftNano)} left of ${formatUsd(perDayNano)}; ${formatUsd(spentTodayNano)} spent today)`
 		lines.push(`Budget: ${runPart}, ${dayPart}`)
+	}
+
+	if (unreadModels.size > 0) {
+		lines.push(
+			`Price not read: ${[...unreadModels].join(', ')}. Nothing can be sent until the reason above is fixed; \`pica config.check\` shows every account.`,
+		)
 	}
 
 	if (blockedModels.size > 0) {

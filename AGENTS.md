@@ -25,5 +25,7 @@
   <sha>`) in the background → [tooling/ci](tooling/ci/README.md). It also ends on a
   merge conflict, where the checks would never start. Never poll.
 - Every input has a name: no positional arguments.
-- Team TypeScript rules → `~/workspace/docs/guide/typescript.md`; argc CLIs →
-  `~/workspace/.agents/skills/argc-celados/SKILL.md`.
+- This repository is public: no customer, account or machine names in code, commits,
+  issues or pull requests, and no other project's internals.
+- On a Celados machine: TypeScript rules → `~/workspace/docs/guide/typescript.md`;
+  argc CLIs → `~/workspace/.agents/skills/argc-celados/SKILL.md`.

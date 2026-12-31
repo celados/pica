@@ -2,60 +2,101 @@
 type: Reference
 title: pica
 description: >
-  Generate images, video and audio from code an agent writes: your own provider key,
-  local files, and a local ledger that never pays twice for the same request.
+  Generate images, video, audio and 3D from a script an agent writes: your own provider
+  key, local files, and a local ledger that never pays twice for the same request.
 ---
 
 # pica
 
-An agent queries models and past work with SQL, and generates with a script.
-Running the script again reuses what is done and picks up what is not.
+A command line tool that lets an agent make images, video, audio and 3D models, and
+pays for each request once.
 
-```sh
-export FAL_KEY=…                       # or a reference in pica.config.ts
-pica query --sql "SELECT spec('fal:fal-ai/flux/schnell')"   # a model's own parameters
-pica run --code - < hero.js               # generate; run it again to pick it up
-pica query --sql "SELECT id, prompt, cost_usd FROM jobs"
-```
+The agent finds a model with SQL and writes a short script. Running the script again
+reuses what is done, picks up what is still being made, and sends only what is new.
 
-Another vendor is one TypeScript file you write: `pica @doc.peek extension.md` has
-an example, and `pica config.check "{ offline: true }"` tests it.
-
-Status: fal and Higgsfield, extensions, the model catalog, `plan`, `run`, the review
-page, `job.*`, `query` and R2 work. Pica Cloud is the next phase of
-[the proposal](docs/proposals/2026-12-29-pica-standalone.md).
+![The review page of a finished run: three candidate stills, an edited one and a video, joined by lines, four of them marked Reused, no charge](docs/assets/canvas.webp)
 
 ## Install
 
-`hq tool.update "{ tools: ['pica'] }"`, or [`install.sh`](install.sh): the latest
-release as one Bun bundle in `~/.local/bin`. The team's accounts are in
-`~/workspace/config/pica/pica.config.ts`, linked from `~/.pica/pica.config.ts`.
+Pica runs on [Bun](https://bun.sh) (`curl -fsSL https://bun.sh/install | bash`).
 
-Raising `version` in [`packages/cli/package.json`](packages/cli/package.json) on `main`
-releases it ([`release.yml`](.github/workflows/release.yml)); wait for it with
-[`tooling/ci`](tooling/ci/README.md). The CLI of the cloud
-service in Delta is installed as `pica-cloud`.
+```sh
+curl -fsSL https://raw.githubusercontent.com/celados/pica/main/install.sh | sh
+export FAL_KEY=…    # https://fal.ai/dashboard/keys
+```
+
+That puts one file, `pica`, in `~/.local/bin`; the same command upgrades it. There is no
+account with us: requests go from your machine to the provider, with your key and at the
+provider's price. The one thing Pica downloads from us is the public model catalog.
+
+Then tell your agent to run `pica --help`. It is written for agents, and enough to start.
+
+## Use
+
+```js
+// hero.js
+const still = await generate('fal:bytedance/seedream/v5.5/text-to-image', {
+	prompt: 'A small bookshop on a rainy night, seen from across the street',
+	image_size: 'landscape_16_9',
+})
+await still.pull('./public/hero')
+still
+```
+
+```sh
+pica plan --code - < hero.js      # free: what it would reuse, send and cost
+pica run --code - < hero.js       # the only command that pays; run it again to pick it up
+pica query --sql "SELECT id, prompt, cost_usd FROM jobs"
+```
+
+- **Find a model**: `pica query --sql "SELECT id, default_usd FROM models WHERE task =
+  'image-to-video' ORDER BY default_usd LIMIT 5"`. `SELECT spec('<id>')` prints its own
+  parameters and result as TypeScript; nothing is renamed between vendors.
+- **Limits**: $5 a run and $20 a day until `pica.config.ts` says otherwise, checked before
+  anything is sent. A request without a price is not sent.
+- **Look and choose**: `plan` and `run` print a link to a page on your machine. With
+  `--review` the command waits for your picks and notes and hands them to the agent.
+- **An answer that got lost** is never sent again on its own. Pica asks the vendor for it,
+  and stops for a person when the vendor cannot say.
+
+"Once" means once per machine: the ledger is a local file.
+
+## Vendors
+
+- **fal**: a key, as above.
+- **Higgsfield**: an account signed in to [`mcpx`](https://github.com/celados/mcpx);
+  `pica config.init` finds it.
+- **Any other**: one TypeScript file you write, over HTTP or an MCP server. `pica @doc.peek
+  extension.md` has an example, and `pica config.check "{ offline: true }"` tests it.
+
+`pica config.init` writes a `pica.config.ts` for accounts, limits and folders, and for a
+second copy of your files in your own R2 bucket. `pica @doc.list` lists all the guides.
 
 ## Packages
 
-- [`packages/core`](packages/core) (`@celados/pica-core`): job identity, file
-  references, schema validation and rendering, USD pricing, media probing, and the
-  `Provider` and `Storage` contracts. Pure functions over Web APIs.
-- [`packages/fal`](packages/fal) (`@celados/pica-fal`): the fal provider: queue,
-  uploads, native schemas, request lookup, webhooks, billing, and price formulas for
-  endpoints whose unit price alone cannot quote a request.
-- [`packages/higgsfield`](packages/higgsfield) (`@celados/pica-higgsfield`): the
-  Higgsfield provider, through an account signed in to `mcpx`.
-- [`packages/catalog`](packages/catalog): collects the model catalog in CI and
-  publishes it.
 - [`packages/cli`](packages/cli): the `pica` command.
+- [`packages/core`](packages/core): job identity, file references, schema validation, USD
+  pricing, media probing, and the `Provider` and `Storage` contracts. Pure functions over
+  Web APIs.
+- [`packages/fal`](packages/fal), [`packages/higgsfield`](packages/higgsfield): the two
+  built-in providers. [`packages/mcpx`](packages/mcpx): paid calls through `mcpx`.
+- [`packages/live`](packages/live): the review page.
+- [`packages/catalog`](packages/catalog): collects the model catalog in CI and publishes it.
+- [`packages/testkit`](packages/testkit): simulated vendors, and the contract every
+  provider passes.
 
-Pica Cloud (organizations, credits, the web pages) lives in Delta's `apps/pica`.
+The reasons behind the design are in [`docs/proposals`](docs/proposals), in Chinese.
 
 ## Develop
 
 ```sh
 bun install
-bun run check   # format, lint, types, dead code, build, tests
+bun run check     # format, lint, types, dead code, build, tests; nothing is paid
+bun run mutants   # breaks the safeguards one at a time: every break must be noticed
 bun run start query --sql "SELECT spec('fal:bytedance/seedream/v5.5/text-to-image')"
 ```
+
+Raising `version` in [`packages/cli/package.json`](packages/cli/package.json) on `main`
+releases it ([`release.yml`](.github/workflows/release.yml)).
+
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)

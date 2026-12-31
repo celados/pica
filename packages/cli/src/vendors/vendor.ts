@@ -35,6 +35,12 @@ type UnpricedContext = {
 }
 
 /**
+ * Why there is no price. `unread`: nobody could be asked (a missing key), so
+ * `budget.allowUnpriced` would not let the request through either.
+ */
+export type Unpriced = { reason: string; unread?: boolean }
+
+/**
  * CLI-side knowledge about one provider vendor (fal, Higgsfield, or a future
  * runtime extension). Stays in `packages/cli` — `packages/core` knows neither
  * configs nor keys.
@@ -51,7 +57,7 @@ export type Vendor = {
 	/** Whether credentials can be confirmed without calling the vendor. */
 	readonly offlineCredentials: OfflineCredentials
 	/** Explains why a request could not be quoted in `pica plan`. */
-	explainUnpriced(context: UnpricedContext): Promise<string>
+	explainUnpriced(context: UnpricedContext): Promise<Unpriced>
 	/** Dollars per credit for this account, or null when the vendor is not credit-priced. */
 	usdPerCredit(account: VendorAccount): number | null
 	/** Whether a bare model id (after `<prefix>:`) has a valid shape for this vendor. */

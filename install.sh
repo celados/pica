@@ -1,114 +1,105 @@
 #!/usr/bin/env sh
+# curl -fsSL https://raw.githubusercontent.com/celados/pica/main/install.sh | sh
 set -eu
-
-repo="celados/pica"
-version="${PICA_VERSION:-latest}"
-install_dir="${PICA_INSTALL_DIR:-$HOME/.local/bin}"
 
 usage() {
   cat <<'EOF'
 Usage: install.sh [--version <tag>] [--dir <path>]
 
 Installs or upgrades pica by overwriting the target file. pica ships as one Bun
-bundle (`#!/usr/bin/env bun`), so it runs on any OS/arch that has Bun.
-The repository is private: authenticate `gh` first (`gh auth login`).
+bundle (`#!/usr/bin/env bun`), so it runs on any OS and CPU that has Bun.
 
 Environment:
-  PICA_VERSION       Release tag to install, for example v2.0.0. Defaults to latest.
+  PICA_VERSION       Release to install, for example v3.9.0. Defaults to the latest.
   PICA_INSTALL_DIR   Install directory. Defaults to ~/.local/bin.
+  PICA_RELEASES_URL  A mirror of https://github.com/celados/pica/releases.
 EOF
 }
 
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --version)
-      if [ $# -lt 2 ]; then
-        echo "install.sh: --version requires a value" >&2
-        exit 2
-      fi
-      version="$2"
-      shift 2
-      ;;
-    --dir)
-      if [ $# -lt 2 ]; then
-        echo "install.sh: --dir requires a value" >&2
-        exit 2
-      fi
-      install_dir="$2"
-      shift 2
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      echo "install.sh: unknown argument: $1" >&2
-      usage >&2
-      exit 2
-      ;;
-  esac
-done
-
-need() {
-  command -v "$1" >/dev/null 2>&1 || {
-    echo "install.sh: missing required command: $1${2:+ ($2)}" >&2
-    exit 1
-  }
+fail() {
+  echo "install.sh: $1" >&2
+  exit "${2:-1}"
 }
 
-need gh "https://cli.github.com, then gh auth login"
-need bun "pica runs on Bun: https://bun.sh"
-need mktemp
-
-if [ "$version" = "latest" ]; then
-  version="$(gh release view --repo "$repo" --json tagName --jq '.tagName')"
-  if [ -z "$version" ]; then
-    echo "install.sh: could not resolve the latest release tag" >&2
-    exit 1
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{ print $1 }'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{ print $1 }'
+  else
+    fail "sha256sum or shasum is needed to verify the download"
   fi
-else
-  case "$version" in
-    v*) ;;
-    *) version="v${version}" ;;
-  esac
-fi
-
-tmp_dir="$(mktemp -d)"
-cleanup() {
-  rm -rf "$tmp_dir"
 }
-trap cleanup EXIT INT TERM
 
-echo "Downloading pica ${version} from ${repo}" >&2
-gh release download "$version" \
-  --repo "$repo" \
-  --pattern pica \
-  --pattern pica.sha256 \
-  --dir "$tmp_dir" \
-  --clobber >/dev/null
+# Everything runs from here, so a download of this script that was cut short does nothing.
+main() {
+  version="${PICA_VERSION:-latest}"
+  install_dir="${PICA_INSTALL_DIR:-$HOME/.local/bin}"
+  releases="${PICA_RELEASES_URL:-https://github.com/celados/pica/releases}"
 
-expected="$(awk '{ print $1; exit }' "${tmp_dir}/pica.sha256")"
-if command -v sha256sum >/dev/null 2>&1; then
-  actual="$(sha256sum "${tmp_dir}/pica" | awk '{print $1}')"
-elif command -v shasum >/dev/null 2>&1; then
-  actual="$(shasum -a 256 "${tmp_dir}/pica" | awk '{print $1}')"
-else
-  echo "install.sh: sha256sum or shasum is required for checksum verification" >&2
-  exit 1
-fi
-if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
-  echo "install.sh: checksum mismatch for pica ${version}" >&2
-  echo "  expected ${expected:-<missing>}" >&2
-  echo "  actual   ${actual}" >&2
-  exit 1
-fi
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --version | --dir)
+        [ $# -ge 2 ] || fail "$1 requires a value" 2
+        if [ "$1" = --version ]; then version="$2"; else install_dir="$2"; fi
+        shift 2
+        ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      *)
+        usage >&2
+        fail "unknown argument: $1" 2
+        ;;
+    esac
+  done
 
-mkdir -p "$install_dir"
-cp "${tmp_dir}/pica" "${install_dir}/pica"
-chmod 755 "${install_dir}/pica"
+  command -v curl >/dev/null 2>&1 || fail "curl is needed to download pica"
+  # Bun's own installer adds itself to the PATH of the next shell only.
+  if ! command -v bun >/dev/null 2>&1 && [ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ]; then
+    PATH="${BUN_INSTALL:-$HOME/.bun}/bin:$PATH"
+  fi
+  command -v bun >/dev/null 2>&1 ||
+    fail "pica runs on Bun. Install it, then run this again:
+  curl -fsSL https://bun.sh/install | bash"
 
-echo "pica $("${install_dir}/pica" --version) installed to ${install_dir}/pica"
-case ":$PATH:" in
-  *":$install_dir:"*) ;;
-  *) echo "Add ${install_dir} to PATH if pica is not found." >&2 ;;
-esac
+  case "$version" in
+    latest) from="$releases/latest/download" ;;
+    v*) from="$releases/download/$version" ;;
+    *) from="$releases/download/v$version" ;;
+  esac
+
+  tmp_dir="$(mktemp -d)"
+  trap 'rm -rf "$tmp_dir"' EXIT
+  trap 'exit 1' INT TERM
+
+  echo "Downloading pica ($version)" >&2
+  for file in pica pica.sha256; do
+    curl -fsSL --retry 3 "$from/$file" -o "$tmp_dir/$file" ||
+      fail "could not download $from/$file"
+  done
+
+  expected="$(awk '{ print $1; exit }' "$tmp_dir/pica.sha256")"
+  actual="$(sha256_of "$tmp_dir/pica")"
+  if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
+    fail "checksum mismatch: expected ${expected:-<missing>}, got $actual"
+  fi
+
+  chmod 755 "$tmp_dir/pica"
+  installed="$("$tmp_dir/pica" --version)" || fail "the download does not run with bun $(bun --version)"
+
+  # Copied beside the target and renamed: a running pica is never overwritten in place.
+  mkdir -p "$install_dir"
+  cp "$tmp_dir/pica" "$install_dir/.pica.new"
+  mv -f "$install_dir/.pica.new" "$install_dir/pica"
+
+  echo "pica $installed is installed at $install_dir/pica"
+  case ":$PATH:" in
+    *":$install_dir:"*) ;;
+    *) echo "It is not on your PATH yet: export PATH=\"$install_dir:\$PATH\"" ;;
+  esac
+  echo "Next: export FAL_KEY=… (https://fal.ai/dashboard/keys), then pica --help"
+}
+
+main "$@"

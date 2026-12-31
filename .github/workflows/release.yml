@@ -1,6 +1,6 @@
 # Releases pica when "version" in packages/cli/package.json changes on main: tags
-# v<version> and attaches the Bun bundle `pica` with its checksum `pica.sha256`.
-# install.sh and `hq tool.update` install that asset.
+# v<version> and attaches the Bun bundle `pica`, its checksum `pica.sha256`, and the
+# licenses of what is bundled in it. install.sh installs that bundle.
 # Idempotent: a release is done once a published (non-draft) release exists for
 # the tag; a run that finds a tag without release, or a draft, finishes it.
 name: Release
@@ -63,6 +63,8 @@ jobs:
           cd packages/cli/dist
           test "$(./pica --version)" = "$VERSION"
           sha256sum pica > pica.sha256
+          # The command's own packages, then those of the page inside it.
+          cat licenses.md ../../live/dist/licenses.md > THIRD_PARTY_LICENSES.md
           # A tag on another commit means the version was not raised.
           # On an error `gh api` prints the error's body, so its output counts only on success.
           if ! tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null); then
@@ -73,8 +75,8 @@ jobs:
             exit 1
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" pica pica.sha256 --clobber
+            gh release upload "$TAG" pica pica.sha256 THIRD_PARTY_LICENSES.md --clobber
             gh release edit "$TAG" --draft=false
           else
-            gh release create "$TAG" pica pica.sha256 --generate-notes --target "$GITHUB_SHA" --title "$TAG"
+            gh release create "$TAG" pica pica.sha256 THIRD_PARTY_LICENSES.md --generate-notes --target "$GITHUB_SHA" --title "$TAG"
           fi

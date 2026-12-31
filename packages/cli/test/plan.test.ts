@@ -377,6 +377,27 @@ await generate('fal:alibaba/happy-wan/edit-video', { prompt: 'sunset', video_url
 		expect(fal.sent).toHaveLength(0)
 	})
 
+	test('a key that is missing or refused is named, not worked around with allowUnpriced', async () => {
+		writeFileSync(
+			join(dir, 'script.js'),
+			`await generate('fal:acme/draw-exact', { prompt: 'a' })`,
+		)
+		const plan = ['plan', ...fromFile('script.js')]
+		fal.invalidKeys.add('refused-key')
+		const [missing, refused] = [
+			await start(plan, { key: null }).done,
+			await start(plan, { key: 'refused-key' }).done,
+		]
+		expect(missing.stdout).toContain('The key at env:FAL_KEY cannot be read.')
+		expect(refused.stdout).toContain('fal refused the key')
+		for (const each of [missing, refused]) {
+			expect(each.code).toBe(0)
+			expect(each.stdout).toContain('Price not read: fal:acme/draw-exact.')
+			expect(each.stdout).not.toContain('allowUnpriced')
+		}
+		expect(fal.sent).toHaveLength(0)
+	})
+
 	test('plan then run costs exactly what plan quoted for known + exact', async () => {
 		const code = `
 const [a, b] = await Promise.all([

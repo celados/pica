@@ -141,7 +141,9 @@ const acmeVendor: Vendor = {
 		},
 	},
 	async explainUnpriced(context) {
-		return `acme model "${context.model}" requires an enterprise quote`
+		return {
+			reason: `acme model "${context.model}" requires an enterprise quote`,
+		}
 	},
 	usdPerCredit(account) {
 		return isAcmeAccount(account) && account.usdPerCredit !== undefined
