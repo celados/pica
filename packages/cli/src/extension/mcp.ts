@@ -49,6 +49,14 @@ class McpToolError extends Error {
 	}
 }
 
+/** Error thrown by `mcp()` when mcpx proves the account/server cannot run (e.g. REAUTH_REQUIRED). */
+class McpAuthError extends Error {
+	constructor(message: string) {
+		super(message)
+		this.name = 'McpAuthError'
+	}
+}
+
 function createMcpCall(
 	def: ValidatedMcpExtensionDef,
 	account: string,
@@ -88,6 +96,9 @@ function createFreeMcpClient(args: {
 		if (outcome.kind === 'ok') return outcome.value
 		if (outcome.kind === 'tool_error') {
 			throw new McpToolError(outcome.message)
+		}
+		if (outcome.kind === 'not_run' && outcome.reason === 'auth') {
+			throw new McpAuthError(outcome.message)
 		}
 		if (isAbortError(new Error(outcome.message), signal)) {
 			throw signal.reason ?? new DOMException('Aborted', 'AbortError')
@@ -326,6 +337,9 @@ export async function submitMcp(args: {
 					}
 					throw error
 				}
+				if (error instanceof McpAuthError) {
+					return { kind: 'account', message: mask(error.message) }
+				}
 				if (error instanceof McpToolError) {
 					throw new ExtensionAuthorError(
 						`Extension "${def.prefix}" upload() was refused: ${mask(error.message)}`,
@@ -515,6 +529,9 @@ export async function balanceMcpRaw(args: {
 	try {
 		return { kind: 'ok', raw: await def.balance({ mcp }) }
 	} catch (error) {
+		if (error instanceof McpAuthError) {
+			return { kind: 'account', message: mask(error.message) }
+		}
 		return { kind: 'no_answer', reason: mask(messageOf(error)) }
 	}
 }

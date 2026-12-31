@@ -74,6 +74,19 @@ const graph = (
 	put,
 })
 
+const mcpExtension = (
+	breaks: string,
+	file: string,
+	find: string,
+	put: string,
+): Mutant => ({
+	breaks: `mcp extension: ${breaks}`,
+	file,
+	test: 'cli/test/extension-mcp.test.ts',
+	find,
+	put,
+})
+
 const ledger = (breaks: string, find: string, put: string): Mutant => ({
 	breaks,
 	file: 'cli/src/ledger/ledger.ts',
@@ -807,6 +820,48 @@ const MUTANTS: Mutant[] = [
 		find: "converted = toJsonSchema(node as unknown as v.GenericSchema, {\n\t\t\terrorMode: 'throw',",
 		put: "converted = toJsonSchema(node as unknown as v.GenericSchema, {\n\t\t\terrorMode: 'ignore',",
 	},
+	mcpExtension(
+		'unlisted tool outside mcp.free is allowed',
+		'cli/src/extension/mcp.ts',
+		"if (typeof tool !== 'string' || !def.mcp.free.has(tool)) {",
+		"if (typeof tool !== 'string') {",
+	),
+	mcpExtension(
+		'paid tool is allowed inside mcp.free',
+		'cli/src/extension/define.ts',
+		'if (mcpConfig!.free.has(entry.tool)) {',
+		'if (false && mcpConfig!.free.has(entry.tool)) {',
+	),
+	mcpExtension(
+		'receipt unknown is treated as not_run',
+		'mcpx/src/mcpx.ts',
+		'if (toolEffects.length > 0) {\n\t\tif (toolEffects.every(isRejectedNotSent)) {',
+		'if (toolEffects.length > 0) {\n\t\tif (true || toolEffects.every(isRejectedNotSent)) {',
+	),
+	mcpExtension(
+		'pre-gate probe is skipped before paid submit',
+		'cli/src/extension/mcp.ts',
+		'const probed = await runProbe(def, call, turn.signal)',
+		"const probed = { kind: 'ok' as const, value: null }",
+	),
+	mcpExtension(
+		'account is not explicitly passed to mcpx',
+		'mcpx/src/mcpx.ts',
+		'const code = `return await mcpx.${server}.${tool}(${JSON.stringify(input)}, { account: ${JSON.stringify(account)}, raw: true })\\n`',
+		'const code = `return await mcpx.${server}.${tool}(${JSON.stringify(input)}, { raw: true })\\n`',
+	),
+	mcpExtension(
+		'lookup returning null triggers a resend',
+		'cli/src/run/executor.ts',
+		'ledger.trouble(attempt.id, null, machine.now())\n\t\t} catch (error) {',
+		"if (found.length === 0) ledger.refused(attempt.id, { kind: 'busy', message: 'not found' }, { owner: attempt.owner, sentAt: attempt.sentAt }, machine.now()); else ledger.trouble(attempt.id, null, machine.now())\n\t\t} catch (error) {",
+	),
+	mcpExtension(
+		'export failure no_answer is reported as failed',
+		'cli/src/extension/adapter.ts',
+		"case 'no_answer':\n\t\t\treturn {\n\t\t\t\tkind: 'no_answer',\n\t\t\t\treason:\n\t\t\t\t\ttypeof raw.message === 'string' && raw.message.trim().length > 0\n\t\t\t\t\t\t? sanitize(raw.message, secrets)\n\t\t\t\t\t\t: `Extension \"${prefix}\" poll() returned no_answer.`,\n\t\t\t}",
+		"case 'no_answer':\n\t\t\treturn {\n\t\t\t\tkind: 'failed',\n\t\t\t\tmessage:\n\t\t\t\t\ttypeof raw.message === 'string' && raw.message.trim().length > 0\n\t\t\t\t\t\t? sanitize(raw.message, secrets)\n\t\t\t\t\t\t: `Extension \"${prefix}\" poll() returned no_answer.`,\n\t\t\t}",
+	),
 ]
 
 const packages = join(import.meta.dir, '../..')

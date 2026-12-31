@@ -16,6 +16,7 @@ import type {
 	SettingKind,
 } from '../docs/extension.d.ts'
 import type { Vendor, VendorAccount } from '../vendors/vendor.ts'
+import type { McpTransportOverrides } from './mcp.ts'
 import type {
 	ExtensionAccountData,
 	ExtensionModelDef,
@@ -833,29 +834,9 @@ function schemaForSetting(kind: SettingKind): v.GenericSchema {
 	}
 }
 
-/**
- * Defines a custom HTTP or MCP provider extension. Returns the function a user
- * calls in `pica.config.ts`.
- */
-export function defineProvider<
-	const TModels extends readonly ExtensionSchema[],
->(
-	definition: HttpExtensionDefinition<TModels>,
-): (raw?: Record<string, unknown>) => ExtensionAccount
-export function defineProvider<
-	const TModels extends readonly ExtensionSchema[],
->(
-	definition: McpExtensionDefinition<TModels>,
-): (raw: { account: string; usdPerCredit?: number }) => ExtensionAccount
-export function defineProvider<
-	const TModels extends readonly ExtensionSchema[],
->(
-	definition: ExtensionDefinition<TModels>,
-): (raw?: Record<string, unknown>) => ExtensionAccount
-export function defineProvider<
-	const TModels extends readonly ExtensionSchema[],
->(
-	definition: ExtensionDefinition<TModels>,
+function buildProvider(
+	definition: ExtensionDefinition<readonly ExtensionSchema[]>,
+	mcpOverrides?: McpTransportOverrides,
 ): (raw?: Record<string, unknown>) => ExtensionAccount {
 	const validated = validateDefinition(definition)
 
@@ -884,7 +865,7 @@ export function defineProvider<
 		return account
 	}
 
-	const vendor = createExtensionVendor(validated, asAccount)
+	const vendor = createExtensionVendor(validated, asAccount, mcpOverrides)
 
 	return (raw: Record<string, unknown> = {}): ExtensionAccount => {
 		const parsed = v.safeParse(AccountSchema, raw)
@@ -915,6 +896,43 @@ export function defineProvider<
 			[EXTENSION_VENDOR]: vendor,
 		}
 	}
+}
+
+/**
+ * Defines a custom HTTP or MCP provider extension. Returns the function a user
+ * calls in `pica.config.ts`.
+ */
+export function defineProvider<
+	const TModels extends readonly ExtensionSchema[],
+>(
+	definition: HttpExtensionDefinition<TModels>,
+): (raw?: Record<string, unknown>) => ExtensionAccount
+export function defineProvider<
+	const TModels extends readonly ExtensionSchema[],
+>(
+	definition: McpExtensionDefinition<TModels>,
+): (raw: { account: string; usdPerCredit?: number }) => ExtensionAccount
+export function defineProvider<
+	const TModels extends readonly ExtensionSchema[],
+>(
+	definition: ExtensionDefinition<TModels>,
+): (raw?: Record<string, unknown>) => ExtensionAccount
+export function defineProvider<
+	const TModels extends readonly ExtensionSchema[],
+>(
+	definition: ExtensionDefinition<TModels>,
+): (raw?: Record<string, unknown>) => ExtensionAccount {
+	return buildProvider(definition)
+}
+
+/** Internal test helper injecting a fake MCP transport / fetch for offline tests. */
+export function defineMcpProviderForTest<
+	const TModels extends readonly ExtensionSchema[],
+>(
+	definition: McpExtensionDefinition<TModels>,
+	mcpOverrides: McpTransportOverrides,
+): (raw: { account: string; usdPerCredit?: number }) => ExtensionAccount {
+	return buildProvider(definition, mcpOverrides)
 }
 
 export function isExtensionAccount(value: unknown): value is ExtensionAccount {

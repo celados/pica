@@ -174,3 +174,51 @@ export default definePica({
 - An answer you do not recognise: return `undefined`. Pica never pays again on a guess.
 - 403 and 429 also come from proxies: go by the vendor's own code in the body.
 - `poll` is asked again when a download address has expired: return the fresh ones.
+
+## MCP providers
+
+If the vendor is registered in `mcpx`, use `mcp` instead of `baseUrl` / `settings` / `headers` (the two channels are mutually exclusive). Logins stay in `mcpx`; every call names the account explicitly.
+
+```ts
+export const studio = defineProvider({
+	prefix: 'studio',
+	name: 'Studio MCP',
+	mcp: {
+		server: 'studio', // registered mcpx server name
+		url: 'https://api.studio.example/mcp', // shown in hints only
+		probe: { tool: 'list_tasks', input: { page_size: 1 } }, // free read before paying
+		free: ['create_upload', 'get_task', 'export_model'], // paid tools are forbidden here
+	},
+	models: [
+		{
+			id: 'text-to-3d',
+			tool: 'create_model', // paid tool, called once by Pica
+			// ...name, description, task, input, output, example, price
+		},
+	],
+	upload: async (file, { mcp, put }) => {
+		const grant = (await mcp('create_upload', { name: file.name })) as {
+			upload_url: string
+			key: string
+		}
+		await put(grant.upload_url, file)
+		return grant.key
+	},
+	submit: ({ input }) => input, // tool arguments only; Pica writes `label`
+	label: 'idempotency_key',
+	answer: (reply) => {
+		/* reply is { ok: true, value } or { ok: false, message } */
+	},
+	poll: async ({ id }, { mcp }) => {
+		/* return { kind: 'no_answer', message } if a post-generation step like export fails */
+	},
+	lookup: async ({ label, tool }, { mcp }) => {
+		/* exact key lookup; return { id } or null (never resends on null) */
+	},
+	samples: {
+		/* each call matches exact { tool, input } → { value } | { error } */
+	},
+})
+```
+
+In `pica.config.ts`, pass `{ account: 'my-mcpx-account', usdPerCredit: … }` (`account` is required). Full MCP types and `samples` shape: `pica @doc.peek extension.d.ts`.
