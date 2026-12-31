@@ -54,3 +54,14 @@ test('running out of text to scroll does not turn the page in the same swipe', (
 	expect(play(p, deltas.slice(20), 20 * 16)).toBe(0)
 	expect(play(p, swipe(60), 5000)).toBe(1)
 })
+
+test('a pause while the page is busy drawing does not split a swipe in two', () => {
+	for (const at of [6, 10, 20]) {
+		const p = pager()
+		const deltas = swipe(60)
+		const before = play(p, deltas.slice(0, at))
+		expect(before + play(p, deltas.slice(at), at * 16 + 250)).toBe(1)
+		// The next swipe still turns, however soon it comes.
+		expect(play(p, swipe(60), deltas.length * 16 + 450)).toBe(1)
+	}
+})

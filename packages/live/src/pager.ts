@@ -30,19 +30,22 @@ export function pager() {
 	function turn(dx: number, dy: number, time: number): -1 | 0 | 1 | undefined {
 		const gap = time - last
 		last = time
+		const size = Math.abs(dy)
 		if (gap > GAP) {
-			axis = spent = undefined
+			// A page that is slow to draw can hold events back mid-swipe: what
+			// arrives slower than before the pause is still that swipe running out.
+			if (gap > 3 * GAP || size >= low) axis = spent = undefined
 			// A slow mouse wheel sends a few pixels per notch: let them add up.
 			if (gap > 3 * GAP) x = y = 0
 		}
-		const size = Math.abs(dy)
 		if (spent !== undefined) {
 			if (time - spent < SETTLE) {
 				peak = Math.max(peak, size)
 				low = size
 				return 0
 			}
-			const again = size > low * 2 + 4 || size >= Math.max(peak * 0.9, 4)
+			const steady = size >= low && size >= Math.max(peak * 0.9, 4)
+			const again = steady || size > low * 2 + 4
 			low = Math.min(low, size)
 			if (!again) return 0
 			spent = undefined
