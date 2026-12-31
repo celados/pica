@@ -429,7 +429,8 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 	 * whatever is zoomed in or longer than the screen scrolls first.
 	 */
 	function wheel(e: WheelEvent) {
-		// Glaze reads a vertical wheel anywhere in here as pull to close.
+		// Glaze reads a trackpad moving vertically as pull to close. Here it turns
+		// the page, as a mouse wheel does.
 		e.stopPropagation()
 		const at = e.target
 		if (!(at instanceof Element) || !at.closest('.stage')) return
