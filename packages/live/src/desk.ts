@@ -95,7 +95,8 @@ export function createDesk(page: () => Snapshot) {
 			note: old?.note ?? null,
 			...patch,
 		})
-		// The next edit in this tick starts from this one.
+		// The next edit in this tick starts from this one, and what the caller
+		// writes next (a note box closing) does not wait for the server with it.
 		flush()
 	}
 	function toggle(target: Target, value: 'pick' | 'drop') {

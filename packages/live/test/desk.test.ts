@@ -177,3 +177,13 @@ test('an edit made while others are on their way waits its turn', async () => {
 	expect(edits[2]).toMatchObject({ verdict: 'drop', revision: 2 })
 	await answer(204)
 })
+
+test('what closes beside an edit does not wait for the server', async () => {
+	const { desk, answer } = open()
+	const [box, setBox] = createSignal(true)
+	desk.change(target, { note: 'brighter' })
+	setBox(false)
+	await Bun.sleep(0)
+	expect(box()).toBe(false)
+	await answer(409)
+})
