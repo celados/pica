@@ -30,6 +30,7 @@ import {
 	Loading,
 } from 'solid-js'
 
+import type { Desk } from './desk.ts'
 import type { Step, Output } from './protocol.ts'
 
 import { Asset, Download, preview } from './asset.tsx'
@@ -38,7 +39,7 @@ import { Badge, poster } from './badge.tsx'
 import { controls, type Controls } from './controls.ts'
 import { description } from './layout.ts'
 import { pager } from './pager.ts'
-import { Actions, type Desk } from './review.tsx'
+import { Actions } from './review.tsx'
 import { Scroll } from './scroll.tsx'
 import { Wax } from './wax.tsx'
 import { file, model, price, t, generation } from './words.ts'
