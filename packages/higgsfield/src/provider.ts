@@ -54,6 +54,13 @@ export type HiggsfieldProviderOptions = {
 	readTimeoutMs?: number
 }
 
+export function probeHiggsfield(
+	call: McpCall,
+	signal: AbortSignal,
+): Promise<CallOutcome> {
+	return call('models_explore', { action: 'list', limit: 1 }, signal)
+}
+
 type PreparedHiggsfieldRequest = {
 	model: string
 	outputType: HiggsfieldOutputType

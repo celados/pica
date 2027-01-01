@@ -51,7 +51,7 @@ import {
 } from '../boards/provenance.ts'
 import { TraceRecorder } from '../boards/recorder.ts'
 import { extractStatements, nextSite, titleOf } from '../boards/statements.ts'
-import { openCatalog } from '../catalog/merged.ts'
+import { catalogSessions, openCatalog } from '../catalog/merged.ts'
 import { loadConfig } from '../config/load.ts'
 import { Ledger } from '../ledger/ledger.ts'
 import { formatUsd } from '../money.ts'
@@ -104,8 +104,8 @@ export type PlanEnv = {
 	providers: readonly Provider[]
 	vendors: readonly Vendor[]
 	/** Opens the command's single catalog session on demand. */
-	openCatalog?: () => Promise<CatalogSession>
-	/** Releases any per-command derived catalog copy. */
+	openCatalog?: (model: string) => Promise<CatalogSession>
+	/** Releases cached model lookups for this command. */
 	close?: () => void
 	/** Test seam: resolve model schema without touching the on-disk catalog. */
 	describe?: (model: string) => Promise<CatalogModelRecord>
@@ -130,7 +130,11 @@ async function openPlanEnv(cwd: string): Promise<PlanEnv> {
 			existsSync(filesRoot) ? storedPathOf(filesRoot, sha256) : null,
 	}
 	const rates = usdPerCreditByVendor(config.providers, vendors)
-	let session: CatalogSession | null = null
+	const sessions = catalogSessions({
+		vendors,
+		rates,
+		accounts: config.providers,
+	})
 	return {
 		config,
 		projectConfig,
@@ -138,13 +142,8 @@ async function openPlanEnv(cwd: string): Promise<PlanEnv> {
 		files,
 		providers: providersOf(config, vendors),
 		vendors,
-		openCatalog: async () => {
-			session ??= await openCatalog({ vendors, rates })
-			return session
-		},
-		close: () => {
-			session?.close()
-		},
+		openCatalog: sessions.open,
+		close: sessions.close,
 	}
 }
 
@@ -158,10 +157,12 @@ async function describePlanModel(
 			env.providers,
 			model,
 			env.vendors,
-			await env.openCatalog(),
+			await env.openCatalog(model),
 		)
 	}
 	const session = await openCatalog({
+		target: model.split(':')[0],
+		accounts: env.config.providers,
 		vendors: env.vendors,
 		rates: usdPerCreditByVendor(env.config.providers, env.vendors),
 	})

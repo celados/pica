@@ -4,6 +4,16 @@ import type { CallOutcome, McpCall } from '@celados/pica-mcpx/transport'
 
 import { validateSchema } from '@celados/pica-core/schema'
 import { renderSpec } from '@celados/pica-core/spec'
+import {
+	collectFalCatalogIncremental,
+	falModelToCatalog,
+	parseOpenApiSpec,
+} from '@celados/pica-fal/catalog'
+import {
+	collectHiggsfieldCatalogIncremental,
+	parseHiggsfieldModel,
+	higgsfieldModelToCatalog,
+} from '@celados/pica-higgsfield/catalog'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -28,13 +38,6 @@ import {
 	readSeedDir,
 	unpackCatalogPackage,
 } from '../src/build.ts'
-import { parseOpenApiSpec } from '../src/fal-openapi.ts'
-import { collectFalCatalogIncremental, falModelToCatalog } from '../src/fal.ts'
-import { parseHiggsfieldModel } from '../src/higgsfield-schema.ts'
-import {
-	collectHiggsfieldCatalogIncremental,
-	higgsfieldModelToCatalog,
-} from '../src/higgsfield.ts'
 import { assertNoAccountData } from '../src/scrub.ts'
 import {
 	assertCatalogKey,

@@ -46,8 +46,9 @@ pica query --sql "SELECT m.id, f.path, f.enum_values FROM models m JOIN model_fi
   names the next one.
 - When you already know the model id: `SELECT spec('fal:fal-ai/flux/schnell')`. One
   query prints at most 10 models' declarations.
-- Every catalog result reports `snapshot_at`. Paid requests still quote live
-  prices before submitting.
+- `snapshot_at` dates the public snapshot when loaded. Extensions can refresh
+  independently. An unavailable source is listed in the query notice.
+  A listing price alone never authorizes a paid request.
 - `takes` / `makes` list media in and out for finding only.
 - Compare prices by `default_usd`: one call with default parameters, `hf` credits
   counted at `usdPerCredit` of `pica.config.ts`. `unit_price` is per `unit` and says

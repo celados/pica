@@ -110,6 +110,7 @@ pica query --sql "SELECT day, model, sum(usd) AS usd FROM spend GROUP BY day, mo
 			throw configError
 		}
 		return await executeQuery(ctx.input.sql, {
+			accounts: loaded?.config.providers,
 			vendors,
 			...(configError !== null
 				? {

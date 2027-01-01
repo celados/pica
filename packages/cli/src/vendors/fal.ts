@@ -1,14 +1,5 @@
-import { externalAdvice, externalRateCard } from '@celados/pica-core/pricing'
-import {
-	detailOf,
-	isValidEndpoint,
-	sanitizeError,
-} from '@celados/pica-fal/client'
-import {
-	defaultCallUsd,
-	formatExternalPrice,
-	hasPricingSupplement,
-} from '@celados/pica-fal/pricing'
+import { isValidEndpoint, probeFalKey } from '@celados/pica-fal/client'
+import { defaultCallUsd, explainUnpriced } from '@celados/pica-fal/pricing'
 import { createFalProvider } from '@celados/pica-fal/provider'
 import * as v from 'valibot'
 
@@ -16,9 +7,6 @@ import type { Vendor, VendorAccount, VendorCheckEntry } from './vendor.ts'
 
 import { FalProviderSchema } from '../config/define.ts'
 import { mask, placeOf, readSecret } from '../secrets.ts'
-
-const FAL_CHECK_URL =
-	'https://api.fal.ai/v1/models/pricing?endpoint_id=fal-ai/flux/schnell'
 
 type FalProviderAccount = v.InferOutput<typeof FalProviderSchema>
 
@@ -70,50 +58,23 @@ async function checkFalAccount(
 		}
 	}
 
-	try {
-		const response = await fetch(FAL_CHECK_URL, {
-			headers: { Authorization: `Key ${apiKey}` },
-			signal,
-			redirect: 'error',
-		})
-		if (response.ok) return { id, status: 'ok' }
-		const text = await response.text().catch(() => '')
-		const detail = sanitizeError(detailOf(text), apiKey)
-		if (response.status === 401 || response.status === 403) {
-			return {
-				id,
-				status: 'error',
-				reason: mask(
-					detail
-						? `fal refused the key (HTTP ${response.status}): ${detail}`
-						: `fal refused the key (HTTP ${response.status})`,
-				),
-				action: `Replace the key at ${placeOf(account.apiKey)} and run \`pica config.check\`.`,
-			}
-		}
-		return {
-			id,
-			status: 'error',
-			reason: mask(
-				detail
-					? `fal pricing read failed (HTTP ${response.status}): ${detail}`
-					: `fal pricing read failed (HTTP ${response.status})`,
-			),
-			action: 'Check network access to api.fal.ai and run `pica config.check`.',
-		}
-	} catch (error) {
-		return {
-			id,
-			status: 'error',
-			reason: mask(sanitizeError(error, apiKey)),
-			action: 'Check network access to api.fal.ai and run `pica config.check`.',
-		}
+	const probe = await probeFalKey(apiKey, { signal })
+	if (probe.kind === 'ok') return { id, status: 'ok' }
+	return {
+		id,
+		status: 'error',
+		reason: mask(probe.message),
+		action:
+			probe.kind === 'refused'
+				? `Replace the key at ${placeOf(account.apiKey)} and run \`pica config.check\`.`
+				: 'Check network access to api.fal.ai and run `pica config.check`.',
 	}
 }
 
 export const falVendor: Vendor = {
 	prefix: 'fal',
 	models: [],
+	catalog: { kind: 'published' },
 	provider(raw) {
 		const account = asFalAccount(raw)
 		return createFalProvider({
@@ -138,39 +99,20 @@ export const falVendor: Vendor = {
 		},
 	},
 	async explainUnpriced(context) {
-		if (hasPricingSupplement(context.model)) {
-			return { reason: 'pricing supplement does not cover these parameters' }
-		}
 		try {
-			await firstFalKey(context.accounts)
+			const reason = await explainUnpriced({
+				model: context.model,
+				listPrice: context.listPrice,
+				checkKey: async () => {
+					await firstFalKey(context.accounts)
+				},
+			})
+			return { reason }
 		} catch (error) {
-			return {
-				reason: mask(
-					error instanceof Error
-						? error.message
-						: 'API key unavailable for live pricing',
-				),
-				unread: true,
-			}
+			return { reason: mask(messageOf(error)), unread: true }
 		}
-		if (!context.listPrice) return { reason: 'provider published no price' }
-		const price = { ...context.listPrice, currency: 'USD' }
-		const card = externalRateCard({
-			endpoint: context.model,
-			price,
-			now: new Date(),
-		})
-		const billed = `billed by ${price.unit} (${formatExternalPrice(price)})`
-		return { reason: card ? `${billed}: ${externalAdvice(card)}` : billed }
 	},
 	usdPerCredit: () => null,
 	isModelId: isValidEndpoint,
-	defaultCallUsd(model) {
-		return defaultCallUsd({
-			endpoint: model.id.slice('fal:'.length),
-			unitPrice: model.unitPrice,
-			unit: model.unit,
-			inputSchema: model.inputSchema ?? undefined,
-		})
-	},
+	defaultCallUsd,
 }

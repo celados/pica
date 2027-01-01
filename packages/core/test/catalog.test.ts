@@ -2,7 +2,6 @@ import {
 	deriveMedia,
 	extractExamples,
 	extractFields,
-	isExternalPriceQuotable,
 	parseCatalogManifest,
 	parseCatalogSnapshot,
 	sortSnapshot,
@@ -228,51 +227,6 @@ describe('deriveMedia', () => {
 			takes: ['video'],
 			makes: ['audio'],
 		})
-	})
-})
-
-describe('isExternalPriceQuotable', () => {
-	test('matches pricing meter rules against input fields', () => {
-		const durationFields = extractFields(
-			{ type: 'object', properties: { duration: { type: 'number' } } },
-			'params',
-		)
-		const emptyFields = extractFields(
-			{ type: 'object', properties: { prompt: { type: 'string' } } },
-			'params',
-		)
-		expect(
-			isExternalPriceQuotable({
-				endpoint: 'a/b',
-				unitPrice: 0.03,
-				unit: 'images',
-				fields: emptyFields,
-			}),
-		).toBe(true)
-		expect(
-			isExternalPriceQuotable({
-				endpoint: 'a/b',
-				unitPrice: 0.05,
-				unit: 'seconds',
-				fields: durationFields,
-			}),
-		).toBe(true)
-		expect(
-			isExternalPriceQuotable({
-				endpoint: 'a/b',
-				unitPrice: 0.05,
-				unit: 'seconds',
-				fields: emptyFields,
-			}),
-		).toBe(false)
-		expect(
-			isExternalPriceQuotable({
-				endpoint: 'a/b',
-				unitPrice: 1,
-				unit: 'units',
-				fields: emptyFields,
-			}),
-		).toBe(false)
 	})
 })
 

@@ -2,11 +2,12 @@ import type { Model } from '@celados/pica-core/types'
 
 import { isRecord } from '@celados/pica-core/pointer'
 import { normalizeTask } from '@celados/pica-core/types'
-import { hasFileExtension, URL_FIELD_NAME } from '@celados/pica-fal/delivery'
-import { INPUT_FILE_OVERRIDES } from '@celados/pica-fal/openapi'
+
+import { hasFileExtension, URL_FIELD_NAME } from './delivery.ts'
+import { INPUT_FILE_OVERRIDES } from './openapi.ts'
 
 // Extracts a fal model's native schemas from its published OpenAPI document,
-// marking file fields with `format: 'file'`. CI catalog builder only.
+// marking file fields with `format: 'file'`. Used only to build the catalog.
 
 const MAX_SCHEMA_REF_DEPTH = 16
 

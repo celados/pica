@@ -1,5 +1,4 @@
 import type { CatalogMedia, CatalogModel } from '@celados/pica-core/catalog'
-import type { HiggsfieldOutputType } from '@celados/pica-higgsfield/schema'
 import type { McpCall } from '@celados/pica-mcpx/transport'
 
 import { canonical } from '@celados/pica-core/canonical'
@@ -9,9 +8,13 @@ import {
 	sortMedia,
 } from '@celados/pica-core/catalog'
 import { isRecord } from '@celados/pica-core/pointer'
-import { isValidHiggsfieldModel } from '@celados/pica-higgsfield/schema'
 
-import { parseHiggsfieldModel } from './higgsfield-schema.ts'
+import type { HiggsfieldOutputType } from './schema.ts'
+
+import { parseHiggsfieldModel } from './catalog-schema.ts'
+import { isValidHiggsfieldModel } from './schema.ts'
+
+export { parseHiggsfieldModel }
 
 // Higgsfield model catalog collector for CI / scheduled host.
 // Only invokes free read-only tools: `models_explore` and `estimate_*_cost`.
@@ -96,7 +99,7 @@ type CollectHiggsfieldIncrementalResult = {
 	listed: number
 	listComplete: boolean
 	listError?: string
-	quotedCount: number
+	schemaFailures: number
 	failures: HiggsfieldCatalogFailure[]
 }
 
@@ -612,13 +615,12 @@ export async function collectHiggsfieldCatalogIncremental(
 		}
 	}
 
-	const quotedCount = models.filter((m) => m.defaultCredits !== null).length
 	return {
 		models,
 		listed: list.items.length,
 		listComplete: list.complete,
 		...(list.error ? { listError: list.error } : {}),
-		quotedCount,
+		schemaFailures: failures.filter((f) => f.stage === 'get').length,
 		failures,
 	}
 }

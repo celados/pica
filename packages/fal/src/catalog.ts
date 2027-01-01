@@ -4,17 +4,9 @@ import {
 	deriveMedia,
 	extractExamples,
 	extractFields,
-	isExternalPriceQuotable,
 } from '@celados/pica-core/catalog'
 import { isRecord } from '@celados/pica-core/pointer'
 import { normalizeTask } from '@celados/pica-core/types'
-import {
-	fetchPricing,
-	sanitizeError,
-	type ExternalPrice,
-	type FetchLike,
-} from '@celados/pica-fal/client'
-import { hasPricingSupplement } from '@celados/pica-fal/pricing'
 
 import {
 	fetchOpenApiBatch,
@@ -22,8 +14,18 @@ import {
 	fetchPricingBatch,
 	listActiveModelsPartial,
 	type FalCatalogEntry,
-} from './fal-client.ts'
-import { parseOpenApiSpec } from './fal-openapi.ts'
+} from './catalog-client.ts'
+import { parseOpenApiSpec } from './catalog-openapi.ts'
+import {
+	fetchPricing,
+	sanitizeError,
+	type ExternalPrice,
+	type FetchLike,
+} from './client.ts'
+import { hasPricingSupplement } from './pricing.ts'
+import { isExternalPriceQuotable } from './unit-pricing.ts'
+
+export { parseOpenApiSpec }
 
 type FalCatalogFailure = {
 	endpoint: string
@@ -59,7 +61,7 @@ type CollectFalIncrementalResult = {
 	listComplete: boolean
 	listError?: string
 	fetchedSchemas: number
-	pricedCount: number
+	schemaFailures: number
 	failures: FalCatalogFailure[]
 }
 
@@ -466,14 +468,13 @@ export async function collectFalCatalogIncremental(
 		}
 	}
 
-	const pricedCount = models.filter((m) => m.unitPrice !== null).length
 	return {
 		models,
 		listed: list.entries.length,
 		listComplete: list.complete,
 		...(list.error ? { listError: list.error } : {}),
 		fetchedSchemas: openapiDocs.size,
-		pricedCount,
+		schemaFailures: failures.filter((f) => f.stage === 'openapi').length,
 		failures,
 	}
 }

@@ -1,14 +1,14 @@
-/**
- * @file HTTP or MCP provider extension in one TS file. Start from `extension.md`.
- */
+/** @file HTTP and MCP extensions. See `extension.md`. */
 import type * as valibot from 'valibot'
 
-/** `'secret'` accepts `env:`, `file:`, `latch://` or raw value, masked everywhere. */
+type Fields = Record<string, unknown>
+
+/** Masked value, env:, file: or latch://. */
 export type SettingKind = 'secret' | 'string' | 'number' | 'boolean'
 
 export type PriceBound = 'exact' | 'upper' | 'estimate'
 
-/** Vendor's own unit (never convert credits to USD). `0` is $0, not unpriced. */
+/** Vendor units. Zero is free. */
 export type ExtensionPrice =
 	| { credits: number; bound: PriceBound }
 	| { usd: number; bound: PriceBound }
@@ -22,7 +22,7 @@ export type ExtensionFileFacts = {
 	readonly durationSec?: number
 }
 
-/** Input file handed to `upload()`. Uploaded once per unique file per submit. */
+/** Once per distinct file per submit. */
 export type ExtensionUploadFile = {
 	readonly sha256: string
 	readonly contentType: string
@@ -36,7 +36,7 @@ export type ExtensionUploadFile = {
 	}>
 }
 
-/** Free-read/upload HTTP client pinned to `baseUrl`, `redirect: 'error'`, relative paths only. */
+/** Free reads/uploads. Relative to baseUrl, no redirects. */
 export type ExtensionHttp = {
 	get(
 		path: string,
@@ -47,7 +47,7 @@ export type ExtensionHttp = {
 	): Promise<unknown>
 	postForm(
 		path: string,
-		fields: Record<string, unknown>,
+		fields: Fields,
 		options?: { headers?: Record<string, string> },
 	): Promise<unknown>
 	postJson(
@@ -57,39 +57,29 @@ export type ExtensionHttp = {
 	): Promise<unknown>
 }
 
-/** Calls one free tool in `mcp.free`; rejects unlisted tools, throws on tool error. */
-export type ExtensionMcp = (
-	tool: string,
-	input?: Record<string, unknown>,
-) => Promise<unknown>
+/** Only mcp.free tools. Errors throw. */
+export type ExtensionMcp = (tool: string, input?: Fields) => Promise<unknown>
 
-/** Uploads one input file via PUT to a public https URL (`redirect: 'error'`, no auth). */
+/** Public HTTPS, no auth or redirects. */
 export type ExtensionPut = (
 	url: string,
 	file: ExtensionUploadFile,
 	headers?: Record<string, string>,
 ) => Promise<void>
 
-/**
- * Paid submit classification. Unrecognised -> `unknown` (never retried).
- * HTTP 401 is `account`; 429/403 are NOT proof — match the vendor's own code.
- */
+/** Unknown → never retry. HTTP 401 → account. For 429/403 check vendor code. */
 export type ExtensionAnswer =
 	| { kind: 'accepted'; id: string }
 	| { kind: 'rejected'; message: string }
 	| { kind: 'busy'; message: string }
-	/** `scope: 'request'`: too little left for this job only. */
+	/** Insufficient for this job only. */
 	| { kind: 'account'; message: string; scope?: 'request' }
 
 export type McpAnswerReply =
 	| { ok: true; value: unknown }
 	| { ok: false; message: string }
 
-/**
- * `poll()` state. Unrecognised -> `undefined` (`no_answer`, never `failed`).
- * Use `no_answer` when a paid job finished but a post-step (e.g. export) failed.
- * Wrap every delivered file URL in `output(url)`.
- */
+/** Unknown replies and failed exports → no_answer. Mark files with output(). */
 export type ExtensionPollResult =
 	| { kind: 'waiting' }
 	| { kind: 'failed'; message: string }
@@ -130,15 +120,15 @@ export type ExtensionSamples = {
 	balance?: unknown
 }
 
-/** One mocked MCP call in `samples`: matched strictly by `tool` + `input`. */
+/** Exact tool + input match. */
 export type McpSampleCall = {
 	tool: string
-	input: Record<string, unknown>
+	input: Fields
 } & ({ value: unknown; error?: never } | { error: string; value?: never })
 
 export type McpPollSample = { id: string; calls: readonly McpSampleCall[] }
 
-/** MCP offline self-check samples (unmatched tool calls fail immediately). */
+/** Unmatched calls fail. */
 export type McpExtensionSamples = {
 	upload?: readonly McpSampleCall[]
 	answer?: AnswerSamples<McpAnswerReply>
@@ -170,23 +160,23 @@ export type FileSchema = valibot.BaseSchema<
 	valibot.StringIssue
 >
 
-export type ExtensionSchema = valibot.GenericSchema | Record<string, unknown>
+export type ExtensionSchema = valibot.GenericSchema | Fields
 
 type ModelInput<T extends ExtensionSchema> = [T] extends [valibot.GenericSchema]
 	? valibot.InferInput<T>
-	: Record<string, unknown>
+	: Fields
 
 type BaseModel<TInput extends ExtensionSchema> = {
 	id: string
 	name: string
 	description?: string
 	task: string
-	/** Valibot (`v.object`, `file()`, `v.pipe(v.string(), v.url())`) or JSON Schema. */
+	/** Valibot or JSON Schema. */
 	input: TInput
-	/** Non-delivery links: `v.pipe(v.string(), v.url())` (`format: 'uri'`). */
+	/** Non-file links use format: uri. */
 	output?: ExtensionSchema
-	example?: Record<string, unknown>
-	/** Quotes in `credits` or `usd`. Valibot types `input` via `v.InferInput`. */
+	example?: Fields
+	/** Infers Valibot input. */
 	price?: (args: {
 		input: ModelInput<TInput>
 		files: Record<string, ExtensionFileFacts>
@@ -199,25 +189,25 @@ export type ExtensionModel<TInput extends ExtensionSchema = ExtensionSchema> =
 export type McpExtensionModel<
 	TInput extends ExtensionSchema = ExtensionSchema,
 > = BaseModel<TInput> & {
-	/** Paid MCP tool name (must not appear in `mcp.free`). */
+	/** Paid tool, outside mcp.free. */
 	tool: string
 }
 
-/** MCP channel config; login belongs to `mcpx`. */
+/** Login via mcpx. */
 export type McpExtensionConfig = {
 	server: string
-	/** Shown in setup hints only. */
+	/** Hints only. */
 	url: string
-	/** Free read run by `config.check` and before every paid submit. */
-	probe: { tool: string; input?: Record<string, unknown> }
-	/** Free tools callable from `upload`, `poll`, `lookup`/`find`, `balance`. */
+	/** Free check before submit. */
+	probe: { tool: string; input?: Fields }
+	/** Allowed free tools. */
 	free: readonly string[]
 }
 
 type BaseDef = {
 	prefix: string
 	name: string
-	/** Top-level JSON field where Pica writes `attemptId`. Required with `find`/`lookup`. */
+	/** Pica writes attemptId here. Required for find/lookup. */
 	label?: string
 }
 
@@ -230,12 +220,28 @@ type Recovery<Ctx, LookupArgs> =
 			lookup?: never
 	  }
 	| {
-			/** Exact lookup by `label`; return `null` when absent (never resends). */
+			/** Exact label match, null if absent. */
 			lookup?: (
 				args: LookupArgs,
 				ctx: Ctx,
 			) => Promise<{ id: string } | null | undefined>
 			find?: never
+	  }
+
+/** JSON only. Unit price is for discovery. */
+export type CatalogEntry = Omit<BaseModel<Fields>, 'price' | 'output'> & {
+	output?: Fields
+} & ({ unitPrice: number; unit: string } | { unitPrice?: never; unit?: never })
+
+/** File/URL holds CatalogEntry[]. Only free reads in collect(). */
+export type ExtensionCatalog =
+	| { file: string }
+	| { url: string; ttlMs?: number }
+	| {
+			/** Non-secret cache version for this collector and visibility scope. */
+			key: string
+			ttlMs?: number
+			collect(ctx: { http: ExtensionHttp }): Promise<readonly CatalogEntry[]>
 	  }
 
 export type HttpExtensionDefinition<
@@ -244,15 +250,24 @@ export type HttpExtensionDefinition<
 	settings?: Record<string, SettingKind>
 	baseUrl: string
 	mcp?: never
-	headers?: (settings: Record<string, unknown>) => Record<string, string>
-	models: { [K in keyof TModels]: ExtensionModel<TModels[K]> }
+	headers?: (settings: Fields) => Record<string, string>
+	/** Free per-account quote. Overrides price(). */
+	quote?: (
+		args: {
+			model: string
+			input: Fields
+			files: Record<string, ExtensionFileFacts>
+			listPrice: { unitPrice: number; unit: string } | null
+		},
+		ctx: { http: ExtensionHttp },
+	) => Promise<ExtensionPrice | null>
 	upload?: (
 		file: ExtensionUploadFile,
 		ctx: { http: ExtensionHttp },
 	) => Promise<unknown>
-	submit: (args: { model: string; input: Record<string, unknown> }) => {
+	submit: (args: { model: string; input: Fields }) => {
 		path: string
-		json: Record<string, unknown>
+		json: Fields
 	}
 	answer: (args: {
 		status: number
@@ -266,7 +281,14 @@ export type HttpExtensionDefinition<
 		http: ExtensionHttp
 	}) => Promise<ExtensionBalance | null | undefined>
 	samples?: ExtensionSamples
-} & Recovery<{ http: ExtensionHttp }, { label: string }>
+} & Recovery<{ http: ExtensionHttp }, { label: string }> &
+	(
+		| {
+				models: { [K in keyof TModels]: ExtensionModel<TModels[K]> }
+				catalog?: never
+		  }
+		| { catalog: ExtensionCatalog; models?: never }
+	)
 
 export type McpExtensionDefinition<
 	TModels extends readonly ExtensionSchema[] = readonly ExtensionSchema[],
@@ -280,10 +302,7 @@ export type McpExtensionDefinition<
 		file: ExtensionUploadFile,
 		ctx: { mcp: ExtensionMcp; put: ExtensionPut },
 	) => Promise<unknown>
-	submit: (args: {
-		model: string
-		input: Record<string, unknown>
-	}) => Record<string, unknown>
+	submit: (args: { model: string; input: Fields }) => Fields
 	answer: (reply: McpAnswerReply) => ExtensionAnswer | null | undefined
 	poll: (
 		args: { id: string },
@@ -301,24 +320,24 @@ export type ExtensionDefinition<
 
 type OutputMark = { readonly url: string }
 
-/** Valibot namespace provided by Pica (no external deps needed). */
+/** Bundled Valibot. */
 export * as v from 'valibot'
 
-/** Declares a file input or delivered file output (`format: 'file'`). */
+/** Input or delivered file. */
 export declare function file(description?: string): FileSchema
 
-/** Marks a delivered file URL anywhere in `poll()`'s `done.data` (lists included). */
+/** Mark file URLs in done.data. */
 export declare function output(
 	url: string,
-	options?: { contentType?: string; extra?: Record<string, unknown> },
+	options?: { contentType?: string; extra?: Fields },
 ): OutputMark
 
-/** Defines an HTTP or MCP extension; example in `extension.md`. */
+/** See extension.md. */
 export declare function defineProvider<
 	const TModels extends readonly ExtensionSchema[],
 >(
 	definition: HttpExtensionDefinition<TModels>,
-): (account?: Record<string, unknown>) => { kind: string; account: string }
+): (account?: Fields) => { kind: string; account: string }
 export declare function defineProvider<
 	const TModels extends readonly ExtensionSchema[],
 >(

@@ -28,6 +28,7 @@ import type {
 import { ConfigError } from '../config/error.ts'
 import { Secret, Usd } from '../config/secret.ts'
 import { createExtensionVendor } from './adapter.ts'
+import { parseCatalogSource } from './catalog.ts'
 import { file, resolveModelSchema } from './schema.ts'
 import {
 	MCP_SAMPLE_POLL_KEYS,
@@ -304,12 +305,28 @@ function validateDefinition(raw: unknown): ValidatedExtensionDef {
 		)
 	}
 
-	if (!Array.isArray(raw.models) || raw.models.length === 0) {
+	if (isMcp && (raw.catalog !== undefined || raw.quote !== undefined)) {
+		failDef(
+			`defineProvider(${prefix}): catalog and quote are only available on HTTP extensions`,
+		)
+	}
+	if (raw.quote !== undefined && typeof raw.quote !== 'function') {
+		failDef(`defineProvider(${prefix}): quote must be a function`)
+	}
+	if (raw.models !== undefined && raw.catalog !== undefined) {
+		failDef(`defineProvider(${prefix}): specify either models or catalog`)
+	}
+	const catalog =
+		raw.catalog !== undefined
+			? parseCatalogSource(raw.catalog, prefix)
+			: undefined
+	const entries = catalog ? [] : raw.models
+	if (!Array.isArray(entries) || (!catalog && entries.length === 0)) {
 		failDef(`defineProvider(${prefix}): models must be a non-empty array`)
 	}
 	const seenIds = new Set<string>()
 	const models: ExtensionModelDef[] = []
-	for (const entry of raw.models) {
+	for (const entry of entries) {
 		if (!isRecord(entry)) {
 			failDef(`defineProvider(${prefix}): each model must be an object`)
 		}
@@ -441,6 +458,10 @@ function validateDefinition(raw: unknown): ValidatedExtensionDef {
 		name: raw.name.trim(),
 		settings,
 		baseUrl: baseUrl!,
+		...(catalog ? { catalog } : {}),
+		...(raw.quote
+			? { quote: raw.quote as ValidatedHttpExtensionDef['quote'] }
+			: {}),
 		...(raw.headers
 			? { headers: raw.headers as ValidatedHttpExtensionDef['headers'] }
 			: {}),

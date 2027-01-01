@@ -3,6 +3,29 @@ import type { Provider } from '@celados/pica-core/provider'
 
 import type { SelfCheckReport } from '../extension/self-check.ts'
 
+type CatalogSource = {
+	readonly label?: string
+	readonly quotable: boolean
+	readonly baseUrl: string
+	parse(
+		raw: unknown,
+		report?: (message: string) => void,
+	): readonly CatalogModel[]
+} & (
+	| { kind: 'file'; file: string }
+	| { kind: 'url'; url: string; ttlMs?: number }
+	| {
+			kind: 'collect'
+			entries(
+				raw: unknown,
+				report: (message: string) => void,
+			): readonly { id: string }[]
+			key: string
+			ttlMs?: number
+			collect(account: VendorAccount, signal: AbortSignal): Promise<unknown>
+	  }
+)
+
 /** Common prefix + account name shared by every vendor's config account. */
 export type VendorAccount = {
 	readonly kind: string
@@ -50,6 +73,7 @@ export type Vendor = {
 	readonly prefix: string
 	/** Models this vendor brings along itself (none for catalog-backed vendors today). */
 	readonly models: readonly CatalogModel[]
+	readonly catalog?: CatalogSource | { kind: 'published' }
 	/** Turns one configured account of this vendor into a core `Provider`. */
 	provider(account: VendorAccount): Provider
 	/** Free readiness check used by `pica config.check`. */

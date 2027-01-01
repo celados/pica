@@ -7,7 +7,6 @@ import { describe, expect, it } from 'bun:test'
 
 import {
 	defaultCallUsd,
-	formatExternalPrice,
 	measureSupplement,
 	SUPPLEMENTED_ENDPOINTS,
 	supplementPricing,
@@ -523,19 +522,6 @@ describe('HappyWan, Gemini Omni Flash 1.2, Nano Banana 2.1, Seedream 5.5', () =>
 			{ meter: 'image', tier: 'input', quantity: 1 },
 		])
 	})
-
-	it('formats external unit prices cleanly', () => {
-		expect(
-			formatExternalPrice({ unitPrice: 0.04, unit: 'image', currency: 'USD' }),
-		).toBe('$0.04 / image')
-		expect(
-			formatExternalPrice({
-				unitPrice: 0.0005,
-				unit: '1000 tokens',
-				currency: 'USD',
-			}),
-		).toBe('$0.0005 / 1000 tokens')
-	})
 })
 
 describe('what one default call costs', () => {
@@ -546,7 +532,7 @@ describe('what one default call costs', () => {
 		endpoint = 'acme/model',
 	) =>
 		defaultCallUsd({
-			endpoint,
+			id: `fal:${endpoint}`,
 			unitPrice,
 			unit,
 			inputSchema: {

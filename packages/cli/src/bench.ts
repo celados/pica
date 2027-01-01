@@ -17,15 +17,15 @@ import type { Attempt } from './ledger/ledger.ts'
 import type { Outcome, Stop } from './run/executor.ts'
 import type { Vendor, VendorAccount } from './vendors/vendor.ts'
 
-import { catalogDbPath, maybeSpawnBackgroundRefresh } from './catalog/cache.ts'
+import { maybeSpawnBackgroundRefresh } from './catalog/cache.ts'
 import { lookupCatalogModel } from './catalog/db.ts'
-import { hasExtensionModels, openCatalog } from './catalog/merged.ts'
+import { catalogSessions } from './catalog/merged.ts'
 import { ConfigError } from './config/define.ts'
 import { loadConfig } from './config/load.ts'
 import { LocalFiles } from './files/local.ts'
 import { R2Storage } from './files/r2.ts'
 import { Ledger } from './ledger/ledger.ts'
-import { cacheDir, dataDir } from './paths.ts'
+import { dataDir } from './paths.ts'
 import { Run } from './run/executor.ts'
 import { machine } from './run/machine.ts'
 import { mask, readSecret } from './secrets.ts'
@@ -124,7 +124,7 @@ export type Bench = {
 	run(options?: { runId?: string; onAttempt?: (attempt: Attempt) => void }): Run
 	/** Refuses what the model would, before anything is recorded or paid. */
 	validate(request: JobRequest, signal: AbortSignal): Promise<void>
-	/** Releases any per-command derived catalog copy. */
+	/** Releases cached model lookups for this command. */
 	close?(): void
 }
 
@@ -149,25 +149,27 @@ export async function openBench(cwd: string): Promise<Bench> {
 	const storage = storageOf(config)
 	const providers = providersOf(config, vendors)
 	const rates = usdPerCreditByVendor(config.providers, vendors)
-	// Collecting what was paid for must not depend on a catalog download; a new
-	// request opens it again in `validate` and says why it cannot.
-	let catalogSession: CatalogSession | null = hasExtensionModels(vendors)
-		? await openCatalog({ vendors, rates }).catch(() => null)
-		: null
-	const getCatalog = async (): Promise<CatalogSession> => {
-		catalogSession ??= await openCatalog({ vendors, rates })
-		return catalogSession
-	}
+	const sessions = catalogSessions({
+		vendors,
+		rates,
+		accounts: config.providers,
+	})
 	const schemaCache = new Map<string, CatalogModelRecord>()
+	const validateModel = async (request: JobRequest) => {
+		const record =
+			schemaCache.get(request.model) ??
+			(await describeModel(
+				providers,
+				request.model,
+				vendors,
+				await sessions.open(request.model),
+			))
+		validateInput(record.model, request.input)
+		schemaCache.set(request.model, record)
+	}
 	const catalogSchema = (id: string) => {
-		let record = schemaCache.get(id) ?? null
-		if (!record) {
-			const dbPath = catalogSession?.dbPath ?? catalogDbPath(cacheDir())
-			if (dbPath === null) return null
-			record = lookupCatalogModel(dbPath, id)
-			if (!record) return null
-			schemaCache.set(id, record)
-		}
+		const record = schemaCache.get(id)
+		if (!record) return null
 		const listPrice = listPriceOf(record)
 		return {
 			inputSchema: record.model.inputSchema,
@@ -198,19 +200,12 @@ export async function openBench(cwd: string): Promise<Bench> {
 				},
 				allowUnpriced: new Set(config.budget.allowUnpriced),
 				deadline: Date.now() + waitMs(),
+				beforePrepare: validateModel,
 				catalogSchema,
 				...(options?.onAttempt ? { onAttempt: options.onAttempt } : {}),
 			}),
 		validate: async (request) => {
-			const session = await getCatalog()
-			const record = await describeModel(
-				providers,
-				request.model,
-				vendors,
-				session,
-			)
-			schemaCache.set(request.model, record)
-			validateInput(record.model, request.input)
+			await validateModel(request)
 			await requireCredentials(
 				config.providers,
 				request.model.split(':')[0]!,
@@ -218,7 +213,7 @@ export async function openBench(cwd: string): Promise<Bench> {
 			)
 		},
 		close: () => {
-			catalogSession?.close()
+			sessions.close()
 		},
 	}
 }
@@ -260,13 +255,14 @@ export async function describeModel(
 
 	let record = lookupCatalogModel(session.dbPath, id)
 	if (!record) {
-		const refreshed = await session.refreshForMissing()
+		const refreshed = await session.refreshForMissing([id])
 		if (refreshed.updated) {
 			record = lookupCatalogModel(session.dbPath, id)
 		}
 	}
 	if (record) {
-		maybeSpawnBackgroundRefresh({ cacheDir: session.cacheDir })
+		if (session.publicCatalog)
+			maybeSpawnBackgroundRefresh({ cacheDir: session.cacheDir })
 		return record
 	}
 

@@ -2,19 +2,13 @@ import type { CatalogModel, CatalogSnapshot } from '@celados/pica-core/catalog'
 
 import { afterAll, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import {
-	existsSync,
-	mkdtempSync,
-	readdirSync,
-	rmSync,
-	writeFileSync,
-} from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { buildCatalogDbFile, writeCacheState } from '../src/catalog/cache.ts'
 import { executeQuery } from '../src/catalog/db.ts'
-import { cleanupOrphanDerived, openCatalog } from '../src/catalog/merged.ts'
+import { openCatalog } from '../src/catalog/merged.ts'
 import { higgsfield, vendorsOfConfig } from '../src/config/define.ts'
 import { defineProvider } from '../src/extension/define.ts'
 import { BUILTIN_VENDORS } from '../src/vendors/builtins.ts'
@@ -205,8 +199,8 @@ function seedCache(snapshot: CatalogSnapshot = BASE_SNAPSHOT) {
 const derivedFilesIn = (dir: string) =>
 	readdirSync(dir).filter((name) => name.startsWith('derived-'))
 
-describe('merged catalog (step 4)', () => {
-	test('without extensions nothing is copied; with extensions a derived copy is created, used, and deleted even on error', async () => {
+describe('merged catalog', () => {
+	test('without extensions nothing is copied; with extensions the same immutable view is reused across commands', async () => {
 		const { cacheDir, baseDbPath } = seedCache()
 
 		// Without extensions: zero copy
@@ -221,7 +215,6 @@ describe('merged catalog (step 4)', () => {
 		noExt.close()
 		expect(existsSync(baseDbPath)).toBe(true)
 
-		// With extensions: copy is created, used, and removed on close
 		const acc = tripo({ apiKey: 'env:K', usdPerCredit: 0.01 })
 		const vendors = vendorsOfConfig({ providers: [acc] }, BUILTIN_VENDORS)
 		const rates = usdPerCreditByVendor([acc], vendors)
@@ -229,12 +222,13 @@ describe('merged catalog (step 4)', () => {
 		const withExt = await openCatalog({ vendors, rates, cacheDir })
 		expect(withExt.derived).toBe(true)
 		expect(withExt.dbPath).not.toBe(baseDbPath)
-		expect(derivedFilesIn(cacheDir)).toHaveLength(1)
+		const again = await openCatalog({ vendors, rates, cacheDir })
+		expect(again.dbPath).toBe(withExt.dbPath)
+		again.close()
 		withExt.close()
 		expect(derivedFilesIn(cacheDir)).toEqual([])
 		expect(existsSync(baseDbPath)).toBe(true)
 
-		// After a query error (SQL_ERROR or MODEL_NOT_FOUND), the copy is still removed
 		await expect(
 			executeQuery('SELECT * FROM nonexistent_table', {
 				...catalogTestOptions({ cacheDir, skipBackgroundRefresh: true }),
@@ -256,19 +250,6 @@ describe('merged catalog (step 4)', () => {
 			}),
 		).rejects.toThrow()
 		expect(derivedFilesIn(cacheDir)).toEqual([])
-	})
-
-	test('orphan cleanup removes files from dead PIDs without touching live PIDs', () => {
-		const { cacheDir } = seedCache()
-		const deadFile = join(cacheDir, 'derived-999999999-deadbeef.db')
-		const liveFile = join(cacheDir, `derived-${process.pid}-cafebabe.db`)
-		writeFileSync(deadFile, 'orphan')
-		writeFileSync(liveFile, 'in-use')
-
-		cleanupOrphanDerived(cacheDir)
-		expect(existsSync(deadFile)).toBe(false)
-		expect(existsSync(liveFile)).toBe(true)
-		rmSync(liveFile, { force: true })
 	})
 
 	test('prices use the first account rate, default_usd respects default-call & zero rules, and FTS5 ranks extensions with built-ins', async () => {
@@ -480,83 +461,5 @@ describe('merged catalog (step 4)', () => {
 		} finally {
 			void srv.stop(true)
 		}
-	})
-
-	test('SIGINT deletes the derived copy before exiting', async () => {
-		const { cacheDir } = seedCache()
-		const scriptPath = join(tempDir, 'sigint-holder.ts')
-		const mergedPath = new URL('../src/catalog/merged.ts', import.meta.url)
-			.pathname
-		const definePath = new URL('../src/extension/define.ts', import.meta.url)
-			.pathname
-		const configPath = new URL('../src/config/define.ts', import.meta.url)
-			.pathname
-		const builtinsPath = new URL('../src/vendors/builtins.ts', import.meta.url)
-			.pathname
-		const vendorPath = new URL('../src/vendors/vendor.ts', import.meta.url)
-			.pathname
-		writeFileSync(
-			scriptPath,
-			`
-import { openCatalog } from ${JSON.stringify(mergedPath)}
-import { defineProvider } from ${JSON.stringify(definePath)}
-import { vendorsOfConfig } from ${JSON.stringify(configPath)}
-import { BUILTIN_VENDORS } from ${JSON.stringify(builtinsPath)}
-import { usdPerCreditByVendor } from ${JSON.stringify(vendorPath)}
-
-const p = defineProvider({
-	prefix: 'sig',
-	name: 'Sig',
-	settings: { apiKey: 'secret' },
-	baseUrl: 'https://sig.example',
-	headers: ({ apiKey }) => ({ authorization: 'Bearer ' + apiKey }),
-	models: [
-		{
-			id: 'm',
-			name: 'M',
-			description: 'test',
-			task: 'text-to-image',
-			input: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
-			example: { prompt: 'hi' },
-			price: () => ({ credits: 1, bound: 'exact' }),
-		},
-	],
-	submit: ({ model, input }) => ({ path: '/s/' + model, json: input }),
-	answer: () => undefined,
-	poll: async () => ({ kind: 'waiting' }),
-})
-const acc = p({ apiKey: 'env:K', usdPerCredit: 0.01 })
-const vendors = vendorsOfConfig({ providers: [acc] }, BUILTIN_VENDORS)
-const rates = usdPerCreditByVendor([acc], vendors)
-const session = await openCatalog({
-	cacheDir: ${JSON.stringify(cacheDir)},
-	offline: true,
-	skipBackgroundRefresh: true,
-	vendors,
-	rates,
-})
-console.log(session.dbPath)
-setInterval(() => {}, 1000)
-`,
-		)
-
-		const proc = Bun.spawn([process.execPath, scriptPath], {
-			stdout: 'pipe',
-			stderr: 'pipe',
-		})
-		const reader = proc.stdout.getReader()
-		const chunk = await reader.read()
-		reader.releaseLock()
-		const dbPath = new TextDecoder().decode(chunk.value).trim()
-		if (dbPath.length === 0) {
-			const stderr = await new Response(proc.stderr).text()
-			throw new Error(`sigint-holder exited early: ${stderr}`)
-		}
-		expect(existsSync(dbPath)).toBe(true)
-
-		proc.kill('SIGINT')
-		await proc.exited
-		expect(existsSync(dbPath)).toBe(false)
-		expect(derivedFilesIn(cacheDir)).toEqual([])
 	})
 })

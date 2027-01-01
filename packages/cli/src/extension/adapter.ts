@@ -37,11 +37,13 @@ import type {
 	ValidatedExtensionDef,
 } from './shared.ts'
 
+import { catalogEntries, validExample } from './catalog.ts'
 import { ExtensionAuthorError } from './errors.ts'
 import {
 	balanceHttpRaw,
 	checkHttpAccount,
 	pollHttpRaw,
+	readHttp,
 	recoverHttp,
 	resolveSettings,
 	submitHttp,
@@ -54,7 +56,12 @@ import {
 	submitMcp,
 } from './mcp.ts'
 import { isOutputMark } from './output.ts'
-import { formatSelfCheckFailure, runExtensionSelfCheck } from './self-check.ts'
+import {
+	checkModelSchema,
+	collectOutputUriPaths,
+	formatSelfCheckFailure,
+	runExtensionSelfCheck,
+} from './self-check.ts'
 import {
 	abortIfNeeded,
 	isNonNegativeFinite,
@@ -226,19 +233,62 @@ function sourceUrlOf(def: ValidatedExtensionDef): string {
 	return def.transport === 'http' ? def.baseUrl : def.mcp.url
 }
 
-function buildPreparedPrice(args: {
+function fileFactsOf(
+	files: ProviderRequest['files'],
+): Record<string, ExtensionFileFacts> {
+	const result: Record<string, ExtensionFileFacts> = {}
+	for (const [key, facts] of Object.entries(files)) {
+		result[key] = {
+			sha256: facts.sha256,
+			mediaType: facts.contentType,
+			bytes: facts.size,
+			...(facts.width !== undefined ? { width: facts.width } : {}),
+			...(facts.height !== undefined ? { height: facts.height } : {}),
+			...(facts.durationSeconds !== undefined
+				? { durationSec: facts.durationSeconds }
+				: {}),
+		}
+	}
+	return result
+}
+
+async function buildPreparedPrice(args: {
 	def: ValidatedExtensionDef
-	model: ExtensionModelDef
+	model: ExtensionModelDef | undefined
 	account: ExtensionAccountData
 	request: ProviderRequest
-}): Prepared['price'] {
-	const { def, model, account, request } = args
-	if (!model.price) return null
+	signal: AbortSignal
+}): Promise<Prepared['price']> {
+	const { def, model, account, request, signal } = args
 	let raw: unknown
-	try {
-		raw = model.price({ input: request.input, files: request.files })
-	} catch {
-		return null
+	if (def.transport === 'http' && def.quote) {
+		const quote = def.quote
+		raw = await readHttp({
+			def,
+			account,
+			signal,
+			where: 'quote()',
+			read: (ctx) =>
+				quote(
+					structuredClone({
+						model: request.model,
+						input: request.input,
+						files: fileFactsOf(request.files),
+						listPrice: request.listPrice ?? null,
+					}),
+					ctx,
+				),
+		})
+	} else {
+		if (!model?.price) return null
+		try {
+			raw = model.price({
+				input: request.input,
+				files: fileFactsOf(request.files),
+			})
+		} catch {
+			return null
+		}
 	}
 	const validated = validatePriceResult(raw)
 	if (!validated.ok) return null
@@ -248,7 +298,7 @@ function buildPreparedPrice(args: {
 	if ('credits' in price) {
 		if (account.usdPerCredit === undefined) return null
 		const rateCard: RateCard = {
-			version: `${def.prefix}:${model.id}:extension`,
+			version: `${def.prefix}:${request.model}:extension`,
 			source: { provider: def.prefix, url, verifiedAt: 'extension' },
 			baseUsd: 0,
 			rates: [{ meter: 'credit', unitUsd: account.usdPerCredit }],
@@ -263,7 +313,7 @@ function buildPreparedPrice(args: {
 	}
 
 	const rateCard: RateCard = {
-		version: `${def.prefix}:${model.id}:extension`,
+		version: `${def.prefix}:${request.model}:extension`,
 		source: { provider: def.prefix, url, verifiedAt: 'extension' },
 		baseUsd: 0,
 		rates: [{ meter: 'request', unitUsd: price.usd }],
@@ -329,6 +379,7 @@ function isDefaultCallExample(
 function buildCatalogModel(
 	prefix: string,
 	model: ExtensionModelDef,
+	canQuote: boolean,
 ): CatalogModel {
 	const task = normalizeTask(model.task)
 	const fields = [
@@ -362,10 +413,10 @@ function buildCatalogModel(
 		category: null,
 		takes,
 		makes,
-		unitPrice: null,
-		unit: null,
+		unitPrice: model.unitPrice ?? null,
+		unit: model.unit ?? null,
 		defaultCredits,
-		quotable,
+		quotable: canQuote || quotable,
 		popularityRank: null,
 		releasedAt: null,
 		updatedAt: null,
@@ -475,11 +526,60 @@ function parseBalanceResult(prefix: string, raw: unknown): Balance {
 	return { kind: 'ok', usd, credits, plan }
 }
 
+function extensionCatalog(
+	def: ValidatedExtensionDef,
+	asAccount: (account: VendorAccount) => ExtensionAccountData,
+): Vendor['catalog'] {
+	if (def.transport !== 'http' || !def.catalog) return undefined
+	const source = def.catalog
+	const quotable = Boolean(def.quote)
+	const common = {
+		baseUrl: def.baseUrl,
+		label: def.label,
+		quotable,
+		parse: (raw: unknown, report?: (message: string) => void) =>
+			catalogEntries({
+				label: def.label,
+				raw,
+				prefix: def.prefix,
+				report,
+				build: (model) => buildCatalogModel(def.prefix, model, quotable),
+			}),
+	}
+	if ('file' in source) return { kind: 'file', ...source, ...common }
+	if ('url' in source) return { kind: 'url', ...source, ...common }
+	return {
+		kind: 'collect',
+		entries: (raw, report) =>
+			catalogEntries({
+				label: def.label,
+				raw,
+				report,
+				prefix: def.prefix,
+				build: (entry) => entry,
+			}),
+		...common,
+		key: source.key,
+		ttlMs: source.ttlMs,
+		collect: (raw, signal) =>
+			readHttp({
+				def,
+				account: asAccount(raw),
+				signal,
+				where: 'catalog.collect()',
+				read: source.collect,
+			}),
+	}
+}
+
 function createExtensionProvider(
 	def: ValidatedExtensionDef,
 	account: ExtensionAccountData,
 	modelById: ReadonlyMap<string, ExtensionModelDef>,
-	ensureSelfChecked: () => Promise<void>,
+	checkBeforeSend: (
+		id: string,
+		catalogUris?: readonly string[],
+	) => Promise<void>,
 	mcpOverrides?: McpTransportOverrides,
 ): Provider {
 	const id = `${def.prefix}:${account.account}`
@@ -509,14 +609,38 @@ function createExtensionProvider(
 		id,
 		prefix: def.prefix,
 		recover,
-		async prepare(request) {
+		async prepare(request, signal) {
 			const model = modelById.get(request.model)
-			if (!model) {
+			let catalogUris: string[] | undefined
+			if (def.transport === 'http' && def.catalog) {
+				if (!request.inputSchema)
+					throw new ExtensionAuthorError(
+						`Missing catalog schema for ${def.prefix}:${request.model}.`,
+					)
+				const errors = checkModelSchema(
+					{ id: request.model, input: request.inputSchema },
+					def.label,
+				)
+				if (errors.length > 0) throw new ExtensionAuthorError(errors.join(' '))
+				catalogUris = [
+					...collectOutputUriPaths([{ output: request.outputSchema }]),
+				]
+			} else if (!model) {
 				throw new Error(`Unknown ${def.prefix} model "${request.model}".`)
 			}
-			const price = buildPreparedPrice({ def, model, account, request })
+			const price = await buildPreparedPrice({
+				def,
+				model,
+				account,
+				request,
+				signal,
+			})
 			return {
-				request: { model: request.model, input: request.input },
+				request: {
+					model: request.model,
+					input: request.input,
+					...(catalogUris ? { catalogUris } : {}),
+				},
 				price,
 			}
 		},
@@ -536,6 +660,16 @@ function createExtensionProvider(
 		async submit(prepared, turn: SubmitTurn) {
 			abortIfNeeded(turn.signal)
 			const { model, input } = parsePrepared(prepared)
+			const uris = prepared.catalogUris
+			const ensureSelfChecked = () =>
+				checkBeforeSend(
+					model,
+					def.transport === 'http' && def.catalog
+						? Array.isArray(uris)
+							? uris.filter((uri): uri is string => typeof uri === 'string')
+							: []
+						: undefined,
+				)
 
 			// Caller must never set the attempt label field.
 			if (
@@ -638,20 +772,42 @@ export function createExtensionVendor(
 	asAccount: (account: VendorAccount) => ExtensionAccountData,
 	mcpOverrides?: McpTransportOverrides,
 ): Vendor {
-	const modelById = new Map(def.models.map((m) => [m.id, m]))
-	const catalogModels = def.models.map((m) => buildCatalogModel(def.prefix, m))
+	const modelById = new Map(
+		def.models.map((model) => [
+			model.id,
+			model.example && !validExample(model.input, model.example)
+				? { ...model, example: undefined }
+				: model,
+		]),
+	)
+	const canQuote = def.transport === 'http' && Boolean(def.quote)
+	const catalogModels = Array.from(modelById.values(), (m) =>
+		buildCatalogModel(def.prefix, m, canQuote),
+	)
+	const catalog = extensionCatalog(def, asAccount)
 	const secretKeys = Object.entries(def.settings)
 		.filter(([, kind]) => kind === 'secret')
 		.map(([key]) => key)
 
-	let selfCheckPassed = false
-	const ensureSelfChecked = async (): Promise<void> => {
-		if (selfCheckPassed) return
-		const report = await runExtensionSelfCheck(def)
+	const checked = new Set<string>()
+	const ensureSelfChecked = async (
+		id: string,
+		catalogUris?: readonly string[],
+	): Promise<void> => {
+		const key = catalog ? JSON.stringify(catalogUris) : id
+		if (checked.has(key)) return
+		const model = modelById.get(id)
+		const report = await runExtensionSelfCheck(
+			{
+				...def,
+				models: model ? [model] : [],
+			},
+			catalogUris,
+		)
 		if (!report.ok) {
 			throw new ExtensionAuthorError(formatSelfCheckFailure(def.prefix, report))
 		}
-		selfCheckPassed = true
+		checked.add(key)
 	}
 
 	const makeProvider = (raw: VendorAccount) =>
@@ -697,6 +853,7 @@ export function createExtensionVendor(
 	return {
 		prefix: def.prefix,
 		models: catalogModels,
+		...(catalog ? { catalog } : {}),
 		provider: makeProvider,
 		async check(raw, signal): Promise<VendorCheckEntry> {
 			const account = asAccount(raw)
@@ -718,6 +875,14 @@ export function createExtensionVendor(
 		},
 		offlineCredentials,
 		async explainUnpriced(context) {
+			if (canQuote)
+				return {
+					reason: context.accounts.some(
+						(a) => asAccount(a).usdPerCredit !== undefined,
+					)
+						? 'provider could not price this request'
+						: 'provider could not price this request. For credit-based quotes, set usdPerCredit in pica.config.ts',
+				}
 			const model = modelById.get(context.model)
 			if (!model?.price) {
 				return {

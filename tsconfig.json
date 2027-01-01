@@ -1,11 +1,15 @@
 {
 	"extends": "@celados/harness/tsconfig/bun.json",
 	"compilerOptions": {
+		"paths": {
+			"@celados/pica/extension": ["./packages/cli/src/docs/extension.d.ts"]
+		},
 		"noUncheckedIndexedAccess": true,
 		"noFallthroughCasesInSwitch": true
 	},
 	"exclude": ["packages/live/src/**/*"],
 	"include": [
+		"examples/**/*",
 		"packages/*/src/**/*",
 		"packages/*/test/**/*",
 		"packages/cli/vite.config.ts",

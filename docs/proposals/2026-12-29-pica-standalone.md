@@ -384,11 +384,12 @@ type Job<Response> = {
 - 目录表（含 `spec(id)`）与账本表按 SQL 实际引用惰性加载：只查账本时不打开目录也不联网；查目录时返回附 `snapshot_at`。
 - `pica query --help` 直接列出全部视图、列说明、`spec(id)` 与检索示例；常见报错（未知列、未知表、FTS5 语法）附直接可改写的提示。
 
-目录不再随 CLI 打包，而是由独立私有包 `packages/catalog`（不进 CLI bundle）在 CI 预构建并发布到 Cloudflare R2（`https://static.celados.com/pica/catalog/v1/`）：`fal` 每小时刷新，`hf` 每 6 小时经专用账号的 MCP over HTTP 客户端刷新（OAuth 令牌以 AES-GCM 加密存在独立私有 R2 桶，先读后刷新再条件写回，CLI 自身继续走 `mcpx`）：
+内置厂商的公共目录由站点包各自采集，独立私有包 `packages/catalog`（不进 CLI bundle）在 CI 编排并发布到 Cloudflare R2（`https://static.celados.com/pica/catalog/v1/`）：`fal` 每小时刷新，`hf` 每 6 小时经专用账号的 MCP over HTTP 客户端刷新（OAuth 令牌以 AES-GCM 加密存在独立私有 R2 桶，先读后刷新再条件写回，CLI 自身继续走 `mcpx`）：
 
+- **公共目录只是一个来源**。HTTP 扩展能用本地文件、团队托管或自行采集的目录。`catalog.export` 运行指定扩展的免费采集器，原子写出本地 JSON；分发由作者负责。查询合并各站，执行按前缀加载；来源失效不会阻止其他站点工作。详见[扩展契约](2026-12-30-provider-extensions.md#5-目录和执行)。
 - **契约与版本**：单份高压缩 zstd JSON（`<sha256>.json.zst`，不可变，含全量 `inputSchema`/`outputSchema`），末尾用条件 PUT（`If-Match`）更新 `latest.json`（`no-cache`，`{ format: 1, sha256, size, generatedAt, url, models }`）。格式号在路径中：向 v1 增加可选字段保持兼容，旧 CLI 忽略未知字段；破坏性变更发往 `v2/`，旧 `v1/` 保留不动，旧 CLI 仍可在逐渐变旧的数据上继续工作，并在 `snapshot_at` 看到时效。边界解析器与类型在 `packages/core/src/catalog.ts`，损坏或格式不符的包会被拒绝并保留本机旧版。
 - **本机缓存**：放在可随时删除的 `$XDG_CACHE_HOME/pica`。首次使用目录时同步下载并向 stderr 打印一行提示（离线则明确报错说明原因）；之后直接读本机 SQLite 缓存。文件名带 CLI 自己的表版本号，新 CLI 升级表结构时直接从本地已有的 `package.json.zst` 重建表，无需重新下载。距上次检查超过 1 小时后，由同一二进制的后台分离进程静默检查 `latest.json`，哈希变化时下载校验、建成一份新文件名的库，最新的那份即为当前库，绝不覆盖正在被读的旧库（macOS 上库文件被替换后，已打开它的进程会一直报 `disk I/O error`），旧库被接替满一小时后清理（单机单实例、遇杀可接管、失败退避、可用 `PICA_NO_REFRESH=1`/`PICA_OFFLINE=1` 关闭，读进程永不被阻塞也不见半份文件）。
-- **`spec(id)` 与 `generate`**：均直接读本机目录，不需要 key、账号或向厂商查 schema；遇到本机不存在的 id 时最多每分钟同步检查一次 `latest.json`。付费提交前仍实时向厂商询价。
+- **`spec(id)` 与 `generate`**：内置站点均直接读本机目录，不需要 key、账号或向厂商查 schema；遇到本机不存在的 id 时最多每分钟同步检查一次 `latest.json`。付费提交前仍实时向厂商询价。
 
 查询读的是账本的内存副本与只读目录副本，怎么写都改不到账本。视图是明确挑选的列，不含 `wire`、`ticket`、`draft` 和 `source_url`，因为里面可能有仍然有效的签名地址。
 
@@ -416,7 +417,7 @@ type Job<Response> = {
    - 验收：两个模型家族的 agent 零知识完成同一任务书；R2 与 fs 跑同一套存储契约测试。
    - 验收结果（2026-12-30）：GPT 与 Gemini 系各一个 agent 只凭 CLI 自带说明做完，分别花 $0.009 和 $0.043；重跑不再付费，文件不变。
    - fal 的查价接口每个 key 约每分钟十次。实时价读不到时立刻用目录里的单价，报价标为 `estimate`；key 被拒仍然报错。
-   - fal 会把已停用的模型继续列为可用（如 `fal-ai/sana`），靠 `packages/catalog` 里一张带日期的排除表剔除；已公布下线日期的看 `retires_at` 和 `replacement`，过期即从目录消失。
+   - fal 会把已停用的模型继续列为可用（如 `fal-ai/sana`），靠 `packages/fal/src/catalog.ts` 里一张带日期的排除表剔除；已公布下线日期的看 `retires_at` 和 `replacement`，过期即从目录消失。
 4. **Higgsfield（已完成）**：写作 `hf:<model>`，`higgsfield({ account, usdPerCredit })`，两个账号都用上（§6 的换账号规则）。
    - **经 `mcpx` 调用**，它已经持有两个账号的授权，每次调用都指定账号；Pica 不自己做 OAuth。调用层可替换，以后能换成直连。
    - `generate_{image,video,audio,3d}` 只是提交通道，真正的模型在 `params.model`；按模型的输出类型选工具，签名取自 `models_explore`。`*_batch` 不用：每个任务要有自己的身份和花费。

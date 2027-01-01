@@ -68,6 +68,9 @@ pica query --sql "SELECT id, prompt, cost_usd FROM jobs"
   `pica config.init` finds it.
 - **Any other**: one TypeScript file you write, over HTTP or an MCP server. `pica @doc.peek
   extension.md` has an example, and `pica config.check "{ offline: true }"` tests it.
+  For a changing HTTP catalog, [the WaveSpeed example](examples/wavespeed) shows how
+  to list models with your own key, quote a request and deliver the result. You can
+  also publish the model list as JSON on disk or on your own server.
 
 `pica config.init` writes a `pica.config.ts` for accounts, limits and folders, and for a
 second copy of your files in your own R2 bucket. `pica @doc.list` lists all the guides.
@@ -79,9 +82,9 @@ second copy of your files in your own R2 bucket. `pica @doc.list` lists all the 
   pricing, media probing, and the `Provider` and `Storage` contracts. Pure functions over
   Web APIs.
 - [`packages/fal`](packages/fal), [`packages/higgsfield`](packages/higgsfield): the two
-  built-in providers. [`packages/mcpx`](packages/mcpx): paid calls through `mcpx`.
+  built-in providers, each with separate runtime and catalog entry points. [`packages/mcpx`](packages/mcpx): paid calls through `mcpx`.
 - [`packages/live`](packages/live): the review page.
-- [`packages/catalog`](packages/catalog): collects the model catalog in CI and publishes it.
+- [`packages/catalog`](packages/catalog): runs the built-in collectors in CI and publishes the public snapshot.
 - [`packages/testkit`](packages/testkit): simulated vendors, and the contract every
   provider passes.
 
