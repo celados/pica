@@ -44,11 +44,13 @@ afterEach(() => {
 /** A desk whose page and whose answers to edits arrive when the test says so. */
 function open() {
 	const answers: ((status: number) => void)[] = []
+	const edits: unknown[] = []
 	globalThis.fetch = Object.assign(
-		() =>
-			new Promise<Response>((resolve) =>
-				answers.push((status) => resolve(new Response(null, { status }))),
-			),
+		(_: unknown, init?: RequestInit) =>
+			new Promise<Response>((resolve) => {
+				edits.push(JSON.parse(init?.body as string))
+				answers.push((status) => resolve(new Response(null, { status })))
+			}),
 		{ preconnect: fetching.preconnect },
 	)
 	const [current, push] = createSignal(page(0))
@@ -59,11 +61,13 @@ function open() {
 		return {
 			desk,
 			shown,
+			edits,
 			push(next: Snapshot) {
 				push(next)
 				flush()
 			},
 			async answer(status: number) {
+				await Bun.sleep(0)
 				answers.shift()!(status)
 				await Bun.sleep(0)
 				flush()
@@ -88,8 +92,88 @@ test('a refused edit does not stay on the page', async () => {
 	desk.change(target, { note: 'brighter' })
 	push(page(1, { verdict: 'pick' }))
 	expect(shown()?.note).toBe('brighter')
+	// The page keeps moving under the edits on their way.
+	expect(desk.marks()).toHaveLength(1)
 	await answer(204)
 	await answer(409)
 	expect(desk.error()).not.toBe('')
 	expect(shown()).toMatchObject({ verdict: 'pick', note: null })
+})
+
+test('an edit shows at once and stays until the page has it', async () => {
+	const { desk, shown, push, answer } = open()
+	desk.toggle(target, 'pick')
+	expect(shown()?.verdict).toBe('pick')
+	// The answer may overtake the page: they use separate connections.
+	await answer(204)
+	expect(shown()?.verdict).toBe('pick')
+	push(page(1, { verdict: 'pick' }))
+	await Bun.sleep(0)
+	push(page(2, { verdict: 'drop' }))
+	expect(shown()?.verdict).toBe('drop')
+})
+
+test('a refusal takes back what was drawn, and the next edit clears it', async () => {
+	const { desk, shown, push, answer } = open()
+	desk.toggle(target, 'pick')
+	await answer(500)
+	expect(shown()).toBeUndefined()
+	expect(desk.error()).toBe('Not saved. Try again.')
+	desk.toggle(target, 'drop')
+	expect(desk.error()).toBe('')
+	push(page(1, { verdict: 'drop' }))
+	await answer(204)
+	expect(desk.error()).toBe('')
+	expect(shown()?.verdict).toBe('drop')
+})
+
+test('edits in one tick build on each other and count revisions up', async () => {
+	const { desk, edits, answer } = open()
+	desk.change(target, { note: 'brighter' })
+	desk.toggle(target, 'pick')
+	await Bun.sleep(0)
+	expect(edits).toHaveLength(1)
+	await answer(204)
+	expect(edits).toEqual([
+		{ kind: 'mark', ...target, verdict: null, note: 'brighter', revision: 0 },
+		{ kind: 'mark', ...target, verdict: 'pick', note: 'brighter', revision: 1 },
+	])
+	await answer(409)
+})
+
+test('a refusal refuses what waits behind it', async () => {
+	const { desk, edits, shown, answer } = open()
+	desk.toggle(target, 'pick')
+	desk.change(target, { note: 'brighter' })
+	await answer(409)
+	expect(edits).toHaveLength(1)
+	expect(shown()).toBeUndefined()
+	expect(desk.error()).toBe('Page changed. Check and retry.')
+})
+
+test('an edit made before the page shows the last one is not refused for it', async () => {
+	const { desk, edits, answer } = open()
+	desk.toggle(target, 'pick')
+	await answer(204)
+	desk.change(target, { note: 'brighter' })
+	await Bun.sleep(0)
+	expect(edits[1]).toMatchObject({
+		verdict: 'pick',
+		note: 'brighter',
+		revision: 1,
+	})
+	await answer(204)
+})
+
+test('an edit made while others are on their way waits its turn', async () => {
+	const { desk, edits, answer } = open()
+	desk.toggle(target, 'pick')
+	desk.change(target, { note: 'brighter' })
+	await answer(204)
+	desk.toggle(target, 'drop')
+	await Bun.sleep(0)
+	expect(edits).toHaveLength(2)
+	await answer(204)
+	expect(edits[2]).toMatchObject({ verdict: 'drop', revision: 2 })
+	await answer(204)
 })
