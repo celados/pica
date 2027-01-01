@@ -11,7 +11,7 @@ import type {
 
 import { filesOf, isFileRef, replaceValues } from '@celados/pica-core/file'
 import { isRecord } from '@celados/pica-core/pointer'
-import { costNanoUsd, externalMeasure } from '@celados/pica-core/pricing'
+import { costNanoUsd } from '@celados/pica-core/pricing'
 
 import {
 	bytesToBase64,
@@ -36,6 +36,7 @@ import {
 	unitPriceQuote,
 	type ReadPrice,
 } from './pricing.ts'
+import { externalMeasure } from './unit-pricing.ts'
 
 const PRICE_CACHE_TTL_MS = 5 * 60_000
 const SIGNED_URL_TTL_SECONDS = 24 * 60 * 60

@@ -90,6 +90,8 @@ type RunOptions = {
 	allowUnpriced: ReadonlySet<string>
 	/** When this run stops waiting, in `machine.now()` time. */
 	deadline: number
+	/** A resumed pre-send attempt may still need its model. Never required to collect a paid result. */
+	beforePrepare?: (request: JobRequest) => Promise<void>
 	/** Catalog schema/category lookup attached onto each `ProviderRequest`. */
 	catalogSchema?: (id: string) => {
 		inputSchema?: Record<string, unknown>
@@ -408,6 +410,7 @@ export class Run {
 				replaces,
 				reasonsOf(this.#refusalsOf(job.id)),
 			)
+		if (accounts.length) await this.#o.beforePrepare?.(request)
 		const failures = new Map<string, string>()
 		for (const provider of accounts)
 			try {
@@ -421,6 +424,13 @@ export class Run {
 				return { provider, prepared }
 			} catch (error) {
 				if (this.#over()) return this.#pending(job.id, replaces)
+				if (isAuthorError(error))
+					return this.#sealWith(
+						'EXTENSION_ERROR',
+						job.id,
+						replaces,
+						messageOf(error),
+					)
 				failures.set(provider.id, messageOf(error))
 			}
 		return failures.size === 0

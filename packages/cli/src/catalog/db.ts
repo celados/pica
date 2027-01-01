@@ -2,14 +2,14 @@ import type { Model } from '@celados/pica-core/types'
 
 import { domainError } from '@celados/argc'
 import { isRecord } from '@celados/pica-core/pointer'
+import { formatUnitPrice } from '@celados/pica-core/pricing'
 import { renderSpecs } from '@celados/pica-core/spec'
 import { normalizeTask } from '@celados/pica-core/types'
-import { formatExternalPrice } from '@celados/pica-fal/pricing'
 import { Database } from 'bun:sqlite'
 
 import type { LocalFiles } from '../files/local.ts'
 import type { Ledger } from '../ledger/ledger.ts'
-import type { Vendor } from '../vendors/vendor.ts'
+import type { Vendor, VendorAccount } from '../vendors/vendor.ts'
 
 import { insertReviews } from '../boards/table.ts'
 import { openViews } from '../ledger/views.ts'
@@ -72,20 +72,18 @@ function priceLabelOf(args: {
 	defaultCredits: number | null
 }): string | null {
 	if (args.unitPrice !== null && args.unit !== null) {
-		return formatExternalPrice({
+		return formatUnitPrice({
 			unitPrice: args.unitPrice,
 			unit: args.unit,
-			currency: 'USD',
 		})
 	}
 	if (args.defaultCredits !== null) {
 		return `${args.defaultCredits} credits`
 	}
 	if (args.defaultUsd !== null) {
-		return formatExternalPrice({
+		return formatUnitPrice({
 			unitPrice: args.defaultUsd,
 			unit: 'request',
-			currency: 'USD',
 		})
 	}
 	return null
@@ -337,6 +335,7 @@ type QueryResult = {
 }
 
 type ExecuteQueryOptions = {
+	accounts?: readonly VendorAccount[]
 	openLedgerAndFiles: () => { ledger: Ledger; files: LocalFiles }
 	/** Reads the configured accounts into the database; asked only when named. */
 	addAccounts: (db: Database) => Promise<void>
@@ -500,6 +499,8 @@ async function runQuery(
 				(await options.usdPerCredit?.()) ?? new Map<string, number>()
 			session = await openCatalog({
 				...options.catalog,
+				accounts: options.accounts,
+				namedIds: [...usage.namedModelIds, ...usage.specLiterals],
 				vendors,
 				rates,
 			})
@@ -510,7 +511,7 @@ async function runQuery(
 				...new Set([...usage.namedModelIds, ...usage.specLiterals]),
 			])
 			if (missing.length > 0) {
-				const check = await session.refreshForMissing()
+				const check = await session.refreshForMissing(missing)
 				if (check.error) {
 					const errNote = `Catalog check for ${missing.join(', ')} failed (${check.error}); queried local catalog instead.`
 					notice = notice ? `${notice} ${errNote}` : errNote
@@ -538,6 +539,8 @@ async function runQuery(
 				}
 			}
 
+			if (session.notice)
+				notice = [notice, session.notice].filter(Boolean).join(' ')
 			// Without extensions, nothing is copied on disk: apply the lightweight
 			// TEMP VIEW to both the query and `spec()` connections. With extensions,
 			// the derived copy already has `default_usd` baked into `models`.
@@ -560,6 +563,7 @@ async function runQuery(
 				snapshotAt = readSnapshotAt(db)
 			}
 
+			snapshotAt ??= session.generatedAt
 			if (usage.usesSpec) {
 				specHandle = attachSpecFunction(db, session.dbPath, tempViewRates)
 			}
@@ -574,7 +578,7 @@ async function runQuery(
 
 		if (
 			usage.usesCatalog &&
-			session &&
+			session?.publicCatalog &&
 			!options.catalog?.skipBackgroundRefresh
 		) {
 			maybeSpawnBackgroundRefresh({

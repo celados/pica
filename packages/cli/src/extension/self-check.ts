@@ -200,7 +200,10 @@ function isLikelyFileField(name: string, schema: Record<string, unknown>) {
 	return LIKELY_FILE_RE.test(name)
 }
 
-function checkModelSchema(model: ExtensionModelDef, label?: string) {
+export function checkModelSchema(
+	model: Pick<ExtensionModelDef, 'id' | 'input'>,
+	label?: string,
+) {
 	const errors: string[] = []
 	const props = isRecord(model.input.properties) ? model.input.properties : {}
 	const defined = Object.keys(props).join(', ') || 'none'
@@ -225,7 +228,9 @@ function checkModelSchema(model: ExtensionModelDef, label?: string) {
 	return errors
 }
 
-function collectOutputUriPaths(models: readonly ExtensionModelDef[]) {
+export function collectOutputUriPaths(
+	models: readonly Pick<ExtensionModelDef, 'output'>[],
+) {
 	const paths = new Set<string>()
 	const walk = (node: unknown, prefix: string) => {
 		if (!isRecord(node)) return
@@ -593,13 +598,16 @@ const rewriteHttpUrls = (value: unknown, seq = { n: 0 }): unknown =>
 function validatePollDoneValue(
 	value: Record<string, unknown>,
 	allowedUris: ReadonlySet<string>,
+	deferLinks = false,
 ):
-	| { ok: true; folded: ReturnType<typeof inspectPollData> }
+	| { ok: true; folded: ReturnType<typeof inspectPollData>; deferred?: true }
 	| { ok: false; error: string } {
 	const amtErr = checkAmounts(value, 'poll() (sample "done")')
 	if (amtErr) return { ok: false, error: amtErr }
 	const folded = inspectPollData(value.data, allowedUris)
 	if (folded.unmarked.length > 0) {
+		if (deferLinks && folded.urls.length > 0)
+			return { ok: true, folded, deferred: true }
 		const paths = folded.unmarked.map((p) => `"${p}"`).join(', ')
 		return {
 			ok: false,
@@ -640,6 +648,7 @@ function validatePollRefreshValue(
  */
 export async function runExtensionSelfCheck(
 	def: ValidatedExtensionDef,
+	catalogUris?: readonly string[],
 ): Promise<SelfCheckReport> {
 	const passed: string[] = []
 	const notChecked: string[] = []
@@ -739,7 +748,9 @@ export async function runExtensionSelfCheck(
 			skip(`model.${model.id}.submit`)
 			continue
 		}
-		const issues = validateSchema(model.input, model.example)
+		const issues = validateSchema(model.input, model.example, {
+			rejectUnknown: true,
+		})
 		record(
 			`model.${model.id}.example`,
 			issues.length > 0
@@ -768,7 +779,9 @@ export async function runExtensionSelfCheck(
 		"answer() kinds are 'accepted', 'rejected', 'busy', or 'account'"
 	const pollValid =
 		"poll() kinds are 'waiting', 'done', 'failed', or 'no_answer'"
-	const allowedUris = collectOutputUriPaths(def.models)
+	const allowedUris = catalogUris
+		? new Set(catalogUris)
+		: collectOutputUriPaths(def.models)
 
 	if (def.transport === 'http') {
 		const answerSamples = def.samples?.answer
@@ -853,8 +866,14 @@ export async function runExtensionSelfCheck(
 			let doneFold: ReturnType<typeof inspectPollData> | null = null
 			if (!res.ok) fail('poll.done', res.error)
 			else {
-				const checkDone = validatePollDoneValue(res.value, allowedUris)
+				// Offline config.check never fetches a catalog. The pre-send check has its URI declarations.
+				const checkDone = validatePollDoneValue(
+					res.value,
+					allowedUris,
+					def.catalog !== undefined && catalogUris === undefined,
+				)
 				if (!checkDone.ok) fail('poll.done', checkDone.error)
+				else if (checkDone.deferred) skip('poll.done')
 				else {
 					doneFold = checkDone.folded
 					pass('poll.done')

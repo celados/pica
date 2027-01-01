@@ -180,6 +180,36 @@ export type ExternalPrice = {
 	currency: string
 }
 
+export async function probeFalKey(
+	key: string,
+	options: RequestOptions,
+): Promise<
+	{ kind: 'ok' } | { kind: 'refused' | 'unavailable'; message: string }
+> {
+	try {
+		const get = options.fetch ?? fetch
+		const response = await get(
+			`${API_BASE}/models/pricing?endpoint_id=fal-ai/flux/schnell`,
+			{
+				headers: authHeaders(key),
+				signal: options.signal,
+				redirect: 'error',
+			},
+		)
+		if (response.ok) return { kind: 'ok' }
+		const text = await response.text().catch(() => '')
+		const detail = sanitizeError(detailOf(text), key)
+		const refused = response.status === 401 || response.status === 403
+		const reason = refused ? 'fal refused the key' : 'fal pricing read failed'
+		return {
+			kind: refused ? 'refused' : 'unavailable',
+			message: `${reason} (HTTP ${response.status})${detail ? `: ${detail}` : ''}`,
+		}
+	} catch (error) {
+		return { kind: 'unavailable', message: sanitizeError(error, key) }
+	}
+}
+
 /**
  * Queries fal's live pricing API (`GET /v1/models/pricing?endpoint_id=...`).
  * Returns `null` when no price exists for the endpoint.

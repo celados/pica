@@ -301,7 +301,10 @@ describe('Vendor abstraction with a third runtime vendor', () => {
 					cacheDir,
 					skipBackgroundRefresh: true,
 				}),
-				vendors: ALL_VENDORS,
+				vendors: [
+					...BUILTIN_VENDORS,
+					{ ...acmeVendor, models: [], catalog: { kind: 'published' } },
+				],
 				usdPerCredit: async () => rates,
 			},
 		)

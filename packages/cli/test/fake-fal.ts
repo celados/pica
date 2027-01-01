@@ -3,14 +3,13 @@
 // its request list, and the files it serves.
 import type { CatalogModel, CatalogSnapshot } from '@celados/pica-core/catalog'
 
+import { falModelToCatalog } from '@celados/pica-fal/catalog'
+import { higgsfieldModelToCatalog } from '@celados/pica-higgsfield/catalog'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { FakeS3 } from './fake-s3.ts'
-
-import { falModelToCatalog } from '../../catalog/src/fal.ts'
-import { higgsfieldModelToCatalog } from '../../catalog/src/higgsfield.ts'
 
 const PIXEL = readFileSync(join(import.meta.dir, 'pixel.png'))
 

@@ -5,6 +5,7 @@
 	"type": "module",
 	"sideEffects": false,
 	"exports": {
+		"./catalog": "./src/catalog.ts",
 		".": "./src/provider.ts",
 		"./client": "./src/client.ts",
 		"./delivery": "./src/delivery.ts",

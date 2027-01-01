@@ -14,6 +14,13 @@ and publishes it to Cloudflare R2 under
 `https://static.celados.com/pica/catalog/v1/`. Nothing in this package is
 imported by or bundled into `@celados/pica-cli`.
 
+The [collector registry](src/collectors.ts) supplies credentials, transports and
+progress reporting. Each provider exports its own free, incremental collector
+through a separate `./catalog` entry point (see [fal](../fal/src/catalog.ts)
+and [Higgsfield](../higgsfield/src/catalog.ts)). This host checks completeness
+and publishes the shared snapshot. A private provider can keep its catalog
+local or publish its own data without registering here.
+
 ## Package layout
 
 - `pica/catalog/v1/<sha256>.json.zst` — immutable zstd-compressed JSON snapshot
@@ -186,7 +193,7 @@ Both resolve automatically on the first succeeding run of their own workflow.
    - **fal 429 / 5xx during list or OpenAPI**: usually transient upstream rate
      limiting or outage. Trigger a manual dry-run (`gh workflow run catalog.yml -f dry_run=true`)
      or wait for the next hourly run; if fal lowered unauthenticated/keyed limits,
-     increase `paceMs` in `packages/catalog/src/fal.ts`.
+     increase `paceMs` in `packages/fal/src/catalog.ts`.
    - **Overwrite safety refusal (`Model count dropped sharply` / `Priced count dropped`)**:
      check whether the vendor deprecated a large batch of models or changed
      auth/format. If `FAL_KEY` expired (401/403), rotate `FAL_KEY`. If the drop

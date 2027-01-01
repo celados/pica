@@ -1,13 +1,14 @@
 import { isRecord } from '@celados/pica-core/pointer'
+
 import {
 	detailOf,
 	isValidEndpoint,
 	sanitizeError,
 	type ExternalPrice,
 	type RequestOptions,
-} from '@celados/pica-fal/client'
+} from './client.ts'
 
-// Free read-only fal catalog HTTP endpoints for CI building (list, OpenAPI,
+// Free read-only fal catalog HTTP endpoints for discovery (list, OpenAPI,
 // batch pricing). Never imported by the CLI bundle.
 
 const API_BASE = 'https://api.fal.ai/v1'

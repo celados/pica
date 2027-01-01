@@ -6,6 +6,8 @@ import { isRecord } from '@celados/pica-core/pointer'
 import type {
 	ExtensionAnswer,
 	ExtensionBalance,
+	ExtensionCatalog,
+	HttpExtensionDefinition,
 	ExtensionFileFacts,
 	ExtensionFindItem,
 	ExtensionHttp,
@@ -37,6 +39,8 @@ export type ExtensionModelDef = {
 	readonly name: string
 	readonly description: string
 	readonly task: Task
+	readonly unitPrice?: number
+	readonly unit?: string
 	/** Paid MCP tool name (present on MCP extensions only). */
 	readonly tool?: string
 	readonly input: Record<string, unknown>
@@ -62,6 +66,8 @@ export type ValidatedHttpExtensionDef = {
 	readonly headers?: (
 		settings: Record<string, unknown>,
 	) => Record<string, string>
+	readonly catalog?: ExtensionCatalog
+	readonly quote?: HttpExtensionDefinition['quote']
 	readonly models: readonly ExtensionModelDef[]
 	readonly upload?: (
 		file: PublicUploadFile,

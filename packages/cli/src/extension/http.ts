@@ -268,6 +268,38 @@ function createHttpClient(args: {
 	}
 }
 
+export async function readHttp<T>(args: {
+	def: ValidatedHttpExtensionDef
+	account: ExtensionAccountData
+	signal: AbortSignal
+	where: 'catalog.collect()' | 'quote()'
+	read: (ctx: { http: ExtensionHttp }) => Promise<T>
+}): Promise<T> {
+	const { def, account, signal, where } = args
+	abortIfNeeded(signal)
+	const { settings, secrets } = await resolveSettings(def, account, signal)
+	const http = createHttpClient({
+		prefix: def.prefix,
+		baseUrl: def.baseUrl,
+		headers: resolveHeaders(def, settings, secrets),
+		secrets,
+		signal,
+		timeoutMs: READ_TIMEOUT_MS,
+		where,
+	})
+	try {
+		const result = await args.read({ http })
+		abortIfNeeded(signal)
+		return result
+	} catch (error) {
+		abortIfNeeded(signal)
+		const message = `Extension "${def.prefix}" ${where}: ${sanitize(error, secrets)}`
+		if (error instanceof ExtensionAuthorError)
+			throw new ExtensionAuthorError(message)
+		throw new Error(message)
+	}
+}
+
 export async function recoverHttp(args: {
 	def: ValidatedHttpExtensionDef
 	account: ExtensionAccountData
@@ -343,8 +375,7 @@ export async function submitHttp(args: {
 		return { kind: 'account', message: mask(messageOf(error)) }
 	}
 
-	// Run the offline self-check once per process on the real send path,
-	// before uploading or sending, so retries and fallback accounts cannot skip it.
+	// Check before uploading or sending, including on account failover.
 	await ensureSelfChecked()
 
 	const vendorHeaders = resolveHeaders(def, settings, secrets)

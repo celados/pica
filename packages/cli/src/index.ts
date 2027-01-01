@@ -45,6 +45,7 @@ Read \`guide.md\` before your first script, \`pica.d.ts\` for \`generate\` / \`f
 	commands: {
 		live: () => import('./commands/live.ts'),
 		query: () => import('./commands/query.ts'),
+		catalog: () => import('./commands/catalog.ts'),
 		plan: () => import('./commands/plan.ts'),
 		run: () => import('./commands/run.ts'),
 		job: () => import('./commands/job.ts'),

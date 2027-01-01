@@ -1,12 +1,12 @@
 import type { CatalogSnapshot } from '@celados/pica-core/catalog'
 
 import { identityOf } from '@celados/pica-core/identity'
+import { falModelToCatalog } from '@celados/pica-fal/catalog'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { falModelToCatalog } from '../../catalog/src/fal.ts'
 import falFixtures from '../../fal/test/fixtures/openapi-samples.json' with { type: 'json' }
 import { buildCatalogDbFile, writeCacheState } from '../src/catalog/cache.ts'
 import { executeQuery } from '../src/catalog/db.ts'

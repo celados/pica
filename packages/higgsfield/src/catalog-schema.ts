@@ -2,16 +2,17 @@ import type { Model, Task } from '@celados/pica-core/types'
 
 import { isRecord } from '@celados/pica-core/pointer'
 import { TASKS } from '@celados/pica-core/types'
+
 import {
 	isHiggsfieldOutputType,
 	isValidHiggsfieldModel,
 	type HiggsfieldOutputType,
-} from '@celados/pica-higgsfield/schema'
+} from './schema.ts'
 
 // Translates Higgsfield's `models_explore` metadata into core's `Model`
 // (native JSON Schema with `format: 'file'` markers and refused account/session
 // fields) plus the normalized `job_status` response schema per output type.
-// CI catalog builder only.
+// Used only to build the catalog.
 
 type DescribedHiggsfieldModel = {
 	model: Model

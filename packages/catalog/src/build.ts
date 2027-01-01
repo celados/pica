@@ -3,8 +3,6 @@ import type {
 	CatalogModel,
 	CatalogSnapshot,
 } from '@celados/pica-core/catalog'
-import type { FetchLike } from '@celados/pica-fal/client'
-import type { McpCall } from '@celados/pica-mcpx/transport'
 
 import { canonical } from '@celados/pica-core/canonical'
 import {
@@ -24,13 +22,12 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 
-import { collectFalCatalogIncremental } from './fal.ts'
-import { collectHiggsfieldCatalogIncremental } from './higgsfield.ts'
+import { collectors, type CollectionOptions } from './collectors.ts'
 import { assertNoAccountData } from './scrub.ts'
 import { KEEP_PACKAGES, packageKeyFor, type CatalogStore } from './store.ts'
 
-const CATALOG_VENDORS = ['fal', 'hf'] as const
-type CatalogVendor = (typeof CATALOG_VENDORS)[number]
+const CATALOG_VENDORS = Object.keys(collectors)
+type CatalogVendor = keyof typeof collectors
 
 type SafetyCheckResult = { ok: true } | { ok: false; reasons: string[] }
 
@@ -56,7 +53,7 @@ const ZSTD_LEVEL = 19
 const MAX_RACE_ATTEMPTS = 3
 
 const isCatalogVendor = (value: string): value is CatalogVendor =>
-	value === 'fal' || value === 'hf'
+	Object.hasOwn(collectors, value)
 
 const isPricedModel = (model: CatalogModel): boolean =>
 	model.unitPrice !== null || model.defaultCredits !== null
@@ -148,7 +145,7 @@ export function parseBuildArgs(argv: readonly string[]): BuildCliArgs {
 			continue
 		}
 		throw new Error(
-			`Unknown argument "${arg}". Usage: bun run packages/catalog/src/main.ts [--only fal|hf] [--dry-run] [--force] [--reestimate-all] [--seed <dir>] [--out <dir>] [--publish-dir <dir>] [--hf-login] [--hf-refresh]`,
+			`Unknown argument "${arg}". Usage: bun run packages/catalog/src/main.ts [--only ${CATALOG_VENDORS.join('|')}] [--dry-run] [--force] [--reestimate-all] [--seed <dir>] [--out <dir>] [--publish-dir <dir>] [--hf-login] [--hf-refresh]`,
 		)
 	}
 
@@ -177,8 +174,6 @@ export function checkOverwriteSafety(args: {
 	priced: number
 	schemaFailures: number
 	previous: CatalogSnapshot | null
-	/** When false (e.g. keyless fal dry-run with no prior prices), skip price drop guard. */
-	expectPrices?: boolean
 	force?: boolean
 }): SafetyCheckResult {
 	const prefix = `[${args.vendor}]`
@@ -215,7 +210,6 @@ export function checkOverwriteSafety(args: {
 		}
 		const prevPriced = prevVendorModels.filter(isPricedModel).length
 		if (
-			args.expectPrices !== false &&
 			prevPriced > 0 &&
 			args.priced < Math.floor(prevPriced * MIN_RETAINED_RATIO)
 		) {
@@ -442,28 +436,18 @@ function writeSeedDir(dir: string, packed: PackedCatalog): void {
 	renameSync(manifestTmp, manifestPath)
 }
 
-type PublishCatalogOptions = {
+type PublishCatalogOptions = CollectionOptions & {
 	vendors: readonly CatalogVendor[]
 	store: CatalogStore | null
 	/** Fallback starting snapshot when `store` is null or empty (e.g. seed dir). */
 	initialSnapshot?: CatalogSnapshot | null
 	baseUrl?: string
-	falApiKey?: string
-	falFetch?: FetchLike
-	hfCall?: McpCall
 	/** Extra forbidden values (account names, keys) checked by pre-upload scrub. */
 	forbiddenValues?: readonly string[]
 	dryRun?: boolean
 	force?: boolean
-	reestimateAll?: boolean
 	outDir?: string
-	concurrency?: number
-	paceMs?: number
-	maxWaitMs?: number
 	keepPackages?: number
-	now?: () => Date
-	signal?: AbortSignal
-	onProgress?: (message: string) => void
 }
 
 type PublishCatalogResult = {
@@ -521,95 +505,28 @@ export async function publishCatalog(
 	const refreshed = new Map<CatalogVendor, readonly CatalogModel[]>()
 	const safetyReasons: string[] = []
 
-	if (options.vendors.includes('fal')) {
-		log('Collecting fal catalog (incremental free reads)...')
-		const result = await collectFalCatalogIncremental({
-			previous: initialPrevious?.models ?? [],
-			apiKey: options.falApiKey,
-			fetch: options.falFetch,
-			signal: options.signal,
-			concurrency: options.concurrency,
-			paceMs: options.paceMs,
-			maxWaitMs: options.maxWaitMs,
-			now,
-			onProgress: (ev) => {
-				if (ev.phase === 'list') {
-					log(`  [fal list] ${ev.done} active models`)
-				} else if (
-					ev.done === ev.total ||
-					ev.done % 200 < (ev.phase === 'openapi' ? 10 : 50)
-				) {
-					log(`  [fal ${ev.phase}] ${ev.done}/${ev.total ?? '?'}`)
-				}
-			},
-		})
+	for (const vendor of new Set(options.vendors)) {
+		log(`Collecting ${vendor} catalog (incremental free reads)...`)
+		const result = await collectors[vendor](
+			options,
+			initialPrevious?.models ?? [],
+		)
 		if (!result.listComplete) {
 			throw new Error(
-				`[fal] List did not reach its last page (${result.listError ?? 'cut short'}); refusing to drop models or publish partial catalog.`,
+				`[${vendor}] List did not reach its last page (${result.listError ?? 'cut short'}); refusing to drop models or publish partial catalog.`,
 			)
 		}
-		const schemaFailures = result.failures.filter(
-			(f) => f.stage === 'openapi',
-		).length
 		const safety = checkOverwriteSafety({
-			vendor: 'fal',
+			vendor,
 			listed: result.listed,
 			parsed: result.models.length,
-			priced: result.pricedCount,
-			schemaFailures,
-			previous: initialPrevious,
-			expectPrices:
-				Boolean(options.falApiKey?.trim()) ||
-				(initialPrevious?.models.some(
-					(m) => m.provider === 'fal' && m.unitPrice !== null,
-				) ??
-					false),
-			force: options.force,
-		})
-		if (!safety.ok) safetyReasons.push(...safety.reasons)
-		else refreshed.set('fal', result.models)
-	}
-
-	if (options.vendors.includes('hf')) {
-		if (!options.hfCall) {
-			throw new Error('Higgsfield transport is required for --only hf.')
-		}
-		log('Collecting Higgsfield catalog (incremental free reads)...')
-		const result = await collectHiggsfieldCatalogIncremental({
-			previous: initialPrevious?.models ?? [],
-			call: options.hfCall,
-			signal: options.signal,
-			concurrency: options.concurrency,
-			paceMs: options.paceMs,
-			reestimateAll: options.reestimateAll,
-			now,
-			onProgress: (ev) => {
-				if (ev.phase === 'list') {
-					log(`  [hf list] ${ev.done} models`)
-				} else if (ev.done === ev.total || ev.done % 25 === 0) {
-					log(`  [hf ${ev.phase}] ${ev.done}/${ev.total ?? '?'}`)
-				}
-			},
-		})
-		if (!result.listComplete) {
-			throw new Error(
-				`[hf] List did not reach its last page (${result.listError ?? 'cut short'}); refusing to drop models or publish partial catalog.`,
-			)
-		}
-		const schemaFailures = result.failures.filter(
-			(f) => f.stage === 'get',
-		).length
-		const safety = checkOverwriteSafety({
-			vendor: 'hf',
-			listed: result.listed,
-			parsed: result.models.length,
-			priced: result.quotedCount,
-			schemaFailures,
+			priced: result.models.filter(isPricedModel).length,
+			schemaFailures: result.schemaFailures,
 			previous: initialPrevious,
 			force: options.force,
 		})
 		if (!safety.ok) safetyReasons.push(...safety.reasons)
-		else refreshed.set('hf', result.models)
+		else refreshed.set(vendor, result.models)
 	}
 
 	if (safetyReasons.length > 0) {

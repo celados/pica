@@ -1,4 +1,7 @@
-import { createHiggsfieldProvider } from '@celados/pica-higgsfield/provider'
+import {
+	createHiggsfieldProvider,
+	probeHiggsfield,
+} from '@celados/pica-higgsfield/provider'
 import { isValidHiggsfieldModel } from '@celados/pica-higgsfield/schema'
 import { mcpxCall } from '@celados/pica-mcpx'
 import * as v from 'valibot'
@@ -27,61 +30,27 @@ async function checkHiggsfieldAccount(
 	const account = asHiggsfieldAccount(raw)
 	const id = `hf:${account.account}`
 	const call = mcpxCall({ server: 'higgsfield', account: account.account })
-	const outcome = await call(
-		'models_explore',
-		{ action: 'list', limit: 1 },
-		signal,
-	)
+	const outcome = await probeHiggsfield(call, signal)
 	if (outcome.kind === 'ok') return { id, status: 'ok' }
-	if (outcome.kind === 'not_run') {
-		switch (outcome.reason) {
-			case 'auth':
-				return {
-					id,
-					status: 'error',
-					reason: mask(outcome.message),
-					action: `Sign in to Higgsfield account "${account.account}" in mcpx (\`mcpx account.list "{ server: 'higgsfield' }"\`), then run \`pica config.check\`.`,
-				}
-			case 'missing':
-				return {
-					id,
-					status: 'error',
-					reason: mask(outcome.message),
-					action:
+	const accountHint = `Higgsfield account "${account.account}" in mcpx (\`mcpx account.list "{ server: 'higgsfield' }"\`), then run \`pica config.check\`.`
+	const action =
+		outcome.kind === 'not_run'
+			? {
+					auth: `Sign in to ${accountHint}`,
+					missing:
 						'Install `mcpx` and configure the `higgsfield` MCP server, then run `pica config.check`.',
-				}
-			case 'connect':
-				return {
-					id,
-					status: 'error',
-					reason: mask(outcome.message),
-					action:
+					connect:
 						'Check mcpx and network access, then run `pica config.check`.',
-				}
-			case 'invalid':
-				return {
-					id,
-					status: 'error',
-					reason: mask(outcome.message),
-					action: `Check Higgsfield account "${account.account}" in pica.config.ts.`,
-				}
-			default: {
-				const _exhaustive: never = outcome.reason
-				return _exhaustive
-			}
-		}
-	}
-	return {
-		id,
-		status: 'error',
-		reason: mask(outcome.message),
-		action: `Check Higgsfield account "${account.account}" in mcpx (\`mcpx account.list "{ server: 'higgsfield' }"\`), then run \`pica config.check\`.`,
-	}
+					invalid: `Check Higgsfield account "${account.account}" in pica.config.ts.`,
+				}[outcome.reason]
+			: `Check ${accountHint}`
+	return { id, status: 'error', reason: mask(outcome.message), action }
 }
 
 export const hfVendor: Vendor = {
 	prefix: 'hf',
 	models: [],
+	catalog: { kind: 'published' },
 	provider(raw) {
 		const account = asHiggsfieldAccount(raw)
 		return createHiggsfieldProvider({

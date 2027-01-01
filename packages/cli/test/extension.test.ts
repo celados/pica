@@ -39,6 +39,8 @@ import { Run, type Machine } from '../src/run/executor.ts'
 import { BUILTIN_VENDORS } from '../src/vendors/builtins.ts'
 import { requireVendor } from '../src/vendors/vendor.ts'
 
+type InlineDefinition = Extract<HttpExtensionDefinition, { catalog?: never }>
+
 const BIN = join(import.meta.dir, '..', 'dist', 'pica')
 const PIXEL = join(import.meta.dir, 'pixel.png')
 const PIXEL_BYTES = new Uint8Array(readFileSync(PIXEL))
@@ -321,8 +323,8 @@ class FakeExtensionServer {
 
 function makeFakeExtensionDef(
 	baseUrl: string,
-	overrides: Partial<Omit<HttpExtensionDefinition, 'lookup'>> = {},
-): HttpExtensionDefinition {
+	overrides: Partial<Omit<InlineDefinition, 'lookup'>> = {},
+): InlineDefinition {
 	return {
 		prefix: 'mockext',
 		name: 'MockExt',
@@ -541,7 +543,7 @@ describe('extension adapter safeguards', () => {
 	})
 
 	function makeProvider(
-		overrides: Partial<Omit<HttpExtensionDefinition, 'lookup'>> = {},
+		overrides: Partial<Omit<InlineDefinition, 'lookup'>> = {},
 		accountOpts: Record<string, unknown> = {
 			apiKey: 'key-safeguard-secret',
 			usdPerCredit: 0.02,

@@ -65,6 +65,8 @@ const STATE_FILE = 'state.json'
 const LOCK_FILE = 'refresh.lock'
 
 type CatalogCacheState = {
+	notice?: string
+	inputDigest?: string
 	sha256: string | null
 	generatedAt: string | null
 	checkedAt: number
@@ -97,7 +99,7 @@ const falsyEnv = (raw: string | undefined): boolean => {
 	return v === '0' || v === 'false' || v === 'no'
 }
 
-function isCatalogOffline(): boolean {
+export function isCatalogOffline(): boolean {
 	return truthyEnv(process.env.PICA_OFFLINE)
 }
 
@@ -183,7 +185,7 @@ function removeSupersededDbs(dir: string): void {
 	}
 }
 
-export function isAlive(pid: number): boolean {
+function isAlive(pid: number): boolean {
 	if (!Number.isInteger(pid) || pid <= 0) return false
 	try {
 		process.kill(pid, 0)
@@ -193,7 +195,7 @@ export function isAlive(pid: number): boolean {
 	}
 }
 
-function atomicWriteFile(path: string, data: Uint8Array | string): void {
+export function atomicWriteFile(path: string, data: Uint8Array | string): void {
 	const tmp = `${path}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`
 	writeFileSync(tmp, data)
 	renameSync(tmp, path)
@@ -205,6 +207,10 @@ export function readCacheState(dir: string): CatalogCacheState {
 		const raw: unknown = JSON.parse(readFileSync(path, 'utf8'))
 		if (!isRecord(raw)) throw new Error('bad state')
 		return {
+			...(typeof raw.notice === 'string' ? { notice: raw.notice } : {}),
+			...(typeof raw.inputDigest === 'string'
+				? { inputDigest: raw.inputDigest }
+				: {}),
 			sha256: typeof raw.sha256 === 'string' ? raw.sha256 : null,
 			generatedAt: typeof raw.generatedAt === 'string' ? raw.generatedAt : null,
 			checkedAt: typeof raw.checkedAt === 'number' ? raw.checkedAt : 0,
@@ -553,6 +559,7 @@ function readDbMeta(dbPath: string): {
 }
 
 export type EnsureCatalogOptions = {
+	cachedOnly?: boolean
 	vendors: readonly Vendor[]
 	cacheDir?: string
 	baseUrl?: string
@@ -644,6 +651,8 @@ export async function ensureCatalogDb(
 
 	// First use with nothing cached on this machine.
 	const baseUrl = catalogBaseUrl(options.baseUrl)
+	if (options.cachedOnly)
+		throw domainError('CATALOG_UNAVAILABLE', 'Public catalog not cached.')
 	if (isCatalogOffline()) {
 		throw domainError(
 			'CATALOG_UNAVAILABLE',
@@ -930,7 +939,7 @@ function unlinkIfUnchanged(lockPath: string, expected: LockSnapshot): boolean {
  * Atomically claims `refresh.lock` using `O_CREAT | O_EXCL` (`wx`), taking over
  * a dead or stale lock only after verifying `(ino, dev)` and `token`.
  */
-function tryAcquireRefreshLock(
+export function tryAcquireRefreshLock(
 	dir: string,
 	options: {
 		pid?: number
@@ -1009,7 +1018,7 @@ function adoptRefreshLock(
 	}
 }
 
-function releaseRefreshLock(dir: string, held: LockSnapshot): void {
+export function releaseRefreshLock(dir: string, held: LockSnapshot): void {
 	unlinkIfUnchanged(join(dir, LOCK_FILE), held)
 }
 
@@ -1033,6 +1042,7 @@ export function maybeSpawnBackgroundRefresh(
 		cacheDir?: string
 		now?: () => number
 		checkIntervalMs?: number
+		extensionPrefix?: string
 	} = {},
 ): boolean {
 	if (isCatalogRefreshDisabled()) return false
@@ -1061,6 +1071,7 @@ export function maybeSpawnBackgroundRefresh(
 					...process.env,
 					PICA_CACHE_DIR: dir,
 					PICA_REFRESH_TOKEN: lock.payload.token,
+					PICA_REFRESH_EXTENSION: options.extensionPrefix ?? '',
 				},
 			},
 		)
@@ -1092,6 +1103,12 @@ export async function runRefreshWorker(): Promise<number> {
 	)
 
 	try {
+		const prefix = process.env.PICA_REFRESH_EXTENSION
+		if (prefix) {
+			const { refreshExtension } = await import('./source.ts')
+			await refreshExtension(prefix, dir, signal)
+			return 0
+		}
 		await refreshCatalogNow({
 			vendors: BUILTIN_VENDORS,
 			cacheDir: dir,

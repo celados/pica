@@ -1,5 +1,6 @@
 import type { FetchLike } from '@celados/pica-fal/client'
 
+import { falModelToCatalog } from '@celados/pica-fal/catalog'
 import {
 	Server,
 	WebStandardStreamableHTTPServerTransport,
@@ -14,7 +15,6 @@ import {
 	publishCatalog,
 	unpackCatalogPackage,
 } from '../src/build.ts'
-import { falModelToCatalog } from '../src/fal.ts'
 import { createHiggsfieldHttpCall } from '../src/hf-mcp.ts'
 import {
 	assertPrivateTokenTarget,

@@ -1,3 +1,4 @@
+import type { CatalogModel } from '@celados/pica-core/catalog'
 import type {
 	Estimate,
 	MediaMeta,
@@ -10,13 +11,15 @@ import type { FileFacts } from '@celados/pica-core/provider'
 
 import { isFileRef } from '@celados/pica-core/file'
 import { isRecord } from '@celados/pica-core/pointer'
-import {
-	externalEstimate,
-	externalRateCard,
-	quoteOf,
-} from '@celados/pica-core/pricing'
+import { formatUnitPrice, quoteOf } from '@celados/pica-core/pricing'
 
 import type { ExternalPrice } from './client.ts'
+
+import {
+	externalAdvice,
+	externalEstimate,
+	externalRateCard,
+} from './unit-pricing.ts'
 
 /**
  * Per-endpoint pricing supplements for fal models whose live pricing API unit
@@ -1148,13 +1151,12 @@ export function unitPriceQuote(args: {
  * What one call costs with nothing stated but what the model demands, in USD:
  * the same quote a request gets. Null when the parameters decide it.
  */
-export function defaultCallUsd(args: {
-	endpoint: string
-	unitPrice: number | null
-	unit: string | null
-	inputSchema: Record<string, unknown> | undefined
-}): number | null {
-	const { endpoint, unitPrice, unit, inputSchema } = args
+export function defaultCallUsd(
+	model: Pick<CatalogModel, 'id' | 'unitPrice' | 'unit' | 'inputSchema'>,
+): number | null {
+	const endpoint = model.id.slice('fal:'.length)
+	const { unitPrice, unit } = model
+	const inputSchema = model.inputSchema ?? undefined
 	const priced = hasPricingSupplement(endpoint)
 		? supplementPricing(endpoint, defaultsOf(inputSchema))
 		: unitPrice === null || unit === null
@@ -1183,14 +1185,21 @@ export function measureSupplement(
 	return entry.measure(outcome, input, files)
 }
 
-/** Formats a live fal unit price for the header of a model declaration (e.g. `$0.04 / image`). */
-export function formatExternalPrice(price: ExternalPrice): string {
-	const unit = price.unit.trim()
-	const formatted =
-		price.unitPrice === 0
-			? '$0'
-			: price.unitPrice < 0.01
-				? `$${Number(price.unitPrice.toPrecision(3))}`
-				: `$${Number(price.unitPrice.toFixed(4))}`
-	return unit ? `${formatted} / ${unit}` : formatted
+export async function explainUnpriced(args: {
+	model: string
+	listPrice: Pick<ExternalPrice, 'unitPrice' | 'unit'> | null
+	checkKey: () => Promise<void>
+}): Promise<string> {
+	if (hasPricingSupplement(args.model))
+		return 'pricing supplement does not cover these parameters'
+	await args.checkKey()
+	const price = args.listPrice
+	if (!price) return 'provider published no price'
+	const card = externalRateCard({
+		endpoint: args.model,
+		price,
+		now: new Date(),
+	})
+	const billed = `billed by ${price.unit} (${formatUnitPrice(price)})`
+	return card ? `${billed}: ${externalAdvice(card)}` : billed
 }

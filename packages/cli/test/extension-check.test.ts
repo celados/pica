@@ -38,6 +38,8 @@ import { Ledger } from '../src/ledger/ledger.ts'
 import { Run } from '../src/run/executor.ts'
 import { BUILTIN_VENDORS } from '../src/vendors/builtins.ts'
 
+type InlineDefinition = Extract<HttpExtensionDefinition, { catalog?: never }>
+
 const BIN = join(import.meta.dir, '../dist/pica')
 const DOCS_DIR = join(import.meta.dir, '../src/docs')
 
@@ -45,8 +47,8 @@ const tempDir = mkdtempSync(join(tmpdir(), 'pica-ext-check-'))
 afterAll(() => rmSync(tempDir, { recursive: true, force: true }))
 
 function makeCompleteDef(
-	overrides: Partial<Omit<HttpExtensionDefinition, 'lookup'>> = {},
-): HttpExtensionDefinition {
+	overrides: Partial<Omit<InlineDefinition, 'lookup'>> = {},
+): InlineDefinition {
 	return {
 		prefix: 'checkext',
 		name: 'CheckExt',
@@ -844,6 +846,50 @@ describe('extension offline self-check (§7)', () => {
 })
 
 describe('self-check gate on the real send path', () => {
+	test('full checks report broken models, while the send gate isolates their failures', async () => {
+		const valid = makeCompleteDef().models[0]!
+		const factory = defineProvider(
+			makeCompleteDef({
+				models: [
+					valid,
+					{ ...valid, id: 'stale', example: { prompt: 123 } },
+					{
+						...valid,
+						id: 'broken',
+						input: { type: 'object', required: ['missing'] },
+					},
+				],
+			}),
+		)
+		const account = factory({ apiKey: 'mock', usdPerCredit: 0.01 })
+		const vendor = extensionVendorOf(account)!
+		const report = await vendor.selfCheck!()
+		expect(report.failed.map((issue) => issue.check)).toEqual(
+			expect.arrayContaining(['model.stale.example', 'model.broken.schema']),
+		)
+		expect(
+			vendor.models.find((m) => m.id === 'checkext:stale')?.examples,
+		).toEqual([])
+		const provider = vendor.provider(account)
+		const submit = (model: string) =>
+			provider.submit(
+				{ model, input: { prompt: 'actual' } },
+				{
+					attemptId: 'probe',
+					signal: new AbortController().signal,
+					files: {},
+					send() {
+						throw new Error('mock gate reached')
+					},
+				},
+			)
+		await expect(submit('draw')).rejects.toThrow('mock gate reached')
+		await expect(submit('stale')).rejects.toThrow('mock gate reached')
+		await expect(submit('broken')).rejects.toThrow(
+			'model "broken" input schema',
+		)
+	})
+
 	test('runs once per process, stops failing extensions before sending without busy-retrying, and cannot be bypassed by a second account', async () => {
 		let paidCalls = 0
 		const srv = Bun.serve({

@@ -1,5 +1,4 @@
 import { isRecord } from './pointer.ts'
-import { externalRateCard } from './pricing.ts'
 import { normalizeTask, type Task } from './types.ts'
 
 /**
@@ -161,13 +160,6 @@ const TEXT_OUTPUT_FIELDS: ReadonlySet<string> = new Set([
 	'answer',
 	'markdown',
 	'content',
-])
-
-const CHARACTER_METER_FIELDS: ReadonlySet<string> = new Set([
-	'text',
-	'prompt',
-	'input',
-	'script',
 ])
 
 const singleLine = (text: string): string => text.replace(/\s+/gu, ' ').trim()
@@ -621,50 +613,6 @@ export function deriveMedia(args: {
 	}
 
 	return { takes: sortMedia(takes), makes: sortMedia(makes) }
-}
-
-/**
- * Whether a live external unit price can produce a pre-submit quote in
- * `@celados/pica-core/pricing` given the model's input fields.
- */
-export function isExternalPriceQuotable(args: {
-	endpoint: string
-	unitPrice: number | null
-	unit: string | null
-	fields: readonly CatalogField[]
-}): boolean {
-	if (args.unitPrice === null || args.unit === null) return false
-	const card = externalRateCard({
-		endpoint: args.endpoint,
-		price: { unitPrice: args.unitPrice, unit: args.unit },
-		now: new Date(0),
-	})
-	if (!card) return false
-	const meter = card.rates[0]?.meter
-	if (!meter) return false
-	if (meter === 'request' || meter === 'image') return true
-
-	const topParams = new Set(
-		args.fields
-			.filter((f) => f.dir === 'params' && !f.path.includes('.'))
-			.map((f) => f.path),
-	)
-	if (meter === 'second') {
-		return topParams.has('duration') || topParams.has('seconds')
-	}
-	if (meter === 'megapixel') {
-		return (
-			topParams.has('image_size') ||
-			(topParams.has('width') && topParams.has('height'))
-		)
-	}
-	if (meter === 'character') {
-		for (const name of CHARACTER_METER_FIELDS) {
-			if (topParams.has(name)) return true
-		}
-		return false
-	}
-	return false
 }
 
 /** Produces a deterministically ordered copy of a catalog snapshot. */

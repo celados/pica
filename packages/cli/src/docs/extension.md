@@ -7,7 +7,7 @@ description: Add a vendor Pica does not have, in one TypeScript file. A whole ex
 # extension.md
 
 Pica keeps the money safe (one paid request, recovery, budgets, downloads); the file
-only says how this vendor's API works. Every field is explained in `pica @doc.peek extension.d.ts`.
+only says how this vendor's API works. Read `pica @doc.peek extension.d.ts` as written. Use `--expand` only with a named type.
 
 1. Write it from the vendor's API document. Copy real answers from there into `samples`.
 2. Add it to `providers` in `pica.config.ts`.
@@ -222,3 +222,55 @@ export const studio = defineProvider({
 ```
 
 In `pica.config.ts`, pass `{ account: 'my-mcpx-account', usdPerCredit: … }` (`account` is required). Full MCP types and `samples` shape: `pica @doc.peek extension.d.ts`.
+
+## A catalog that changes without a code release
+
+For an HTTP API with many models, replace `models` with **one** `catalog`.
+Keep the submission, response and polling functions on the provider. A new
+model using the same protocol then needs only a new catalog row.
+
+- Use `catalog: { file: import.meta.dir + '/models.json' }` for a local export.
+- Use `catalog: { url: 'https://example.org/models.json' }` for the same array
+  published by your team. Pica reads it without sending your provider key.
+- Use `catalog: { key: 'text-v1', async collect({ http }) { … } }` for a free,
+  authenticated listing. Return the same array. Accounts are tried in order
+  until one supplies the listing. Use a different prefix for a different model namespace.
+  Change the non-secret key when the mapping changes.
+
+To reuse a collector in your own CI, run
+`pica catalog.export --provider studio --out models.json`. Check access rights
+and contents before sharing. Other users can select that file or its URL.
+Pica never uploads it.
+
+A local file or hosted response contains plain JSON, with bare model IDs and
+native JSON Schema. Resolve OpenAPI references before exporting. Mark file fields with `format: "file"`. Never put executable
+code, secrets or signed addresses in a catalog.
+
+```json
+[
+	{
+		"id": "studio/draw",
+		"name": "Draw",
+		"task": "text-to-image",
+		"input": {
+			"type": "object",
+			"required": ["prompt"],
+			"properties": { "prompt": { "type": "string" } }
+		}
+	}
+]
+```
+
+The first read loads the catalog. Remote sources refresh in the background
+after `ttlMs` (one hour by default). A missing ID checks its own source at
+most once a minute. Failed updates keep the last good copy. `PICA_OFFLINE=1`
+disables catalog downloads. It does not disable live quotes or generation.
+
+`unitPrice` and `unit` describe a listing. For a request-specific price,
+implement `async quote({ model, input, files, listPrice }, { http })` on
+the provider. Only make free reads here. Return an amount with its bound,
+or null for an unknown price. A quoted estimate is never a guaranteed cap.
+A list price alone does not authorize spending.
+
+See `pica @doc.peek 'extension.d.ts::{CatalogEntry,ExtensionCatalog,HttpExtensionDefinition}'`
+and the [WaveSpeed example](https://github.com/celados/pica/tree/main/examples/wavespeed).
