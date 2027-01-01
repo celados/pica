@@ -50,6 +50,29 @@ describe('job identity', () => {
 	})
 })
 
+async function send(
+	ledger: Ledger,
+	take: number,
+	to: { model: string; input: { prompt: string } },
+) {
+	const request = { model: 'fal:x', input: { prompt: 'cat' }, take }
+	const claim = ledger.claim({
+		job: await identityOf(request),
+		request,
+		provider: 'fal:main',
+		price: null,
+		budget: { perRunNanoUsd: 1, perDayNanoUsd: 1, dayStart: 0 },
+		runId: 'run_1',
+		owner: process.pid,
+		replaces: null,
+		now: 1,
+	})
+	if (claim.kind !== 'claimed') throw new Error(claim.kind)
+	const sending = { owner: process.pid, sentAt: 1 }
+	ledger.send(claim.attempt.id, to, sending, false)
+	return { id: claim.attempt.id, sending }
+}
+
 describe('one ledger, several processes', () => {
 	test('of many that claim the same job at once, one gets it', async () => {
 		const procs = Array.from({ length: 6 }, () =>
@@ -82,33 +105,31 @@ describe('one ledger, several processes', () => {
 		])
 	})
 
+	test.each([
+		{ owner: process.pid, sentAt: 2 },
+		{ owner: process.pid + 1, sentAt: 1 },
+	])('a late refusal cannot cancel a later send (%j)', async (latest) => {
+		const ledger = new Ledger(':memory:')
+		const wire = { model: 'x', input: { prompt: 'cat' } }
+		const { id, sending } = await send(ledger, 0, wire)
+		ledger.unknown(id, sending)
+		ledger.send(id, wire, latest, true)
+		const refusal = { kind: 'busy', message: 'unavailable' } as const
+		ledger.refused(id, refusal, sending, 3)
+		expect(ledger.attempt(id)?.state).toBe('sending')
+		ledger.refused(id, refusal, latest, 4)
+		expect(ledger.attempt(id)?.state).toBe('failed')
+	})
+
 	test('sees that another attempt is sending the very same request', async () => {
 		const ledger = new Ledger(join(folder, 'same-request.db'))
 		const wire = { model: 'x', input: { prompt: 'cat' } }
-		const send = async (take: number, to: typeof wire) => {
-			const request = { model: 'fal:x', input: { prompt: 'cat' }, take }
-			const claim = ledger.claim({
-				job: await identityOf(request),
-				request,
-				provider: 'fal:main',
-				price: null,
-				budget: { perRunNanoUsd: 1, perDayNanoUsd: 1, dayStart: 0 },
-				runId: 'run_1',
-				owner: process.pid,
-				replaces: null,
-				now: 1,
-			})
-			if (claim.kind !== 'claimed') throw new Error(claim.kind)
-			const sending = { owner: process.pid, sentAt: 1 }
-			ledger.send(claim.attempt.id, to, sending, false)
-			return { id: claim.attempt.id, sending }
-		}
-		const lost = await send(0, wire)
+		const lost = await send(ledger, 0, wire)
 		ledger.unknown(lost.id, lost.sending)
-		await send(1, { ...wire, input: { prompt: 'dog' } })
+		await send(ledger, 1, { ...wire, input: { prompt: 'dog' } })
 		expect(ledger.sameRequestInFlight(lost.id, wire)).toBe(false)
 
-		const other = await send(2, wire)
+		const other = await send(ledger, 2, wire)
 		expect(ledger.sameRequestInFlight(lost.id, wire)).toBe(true)
 		ledger.accepted(other.id, { id: 'req_1' })
 		expect(ledger.sameRequestInFlight(lost.id, wire)).toBe(false)

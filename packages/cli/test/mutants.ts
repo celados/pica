@@ -279,11 +279,14 @@ const MUTANTS: Mutant[] = [
 		"settled_at = ? WHERE id = ? AND state = 'accepted'`",
 		"settled_at = ?, cost_nano_usd = 0 WHERE id = ? AND state = 'accepted'`",
 	),
-	ledger(
-		'the answer to an earlier send counts for the latest',
-		"ELSE state IN ('sending', 'unknown') AND owner = ?4 AND sent_at = ?5 END`",
-		"ELSE state IN ('sending', 'unknown') AND ?4 = ?4 AND ?5 = ?5 END`",
-	),
+	{
+		...ledger(
+			'the answer to an earlier send counts for the latest',
+			"ELSE state IN ('sending', 'unknown') AND owner = ?4 AND sent_at = ?5 END`",
+			"ELSE state IN ('sending', 'unknown') AND ?4 = ?4 AND ?5 = ?5 END`",
+		),
+		test: 'cli/test/ledger.test.ts',
+	},
 	ledger(
 		'a resend leaves the first sender as its owner',
 		'sending.owner,\n',
