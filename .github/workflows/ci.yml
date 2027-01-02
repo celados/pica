@@ -19,6 +19,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      # solid-guard runs on Node >= 24.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
       # Bun from the celados-linux runner's tool cache (.github/actions/setup-bun).
       - uses: ./.github/actions/setup-bun
         with:

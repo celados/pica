@@ -10,7 +10,7 @@
 		"build": "bun run --cwd packages/cli build",
 		"viewer": "bun run build && bun tooling/viewer/sample.ts",
 		"catalog": "bun run packages/catalog/src/main.ts",
-		"check": "vp check && harness typecheck && fallow --only-analyses dead-code,architecture && bun run build && bun test",
+		"check": "vp check && harness typecheck && harness solid-guard && fallow --only-analyses dead-code,architecture && bun run build && bun test",
 		"test": "bun run build && bun test",
 		"exam": "bun run packages/cli/test/exam/run.ts",
 		"mutants": "bun run packages/cli/test/mutants.ts",
@@ -19,7 +19,8 @@
 		"prepare": "vp config"
 	},
 	"devDependencies": {
-		"@celados/harness": "^0.5.1",
+		"@celados/harness": "^0.6.0",
+		"@celados/solid-guard": "^0.8.1",
 		"@stylexjs/eslint-plugin": "^0.19.2",
 		"@types/bun": "^1.5.0",
 		"eslint-plugin-solid": "^0.20.1",

@@ -308,6 +308,7 @@ function Gallery(props: { desk: Desk; list: Item[] }) {
 	let resume: ReturnType<Controls['snapshot']> | undefined
 	const session = createMemo(() => {
 		key()
+		// solid-guard-ignore hidden-state: one-shot snapshot handoff from toggleCompare(), cleared in queueMicrotask; making it reactive would spuriously recreate controls
 		return controls(resume)
 	})
 	function toggleCompare() {
