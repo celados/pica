@@ -35,9 +35,9 @@
         "pica": "./dist/pica",
       },
       "dependencies": {
-        "@celados/argc": "^20.1.0",
+        "@celados/argc": "^21.0.0",
         "@celados/argc-latch": "^3.3.0",
-        "@celados/argc-repl": "^4.2.1",
+        "@celados/argc-repl": "^5.0.0",
         "@celados/pica-core": "workspace:*",
         "@celados/pica-fal": "workspace:*",
         "@celados/pica-higgsfield": "workspace:*",
@@ -123,11 +123,11 @@
 
     "@blazediff/core": ["@blazediff/core@1.10.0", "", {}, "sha512-AOQff0zgR7cGsZL+4E7hVkmujoPUpm0J9xzWGWZj5wCjd3gmxESXAPfKyuzs93VdpQNFhHlBhfOjrcZ+XTERtQ=="],
 
-    "@celados/argc": ["@celados/argc@20.1.0", "https://npm.celados.com/@celados/argc/-/@celados/argc-20.1.0.tgz", { "dependencies": { "json5": "^2.2.3", "oxc-parser": "^0.163.0", "yaml": "^2.9.1" }, "peerDependencies": { "@standard-schema/spec": "^1.0.0", "@valibot/to-json-schema": "^1.8.0", "valibot": "^1.5.0" } }, "sha512-YIaG6K5WNi9SW0Q44OCQaAa54FxsO1W2ZtpObn2KFjUgIkmBMpO9TfD810nNA5X1MbQdKSm4tbYSvCH3cd3UAQ=="],
+    "@celados/argc": ["@celados/argc@21.0.0", "https://npm.celados.com/@celados/argc/-/@celados/argc-21.0.0.tgz", { "dependencies": { "github-slugger": "^2.0.0", "json5": "^2.2.3", "marked": "^18.4.5", "oxc-parser": "^0.163.0", "yaml": "^2.9.1" }, "peerDependencies": { "@standard-schema/spec": "^1.0.0", "@valibot/to-json-schema": "^1.8.0", "valibot": "^1.5.0" } }, "sha512-XMUChE+xRvZsudOkQAZ0j//wvIrgrGxsOzUP8L0OWksq7i7tps+pHlyJ5EyRpZx6pDCGSJKl9QTN6OEvTkRWYw=="],
 
     "@celados/argc-latch": ["@celados/argc-latch@3.3.0", "https://npm.celados.com/@celados/argc-latch/-/@celados/argc-latch-3.3.0.tgz", { "dependencies": { "yaml": "^2.9.1" }, "peerDependencies": { "@celados/argc": ">=13.0.0" } }, "sha512-SkH8dsb7SkbC44sTjkddAS9VqxFypUQVRxNqYXnHgkiEjRXNEyEwo768brQxHsjdB59MVzq7Fs1XmDJVqeKYng=="],
 
-    "@celados/argc-repl": ["@celados/argc-repl@4.2.1", "https://npm.celados.com/@celados/argc-repl/-/@celados/argc-repl-4.2.1.tgz", { "dependencies": { "acorn": "^8.19.2", "acorn-walk": "^8.3.5", "oxc-parser": "^0.163.0", "psychoscript": "0.20.0", "yaml": "^2.9.1" }, "peerDependencies": { "@celados/argc": "^20.0.0", "@valibot/to-json-schema": "^1.8.0", "valibot": "^1.5.0" } }, "sha512-HKhtlWr80GSoGSlQ1R7+DIpy+YzFTXJKwjSgs7WD8nI/gNjzndSnRdfoa9LUaHz6dsQAwckeZZu8Rif4IXnRpA=="],
+    "@celados/argc-repl": ["@celados/argc-repl@5.0.0", "https://npm.celados.com/@celados/argc-repl/-/@celados/argc-repl-5.0.0.tgz", { "dependencies": { "acorn": "^8.19.2", "acorn-walk": "^8.3.5", "oxc-parser": "^0.163.0", "psychoscript": "0.20.0", "yaml": "^2.9.1" }, "peerDependencies": { "@celados/argc": "^21.0.0", "@valibot/to-json-schema": "^1.8.0", "valibot": "^1.5.0" } }, "sha512-HnVCRxRNXVUd/5K0VeyWf+HHQpdRMyg0UcD60of7mxhGzwgcbQNvwppTh3SwkpmA1giF+4T+MvBvmJbVp0p5cw=="],
 
     "@celados/glaze": ["@celados/glaze@4.2.0", "https://npm.celados.com/@celados/glaze/-/@celados/glaze-4.2.0.tgz", { "dependencies": { "@pierre/words": "^0.3.0", "@radix-ui/colors": "^3.0.0", "@solid-primitives/utils": "7.0.1", "@stylexjs/stylex": "npm:@celados/stylex@^1.0.1", "@types/d3-geo": "^3.1.1", "@types/d3-scale": "^4.0.9", "@types/d3-shape": "^3.2.0", "@types/geojson": "^7946.0.16", "bezier-easing": "^3.2.0", "colorjs.io": "^0.7.1", "d3-geo": "^3.1.2", "d3-scale": "^4.0.3", "d3-shape": "^3.2.1", "motion": "^14.14.0" }, "peerDependencies": { "@solidjs/web": "^2.0.6", "@tanstack/charts": "^1.5.0", "@ui-sdk/core": "0.1.0-beta.26", "@ui-sdk/solid": "0.1.0-beta.26", "number-flow": "^0.6.2", "pdfjs-dist": "^6.5.438", "solid-js": "^2.0.6" }, "optionalPeers": ["@solidjs/web", "@tanstack/charts", "@ui-sdk/core", "@ui-sdk/solid", "number-flow", "pdfjs-dist", "solid-js"], "bin": { "glaze": "src/palette/cli.js" } }, "sha512-bCdRP0SHS1rgQwXG/RJ+gF2IDhLsa9OAj8EnY+yqWFXbpNY0sP7voSj6MEeYVDbN/LfVFAJWglNsQaK/zf0psw=="],
 
@@ -545,6 +545,8 @@
 
     "fsevents": ["fsevents@2.3.3", "", { "os": "darwin", "hasInstallScript": true }, "sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw=="],
 
+    "github-slugger": ["github-slugger@2.0.0", "", {}, "sha512-IaOQ9puYtjrkq7Y0Ygl9KDZnrf/aiUJYUpVf89y8kyaxbRG7Y1SrX/jaumrv81vc61+kiMempujsM3Yw7w5qcw=="],
+
     "html-tags": ["html-tags@3.3.1", "", {}, "sha512-ztqyC3kLto0e9WbNp0aeP+M3kTt+nbaIveGmUxAtZa+8iFgKLUOD4YKM5j+f3QD89bra7UeumolZHKuOXnTmeQ=="],
 
     "inline-style-parser": ["inline-style-parser@0.2.7", "", {}, "sha512-Nb2ctOyNR8DqQoR0OwRG95uNWIC0C1lCgf5Naz5H6Ji72KZ8OcFZLz2P5sNgwlyoJ8Yif11oMuYs5pBQa86csA=="],
@@ -596,6 +598,8 @@
     "lz-string": ["lz-string@1.5.0", "", { "bin": { "lz-string": "bin/bin.js" } }, "sha512-h5bgJWpxJNswbU7qCrV0tIKQCaS3blPDrqKWx+QxzuzL1zGUzij9XCWLrSLsJPu5t+eWA/ycetzYAO5IOMcWAQ=="],
 
     "magic-string": ["magic-string@0.30.21", "", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.5.5" } }, "sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ=="],
+
+    "marked": ["marked@18.4.5", "", { "bin": { "marked": "bin/marked.js" } }, "sha512-iabnNqolmUQPpe52I8bWvcPRrqf7Ytl5pxF1Yq3X0A1/+qiCQG0Oj4Pj63WwLuryY0E/Uc6hr852m0VfmKfjlA=="],
 
     "mediabunny": ["mediabunny@1.66.8", "", { "dependencies": { "@types/dom-mediacapture-transform": "^0.1.11", "@types/dom-webcodecs": "0.1.13" } }, "sha512-/1FZuI/nWLOxvDSNTyTh5dYaVenQvAzfBm3c+jkVCiaPeuR1rSoEKS5plM8l8cJxp2TLD3BhNNtYVp4lHkh4Og=="],
 
