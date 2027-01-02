@@ -125,7 +125,7 @@ A request is recorded before it is sent, by model, parameters, file contents and
 | `PENDING`                          | once  | Run the same again.                                     |
 | `UNKNOWN_SUBMIT`                   | maybe | Run the same again: it looks for the request.           |
 | `CHECK_BY_HAND`                    | maybe | Look at the account's history on the provider's site.   |
-| `ACCOUNT_REFUSED`, `KEY_MISSING`   | no    | A person fixes the key or the balance.                  |
+| `ACCOUNT_REFUSED`, `KEY_MISSING`   | no    | A person fixes the key, the balance or an old Pica.     |
 | `PRICE_UNKNOWN`, `BUDGET_EXCEEDED` | no    | Ask the user before changing `pica.config.ts`.          |
 
 `pica job.retry --attempt <attempt>` is the only way to pay for the same request twice. Use it

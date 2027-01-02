@@ -4,7 +4,9 @@ import type { CallOutcome, McpCall } from '@celados/pica-mcpx/transport'
 import { describe, expect, test } from 'bun:test'
 
 import { createHiggsfieldProvider, type FetchLike } from '../src/provider.ts'
+import { checkedCall, misfitsOf, rehearseHiggsfield } from '../src/rehearsal.ts'
 import fixtures from './fixtures/higgsfield-samples.json' with { type: 'json' }
+import tools from './fixtures/higgsfield-tools.json' with { type: 'json' }
 
 const SHA_A = 'a'.repeat(64)
 const SHA_B = 'b'.repeat(64)
@@ -86,8 +88,28 @@ function fixtureCall(
 		}
 		return { kind: 'tool_error', message: `Unexpected tool call: ${tool}` }
 	}
-	return { call, recorded }
+	return { call: checkedCall(tools, call), recorded }
 }
+
+describe('the real tools', () => {
+	test('take every call Pica makes', async () => {
+		const calls = await rehearseHiggsfield()
+		expect([...new Set(calls.map(({ tool }) => tool))].sort()).toEqual(
+			Object.keys(tools).sort(),
+		)
+		expect(misfitsOf(tools, calls)).toEqual([])
+	})
+
+	test('a field the vendor starts to ask for is named', async () => {
+		const changed = {
+			...tools,
+			balance: { type: 'object', properties: {}, required: ['reason'] },
+		}
+		expect(misfitsOf(changed, await rehearseHiggsfield())).toEqual([
+			expect.stringMatching(/higgsfield\.balance: .*reason/u),
+		])
+	})
+})
 
 describe('prepare and measure', () => {
 	test('quotes image, video, audio and 3d via estimate_*_cost into core credit rate card without models_explore', async () => {
@@ -130,6 +152,7 @@ describe('prepare and measure', () => {
 			(entry) => entry.tool === 'estimate_image_cost',
 		)
 		expect(imgEstCall?.input).toEqual({
+			context: expect.any(String),
 			params: {
 				prompt: 'red apple',
 				resolution: '2k',
@@ -138,7 +161,6 @@ describe('prepare and measure', () => {
 			},
 		})
 
-		// Audio estimate passes required `context` and `use_unlim: false`.
 		const audPrep = await provider.prepare(
 			{
 				model: 'seed_audio',
@@ -153,7 +175,6 @@ describe('prepare and measure', () => {
 		const audEstCall = recorded.find(
 			(entry) => entry.tool === 'estimate_audio_cost',
 		)!
-		expect(typeof audEstCall.input.context).toBe('string')
 		expect((audEstCall.input.params as Record<string, unknown>).use_unlim).toBe(
 			false,
 		)
@@ -413,6 +434,7 @@ describe('submit', () => {
 
 		const genCall = recorded.find((entry) => entry.tool === 'generate_image')!
 		expect(genCall.input).toEqual({
+			context: expect.any(String),
 			params: {
 				prompt: 'combine refs',
 				model: 'nano_banana_3',
@@ -721,9 +743,10 @@ describe('submit', () => {
 					kind: 'not_run',
 					reason: 'invalid',
 					code: 'INVALID_ARGUMENTS',
-					message: 'input.params.prompt expected string',
+					message: 'input.context is required',
 				},
-				'rejected',
+				// The tool changed, not the request: never kept as final.
+				'account',
 			],
 			[
 				'unlim_choice question returned as ok',
@@ -873,6 +896,7 @@ describe('submit', () => {
 		expect(signCalls).toBe(1)
 		const genCall = recorded.find((entry) => entry.tool === 'generate_3d')!
 		expect(genCall.input).toEqual({
+			context: expect.any(String),
 			params: {
 				model: 'meshy_v7_image_to_3d',
 				medias: [{ value: MEDIA_UUID_A, role: 'image_references' }],

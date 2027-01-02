@@ -5,7 +5,7 @@ import { isRecord } from '@celados/pica-core/pointer'
 // series (`ALERT_WORKFLOW`, `ALERT_KEY`) so one vendor's failure neither hides
 // nor resolves the other's. The token goes into a header, never argv.
 
-const ALERT_AFTER = 3
+const DEFAULT_ALERT_AFTER = 3
 const DEFAULT_REMIND_EVERY_RUNS = 24
 
 export type CatalogAlert = 'failing' | 'recovered' | null
@@ -14,6 +14,8 @@ export type AlertSeriesConfig = {
 	workflow: string
 	key: string
 	label: string
+	/** How many failed runs in a row are more than a blip. */
+	alertAfter: number
 	remindEveryRuns: number
 	next?: string
 }
@@ -25,18 +27,20 @@ export function readAlertConfig(
 	const workflow = env.ALERT_WORKFLOW?.trim() || 'catalog.yml'
 	const key = env.ALERT_KEY?.trim() || 'pica-catalog'
 	const label = env.ALERT_LABEL?.trim() || 'Pica model catalog'
-	const rawRemind = env.ALERT_REMIND_EVERY_RUNS?.trim()
-	let remindEveryRuns = DEFAULT_REMIND_EVERY_RUNS
-	if (rawRemind) {
-		const parsed = Number(rawRemind)
-		if (Number.isInteger(parsed) && parsed > 0) remindEveryRuns = parsed
+	const count = (name: string, otherwise: number) => {
+		const parsed = Number(env[name]?.trim())
+		return Number.isInteger(parsed) && parsed > 0 ? parsed : otherwise
 	}
 	const next = env.ALERT_NEXT?.trim() || undefined
 	return {
 		workflow,
 		key,
 		label,
-		remindEveryRuns,
+		alertAfter: count('ALERT_AFTER_RUNS', DEFAULT_ALERT_AFTER),
+		remindEveryRuns: count(
+			'ALERT_REMIND_EVERY_RUNS',
+			DEFAULT_REMIND_EVERY_RUNS,
+		),
 		...(next ? { next } : {}),
 	}
 }
@@ -59,13 +63,15 @@ export function alertFor(run: {
 	ok: boolean
 	failedBefore: number
 	runNumber: number
+	alertAfter?: number
 	remindEveryRuns?: number
 }): CatalogAlert {
+	const alertAfter = run.alertAfter ?? DEFAULT_ALERT_AFTER
 	const remindEvery = run.remindEveryRuns ?? DEFAULT_REMIND_EVERY_RUNS
-	if (run.ok) return run.failedBefore >= ALERT_AFTER ? 'recovered' : null
+	if (run.ok) return run.failedBefore >= alertAfter ? 'recovered' : null
 	const failed = run.failedBefore + 1
-	if (failed === ALERT_AFTER) return 'failing'
-	return failed > ALERT_AFTER && run.runNumber % remindEvery === 0
+	if (failed === alertAfter) return 'failing'
+	return failed > alertAfter && run.runNumber % remindEvery === 0
 		? 'failing'
 		: null
 }
@@ -85,7 +91,7 @@ export function buildAlertPayload(args: {
 		id: `${args.runId}-${args.runAttempt}`,
 		title:
 			args.alert === 'failing'
-				? `${args.config.label}: ${args.failedBefore + 1} failed runs in a row`
+				? `${args.config.label}: ${args.failedBefore + 1} failed ${args.failedBefore === 0 ? 'run' : 'runs in a row'}`
 				: `${args.config.label} refreshes again`,
 		facts: { run_id: args.runId, workflow: args.config.workflow },
 		links: [{ label: 'Run', url: args.runUrl }],
@@ -140,6 +146,7 @@ async function main(): Promise<void> {
 		ok: need('PUBLISH_OUTCOME') === 'success',
 		failedBefore,
 		runNumber: Number(need('GITHUB_RUN_NUMBER')),
+		alertAfter: config.alertAfter,
 		remindEveryRuns: config.remindEveryRuns,
 	})
 	if (!alert) {

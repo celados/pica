@@ -14,6 +14,7 @@ import {
 	parseHiggsfieldModel,
 	higgsfieldModelToCatalog,
 } from '@celados/pica-higgsfield/catalog'
+import { checkedCall } from '@celados/pica-higgsfield/rehearsal'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -21,6 +22,7 @@ import { join } from 'node:path'
 
 import falFixtures from '../../fal/test/fixtures/openapi-samples.json' with { type: 'json' }
 import hfFixtures from '../../higgsfield/test/fixtures/higgsfield-samples.json' with { type: 'json' }
+import hfTools from '../../higgsfield/test/fixtures/higgsfield-tools.json' with { type: 'json' }
 import {
 	alertFor,
 	buildAlertPayload,
@@ -722,7 +724,7 @@ describe('incremental builder, races, cut-short lists, and pruning', () => {
 
 		const res = await collectHiggsfieldCatalogIncremental({
 			previous: [prevNano],
-			call: mockCall,
+			call: checkedCall(hfTools, mockCall),
 			paceMs: 0,
 			// Slot 1 (06:00 UTC) so unchanged index 0 (`nano_banana_3`) is not due this run.
 			now: () => new Date('2026-12-30T06:00:00Z'),
@@ -803,7 +805,7 @@ describe('incremental builder, races, cut-short lists, and pruning', () => {
 			currentEstimated = []
 			const res = await collectHiggsfieldCatalogIncremental({
 				previous: rolling,
-				call: mockCall,
+				call: checkedCall(hfTools, mockCall),
 				paceMs: 0,
 				now: () => new Date(Date.UTC(2026, 11, 30, hour)),
 			})
@@ -819,7 +821,7 @@ describe('incremental builder, races, cut-short lists, and pruning', () => {
 		currentEstimated = []
 		const failedRun = await collectHiggsfieldCatalogIncremental({
 			previous: rolling,
-			call: mockCall,
+			call: checkedCall(hfTools, mockCall),
 			paceMs: 0,
 			reestimateAll: true,
 			now: () => new Date(Date.UTC(2026, 11, 30, 0)),
@@ -1180,6 +1182,7 @@ describe('alerts of the hourly run', () => {
 			workflow: 'catalog.yml',
 			key: 'pica-catalog',
 			label: 'Pica model catalog',
+			alertAfter: 3,
 			remindEveryRuns: 24,
 		})
 
@@ -1187,6 +1190,7 @@ describe('alerts of the hourly run', () => {
 			ALERT_WORKFLOW: 'catalog-hf.yml',
 			ALERT_KEY: 'pica-catalog-hf',
 			ALERT_LABEL: 'Pica Higgsfield catalog',
+			ALERT_AFTER_RUNS: '1',
 			ALERT_REMIND_EVERY_RUNS: '4',
 			ALERT_NEXT: 'bun run packages/catalog/src/main.ts --hf-login',
 		})
@@ -1194,9 +1198,16 @@ describe('alerts of the hourly run', () => {
 			workflow: 'catalog-hf.yml',
 			key: 'pica-catalog-hf',
 			label: 'Pica Higgsfield catalog',
+			alertAfter: 1,
 			remindEveryRuns: 4,
 			next: 'bun run packages/catalog/src/main.ts --hf-login',
 		})
+
+		// A changed tool stops every user: it is told at once, and when it is over.
+		const { alertAfter } = hfCfg
+		const first = { failedBefore: 0, runNumber: 1, alertAfter }
+		expect(alertFor({ ok: false, ...first })).toBe('failing')
+		expect(alertFor({ ok: true, ...first, failedBefore: 1 })).toBe('recovered')
 
 		// Every 4 runs (daily on 6h schedule) reminds once a day across a week (28 runs).
 		const hfWeek = Array.from({ length: 28 }, (_, i) =>

@@ -12,20 +12,14 @@ import { isRecord } from '@celados/pica-core/pointer'
 import type { HiggsfieldOutputType } from './schema.ts'
 
 import { parseHiggsfieldModel } from './catalog-schema.ts'
-import { isValidHiggsfieldModel } from './schema.ts'
+import { HIGGSFIELD_OUTPUT_TYPES, isValidHiggsfieldModel } from './schema.ts'
+import { withContext } from './tools.ts'
 
 export { parseHiggsfieldModel }
 
 // Higgsfield model catalog collector for CI / scheduled host.
 // Only invokes free read-only tools: `models_explore` and `estimate_*_cost`.
 // Never copies account-scoped fields (`unlim`, `free_gens`, `quote_ref`, etc.).
-
-const OUTPUT_TYPES: readonly HiggsfieldOutputType[] = [
-	'image',
-	'video',
-	'audio',
-	'3d',
-]
 
 const ESTIMATE_TOOL: Readonly<Record<HiggsfieldOutputType, string>> = {
 	image: 'estimate_image_cost',
@@ -282,10 +276,7 @@ function buildDefaultEstimateInput(args: {
 		}
 	}
 
-	return {
-		params,
-		...(outputType === 'audio' ? { context: 'pica catalog' } : {}),
-	}
+	return { params }
 }
 
 function extractEstimatedCredits(value: unknown): number | null {
@@ -346,7 +337,7 @@ async function listHiggsfieldModelsPartial(
 	const seenIds = new Set<string>()
 	const items: HiggsfieldListItem[] = []
 
-	for (const type of OUTPUT_TYPES) {
+	for (const type of HIGGSFIELD_OUTPUT_TYPES) {
 		let after: string | undefined
 		for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
 			if (options.signal.aborted) {
@@ -423,6 +414,7 @@ async function listHiggsfieldModelsPartial(
 export async function collectHiggsfieldCatalogIncremental(
 	options: CollectHiggsfieldIncrementalOptions,
 ): Promise<CollectHiggsfieldIncrementalResult> {
+	const call = withContext(options.call)
 	const concurrency = Math.max(1, options.concurrency ?? 4)
 	const paceMs = Math.max(0, options.paceMs ?? 100)
 	const estimateCosts = options.estimateCosts ?? true
@@ -435,7 +427,7 @@ export async function collectHiggsfieldCatalogIncremental(
 		if (model.provider === 'hf') prevById.set(model.id, model)
 	}
 
-	const list = await listHiggsfieldModelsPartial(options.call, {
+	const list = await listHiggsfieldModelsPartial(call, {
 		signal,
 		onPage: (info) => options.onProgress?.({ phase: 'list', done: info.count }),
 	})
@@ -479,7 +471,7 @@ export async function collectHiggsfieldCatalogIncremental(
 			needsGet,
 			{ concurrency, paceMs, signal },
 			async (modelId) => {
-				const outcome = await options.call(
+				const outcome = await call(
 					'models_explore',
 					{ action: 'get', model_id: modelId },
 					signal,
@@ -556,7 +548,7 @@ export async function collectHiggsfieldCatalogIncremental(
 					outputType: entry.outputType,
 					raw: entry.raw,
 				})
-				const outcome = await options.call(
+				const outcome = await call(
 					ESTIMATE_TOOL[entry.outputType],
 					input,
 					signal,

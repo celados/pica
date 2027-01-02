@@ -58,8 +58,9 @@ jobs:
           fi
 
       # Own alert series (`pica-catalog-hf`), independent of fal's `pica-catalog`.
-      # Fires on the third consecutive failed run, reminds daily (every 4 runs on
-      # a 6-hour cadence), and resolves on the first succeeding run.
+      # Fires on the first failed run: it may mean that Higgsfield changed its
+      # tools and no user can generate. Reminds daily (every 4 runs on a 6-hour
+      # cadence), and resolves on the first succeeding run.
       - name: Notify crier
         if: always() && (github.event_name != 'workflow_dispatch' || inputs.dry_run != true)
         env:
@@ -70,6 +71,7 @@ jobs:
           ALERT_WORKFLOW: catalog-hf.yml
           ALERT_KEY: pica-catalog-hf
           ALERT_LABEL: Pica Higgsfield catalog
+          ALERT_AFTER_RUNS: '1'
           ALERT_REMIND_EVERY_RUNS: '4'
-          ALERT_NEXT: 'latch --profile agent run packages/catalog/hf-login.env.tpl -- bun run packages/catalog/src/main.ts --hf-login'
+          ALERT_NEXT: 'Read the run. "changed its tools": fix packages/higgsfield and release. Signed out: latch --profile agent run packages/catalog/hf-login.env.tpl -- bun run packages/catalog/src/main.ts --hf-login'
         run: bun packages/catalog/src/alert.ts

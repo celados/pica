@@ -537,6 +537,22 @@ const MUTANTS: Mutant[] = [
 		'? text.replaceAll(apiKey,',
 		"? text.replaceAll('nothing',",
 	),
+	{
+		...higgsfield(
+			'a call leaves without the reason the tool asks for',
+			'WANTS_CONTEXT.test(tool) ?',
+			'!tool ?',
+		),
+		file: 'higgsfield/src/tools.ts',
+	},
+	{
+		...higgsfield(
+			'a tool that changed is the verdict on the request',
+			"kind: 'account',\n						scope: 'request',\n						message: `Pica's",
+			"kind: 'rejected',\n						message: `Pica's",
+		),
+		test: 'higgsfield/test/higgsfield.test.ts',
+	},
 	higgsfield(
 		'a call that may have run did not',
 		"return { kind: 'unknown', reason: outcome.message }",

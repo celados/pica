@@ -7,6 +7,9 @@
 // PICA_TEST_HF_SIGNED_OUT answers nothing at all.
 import { appendFileSync } from 'node:fs'
 
+import { misfitOf } from '../../higgsfield/src/rehearsal.ts'
+import tools from '../../higgsfield/test/fixtures/higgsfield-tools.json' with { type: 'json' }
+
 const argv = process.argv.slice(2)
 if (argv[0] === 'account.list') {
 	if (process.env.PICA_TEST_MCPX_NO_HF === '1') {
@@ -91,6 +94,9 @@ if (process.env.PICA_TEST_HF_SIGNED_OUT === account)
 	refuse('REAUTH_REQUIRED', 'higgsfield must sign in again', [
 		`rejected higgsfield.${tool} not_sent`,
 	])
+
+const misfit = misfitOf(tools, { tool: tool!, input: args })
+if (misfit) refuse('INVALID_ARGUMENTS', misfit)
 
 switch (tool) {
 	case 'models_explore':

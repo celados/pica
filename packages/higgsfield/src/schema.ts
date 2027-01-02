@@ -4,12 +4,12 @@ export type HiggsfieldOutputType = 'image' | 'video' | 'audio' | '3d'
 
 const VALID_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
 
-const OUTPUT_TYPES: ReadonlySet<string> = new Set([
+export const HIGGSFIELD_OUTPUT_TYPES: readonly HiggsfieldOutputType[] = [
 	'image',
 	'video',
 	'audio',
 	'3d',
-])
+]
 
 /** Whether `model` is a valid explicit Higgsfield model id (never `auto`). */
 export function isValidHiggsfieldModel(model: string): boolean {
@@ -21,5 +21,5 @@ export function isValidHiggsfieldModel(model: string): boolean {
 export function isHiggsfieldOutputType(
 	value: unknown,
 ): value is HiggsfieldOutputType {
-	return typeof value === 'string' && OUTPUT_TYPES.has(value)
+	return HIGGSFIELD_OUTPUT_TYPES.some((type) => type === value)
 }

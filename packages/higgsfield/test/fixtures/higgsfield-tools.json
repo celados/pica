@@ -1,0 +1,1129 @@
+{
+	"models_explore": {
+		"type": "object",
+		"properties": {
+			"controls": {
+				"minItems": 1,
+				"maxItems": 10,
+				"type": "array",
+				"items": {
+					"type": "string"
+				}
+			},
+			"use_case": {
+				"type": "string",
+				"enum": [
+					"text",
+					"fast",
+					"image",
+					"high_poly",
+					"low_poly",
+					"multiview",
+					"retexture",
+					"remesh",
+					"rigging",
+					"segmentation"
+				]
+			},
+			"action": {
+				"type": "string",
+				"enum": ["list", "search", "get"]
+			},
+			"model_id": {
+				"type": "string"
+			},
+			"query": {
+				"type": "string",
+				"maxLength": 1024
+			},
+			"type": {
+				"type": "string",
+				"enum": ["image", "video", "audio", "3d"]
+			},
+			"input": {
+				"type": "string",
+				"enum": ["text", "image"]
+			},
+			"unlim": {
+				"type": "boolean"
+			},
+			"reference_elements": {
+				"type": "boolean"
+			},
+			"limit": {
+				"type": "integer",
+				"minimum": 1,
+				"maximum": 100
+			},
+			"after": {
+				"type": "string"
+			},
+			"context": {
+				"type": "string",
+				"maxLength": 500
+			}
+		},
+		"required": ["action", "context"]
+	},
+	"generate_image": {
+		"type": "object",
+		"properties": {
+			"params": {
+				"anyOf": [
+					{
+						"anyOf": [
+							{
+								"type": "object",
+								"properties": {
+									"model": {
+										"default": "auto",
+										"type": "string"
+									},
+									"prompt": {
+										"anyOf": [
+											{
+												"type": "string"
+											},
+											{
+												"type": "object",
+												"properties": {
+													"ref": {
+														"type": "string",
+														"minLength": 1,
+														"maxLength": 1200
+													}
+												},
+												"required": ["ref"],
+												"additionalProperties": false
+											}
+										]
+									},
+									"count": {
+										"default": 1,
+										"type": "integer",
+										"minimum": 1,
+										"maximum": 4
+									},
+									"aspect_ratio": {
+										"type": "string"
+									},
+									"folder_id": {
+										"type": "string",
+										"format": "uuid"
+									},
+									"use_free_gens": {
+										"type": "boolean"
+									},
+									"continue_usage_limit": {
+										"type": "boolean"
+									},
+									"use_credits": {
+										"type": "boolean"
+									},
+									"preset_session_id": {
+										"type": "string",
+										"minLength": 1,
+										"maxLength": 64
+									},
+									"run_id": {
+										"type": "string",
+										"maxLength": 256
+									},
+									"drama_ads_id": {},
+									"medias": {
+										"type": "array",
+										"items": {
+											"type": "object",
+											"properties": {
+												"value": {
+													"type": "string"
+												},
+												"role": {
+													"type": "string"
+												}
+											},
+											"required": ["value", "role"]
+										}
+									},
+									"use_unlim": {
+										"type": "boolean"
+									},
+									"use_case": {
+										"type": "string",
+										"enum": [
+											"edit",
+											"ugc",
+											"ads_social",
+											"info_ui",
+											"product",
+											"characters",
+											"illustration",
+											"portrait_fashion",
+											"people_lifestyle",
+											"film_story",
+											"places",
+											"nature_animals",
+											"other"
+										]
+									}
+								},
+								"additionalProperties": {}
+							},
+							{
+								"type": "string"
+							}
+						]
+					},
+					{
+						"type": "object",
+						"properties": {
+							"ref": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 1200
+							}
+						},
+						"required": ["ref"],
+						"additionalProperties": {}
+					}
+				]
+			},
+			"context": {
+				"type": "string",
+				"maxLength": 500
+			}
+		},
+		"required": ["params", "context"]
+	},
+	"generate_video": {
+		"type": "object",
+		"properties": {
+			"params": {
+				"anyOf": [
+					{
+						"anyOf": [
+							{
+								"type": "object",
+								"properties": {
+									"model": {
+										"default": "auto",
+										"type": "string"
+									},
+									"prompt": {
+										"anyOf": [
+											{
+												"type": "string"
+											},
+											{
+												"type": "object",
+												"properties": {
+													"ref": {
+														"type": "string",
+														"minLength": 1,
+														"maxLength": 1200
+													}
+												},
+												"required": ["ref"],
+												"additionalProperties": false
+											}
+										]
+									},
+									"count": {
+										"default": 1,
+										"type": "integer",
+										"minimum": 1,
+										"maximum": 4
+									},
+									"aspect_ratio": {
+										"type": "string"
+									},
+									"folder_id": {
+										"type": "string",
+										"format": "uuid"
+									},
+									"use_free_gens": {
+										"type": "boolean"
+									},
+									"continue_usage_limit": {
+										"type": "boolean"
+									},
+									"use_credits": {
+										"type": "boolean"
+									},
+									"preset_session_id": {
+										"type": "string",
+										"minLength": 1,
+										"maxLength": 64
+									},
+									"run_id": {
+										"type": "string",
+										"maxLength": 256
+									},
+									"drama_ads_id": {},
+									"medias": {
+										"type": "array",
+										"items": {
+											"type": "object",
+											"properties": {
+												"value": {
+													"type": "string"
+												},
+												"role": {
+													"type": "string"
+												}
+											},
+											"required": ["value", "role"]
+										}
+									},
+									"use_unlim": {
+										"type": "boolean"
+									},
+									"preset_id": {
+										"type": "string"
+									},
+									"duration": {
+										"type": "integer",
+										"minimum": -9007199254740991,
+										"maximum": 9007199254740991
+									},
+									"use_case": {
+										"type": "string",
+										"enum": ["ugc"]
+									},
+									"use_free_upscale": {
+										"type": "boolean"
+									}
+								},
+								"additionalProperties": {}
+							},
+							{
+								"type": "string"
+							}
+						]
+					},
+					{
+						"type": "object",
+						"properties": {
+							"ref": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 1200
+							}
+						},
+						"required": ["ref"],
+						"additionalProperties": {}
+					}
+				]
+			},
+			"context": {
+				"type": "string",
+				"maxLength": 500
+			}
+		},
+		"required": ["params", "context"]
+	},
+	"generate_audio": {
+		"type": "object",
+		"properties": {
+			"params": {
+				"anyOf": [
+					{
+						"anyOf": [
+							{
+								"type": "object",
+								"properties": {
+									"folder_id": {
+										"type": "string",
+										"format": "uuid"
+									},
+									"use_free_gens": {
+										"type": "boolean"
+									},
+									"continue_usage_limit": {
+										"type": "boolean"
+									},
+									"use_credits": {
+										"type": "boolean"
+									},
+									"preset_session_id": {
+										"type": "string",
+										"minLength": 1,
+										"maxLength": 64
+									},
+									"run_id": {
+										"type": "string",
+										"maxLength": 256
+									},
+									"drama_ads_id": {},
+									"model": {
+										"type": "string"
+									},
+									"prompt": {
+										"anyOf": [
+											{
+												"type": "string",
+												"minLength": 1
+											},
+											{
+												"type": "object",
+												"properties": {
+													"ref": {
+														"type": "string",
+														"minLength": 1,
+														"maxLength": 1200
+													}
+												},
+												"required": ["ref"],
+												"additionalProperties": false
+											}
+										]
+									},
+									"count": {
+										"default": 1,
+										"type": "number",
+										"const": 1
+									},
+									"voice": {
+										"type": "string"
+									},
+									"voice_type": {
+										"type": "string",
+										"enum": ["preset", "element"]
+									},
+									"voice_id": {
+										"type": "string"
+									},
+									"medias": {
+										"type": "array",
+										"items": {
+											"type": "object",
+											"properties": {
+												"value": {
+													"type": "string"
+												},
+												"role": {
+													"type": "string"
+												}
+											},
+											"required": ["value", "role"]
+										}
+									},
+									"duration": {
+										"type": "number",
+										"exclusiveMinimum": 0
+									},
+									"use_unlim": {
+										"type": "boolean"
+									},
+									"use_case": {
+										"type": "string",
+										"enum": [
+											"voiceover",
+											"character",
+											"scene",
+											"music_bed",
+											"song",
+											"sfx",
+											"other"
+										]
+									}
+								},
+								"required": ["model", "prompt"],
+								"additionalProperties": {}
+							},
+							{
+								"type": "string"
+							}
+						]
+					},
+					{
+						"type": "object",
+						"properties": {
+							"ref": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 1200
+							}
+						},
+						"required": ["ref"],
+						"additionalProperties": {}
+					}
+				]
+			},
+			"context": {
+				"type": "string",
+				"maxLength": 500
+			}
+		},
+		"required": ["params", "context"]
+	},
+	"estimate_image_cost": {
+		"type": "object",
+		"properties": {
+			"params": {
+				"anyOf": [
+					{
+						"anyOf": [
+							{
+								"type": "object",
+								"properties": {
+									"model": {
+										"default": "auto",
+										"type": "string"
+									},
+									"prompt": {
+										"anyOf": [
+											{
+												"type": "string"
+											},
+											{
+												"type": "object",
+												"properties": {
+													"ref": {
+														"type": "string",
+														"minLength": 1,
+														"maxLength": 1200
+													}
+												},
+												"required": ["ref"],
+												"additionalProperties": false
+											}
+										]
+									},
+									"count": {
+										"default": 1,
+										"type": "integer",
+										"minimum": 1,
+										"maximum": 4
+									},
+									"aspect_ratio": {
+										"type": "string"
+									},
+									"folder_id": {
+										"type": "string",
+										"format": "uuid"
+									},
+									"use_free_gens": {
+										"type": "boolean"
+									},
+									"continue_usage_limit": {
+										"type": "boolean"
+									},
+									"use_credits": {
+										"type": "boolean"
+									},
+									"preset_session_id": {
+										"type": "string",
+										"minLength": 1,
+										"maxLength": 64
+									},
+									"run_id": {
+										"type": "string",
+										"maxLength": 256
+									},
+									"drama_ads_id": {},
+									"medias": {
+										"type": "array",
+										"items": {
+											"type": "object",
+											"properties": {
+												"value": {
+													"type": "string"
+												},
+												"role": {
+													"type": "string"
+												}
+											},
+											"required": ["value", "role"]
+										}
+									},
+									"use_unlim": {
+										"type": "boolean"
+									},
+									"use_case": {
+										"type": "string",
+										"enum": [
+											"edit",
+											"ugc",
+											"ads_social",
+											"info_ui",
+											"product",
+											"characters",
+											"illustration",
+											"portrait_fashion",
+											"people_lifestyle",
+											"film_story",
+											"places",
+											"nature_animals",
+											"other"
+										]
+									}
+								},
+								"additionalProperties": {}
+							},
+							{
+								"type": "string"
+							}
+						]
+					},
+					{
+						"type": "object",
+						"properties": {
+							"ref": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 1200
+							}
+						},
+						"required": ["ref"],
+						"additionalProperties": {}
+					}
+				]
+			},
+			"context": {
+				"type": "string",
+				"maxLength": 500
+			}
+		},
+		"required": ["params", "context"]
+	},
+	"estimate_video_cost": {
+		"type": "object",
+		"properties": {
+			"params": {
+				"anyOf": [
+					{
+						"anyOf": [
+							{
+								"type": "object",
+								"properties": {
+									"model": {
+										"default": "auto",
+										"type": "string"
+									},
+									"prompt": {
+										"anyOf": [
+											{
+												"type": "string"
+											},
+											{
+												"type": "object",
+												"properties": {
+													"ref": {
+														"type": "string",
+														"minLength": 1,
+														"maxLength": 1200
+													}
+												},
+												"required": ["ref"],
+												"additionalProperties": false
+											}
+										]
+									},
+									"count": {
+										"default": 1,
+										"type": "integer",
+										"minimum": 1,
+										"maximum": 4
+									},
+									"aspect_ratio": {
+										"type": "string"
+									},
+									"folder_id": {
+										"type": "string",
+										"format": "uuid"
+									},
+									"use_free_gens": {
+										"type": "boolean"
+									},
+									"continue_usage_limit": {
+										"type": "boolean"
+									},
+									"use_credits": {
+										"type": "boolean"
+									},
+									"preset_session_id": {
+										"type": "string",
+										"minLength": 1,
+										"maxLength": 64
+									},
+									"run_id": {
+										"type": "string",
+										"maxLength": 256
+									},
+									"drama_ads_id": {},
+									"medias": {
+										"type": "array",
+										"items": {
+											"type": "object",
+											"properties": {
+												"value": {
+													"type": "string"
+												},
+												"role": {
+													"type": "string"
+												}
+											},
+											"required": ["value", "role"]
+										}
+									},
+									"use_unlim": {
+										"type": "boolean"
+									},
+									"preset_id": {
+										"type": "string"
+									},
+									"duration": {
+										"type": "integer",
+										"minimum": -9007199254740991,
+										"maximum": 9007199254740991
+									},
+									"use_case": {
+										"type": "string",
+										"enum": ["ugc"]
+									},
+									"use_free_upscale": {
+										"type": "boolean"
+									}
+								},
+								"additionalProperties": {}
+							},
+							{
+								"type": "string"
+							}
+						]
+					},
+					{
+						"type": "object",
+						"properties": {
+							"ref": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 1200
+							}
+						},
+						"required": ["ref"],
+						"additionalProperties": {}
+					}
+				]
+			},
+			"context": {
+				"type": "string",
+				"maxLength": 500
+			}
+		},
+		"required": ["params", "context"]
+	},
+	"estimate_audio_cost": {
+		"type": "object",
+		"properties": {
+			"params": {
+				"anyOf": [
+					{
+						"anyOf": [
+							{
+								"type": "object",
+								"properties": {
+									"folder_id": {
+										"type": "string",
+										"format": "uuid"
+									},
+									"use_free_gens": {
+										"type": "boolean"
+									},
+									"continue_usage_limit": {
+										"type": "boolean"
+									},
+									"use_credits": {
+										"type": "boolean"
+									},
+									"preset_session_id": {
+										"type": "string",
+										"minLength": 1,
+										"maxLength": 64
+									},
+									"run_id": {
+										"type": "string",
+										"maxLength": 256
+									},
+									"drama_ads_id": {},
+									"model": {
+										"type": "string"
+									},
+									"prompt": {
+										"anyOf": [
+											{
+												"type": "string",
+												"minLength": 1
+											},
+											{
+												"type": "object",
+												"properties": {
+													"ref": {
+														"type": "string",
+														"minLength": 1,
+														"maxLength": 1200
+													}
+												},
+												"required": ["ref"],
+												"additionalProperties": false
+											}
+										]
+									},
+									"count": {
+										"default": 1,
+										"type": "number",
+										"const": 1
+									},
+									"voice": {
+										"type": "string"
+									},
+									"voice_type": {
+										"type": "string",
+										"enum": ["preset", "element"]
+									},
+									"voice_id": {
+										"type": "string"
+									},
+									"medias": {
+										"type": "array",
+										"items": {
+											"type": "object",
+											"properties": {
+												"value": {
+													"type": "string"
+												},
+												"role": {
+													"type": "string"
+												}
+											},
+											"required": ["value", "role"]
+										}
+									},
+									"duration": {
+										"type": "number",
+										"exclusiveMinimum": 0
+									},
+									"use_unlim": {
+										"type": "boolean"
+									},
+									"use_case": {
+										"type": "string",
+										"enum": [
+											"voiceover",
+											"character",
+											"scene",
+											"music_bed",
+											"song",
+											"sfx",
+											"other"
+										]
+									}
+								},
+								"required": ["model", "prompt"],
+								"additionalProperties": {}
+							},
+							{
+								"type": "string"
+							}
+						]
+					},
+					{
+						"type": "object",
+						"properties": {
+							"ref": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 1200
+							}
+						},
+						"required": ["ref"],
+						"additionalProperties": {}
+					}
+				]
+			},
+			"context": {
+				"type": "string",
+				"maxLength": 500
+			}
+		},
+		"required": ["params", "context"]
+	},
+	"estimate_3d_cost": {
+		"type": "object",
+		"properties": {
+			"params": {
+				"anyOf": [
+					{
+						"type": "object",
+						"properties": {
+							"folder_id": {
+								"type": "string",
+								"format": "uuid"
+							},
+							"use_free_gens": {
+								"type": "boolean"
+							},
+							"continue_usage_limit": {
+								"type": "boolean"
+							},
+							"use_credits": {
+								"type": "boolean"
+							},
+							"preset_session_id": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 64
+							},
+							"run_id": {
+								"type": "string",
+								"maxLength": 256
+							},
+							"model": {
+								"default": "auto",
+								"type": "string"
+							},
+							"use_case": {
+								"type": "string",
+								"enum": [
+									"text",
+									"fast",
+									"image",
+									"high_poly",
+									"low_poly",
+									"multiview",
+									"retexture",
+									"remesh",
+									"rigging",
+									"segmentation"
+								]
+							},
+							"prompt": {
+								"type": "string"
+							},
+							"count": {
+								"default": 1,
+								"type": "integer",
+								"minimum": 1,
+								"maximum": 4
+							},
+							"medias": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"properties": {
+										"value": {
+											"type": "string"
+										},
+										"role": {
+											"type": "string"
+										}
+									},
+									"required": ["value", "role"]
+								}
+							}
+						},
+						"additionalProperties": {}
+					},
+					{
+						"type": "string"
+					}
+				]
+			},
+			"context": {
+				"type": "string",
+				"maxLength": 500
+			}
+		},
+		"required": ["params", "context"]
+	},
+	"generate_3d": {
+		"type": "object",
+		"properties": {
+			"params": {
+				"anyOf": [
+					{
+						"type": "object",
+						"properties": {
+							"folder_id": {
+								"type": "string",
+								"format": "uuid"
+							},
+							"use_free_gens": {
+								"type": "boolean"
+							},
+							"continue_usage_limit": {
+								"type": "boolean"
+							},
+							"use_credits": {
+								"type": "boolean"
+							},
+							"preset_session_id": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 64
+							},
+							"run_id": {
+								"type": "string",
+								"maxLength": 256
+							},
+							"model": {
+								"default": "auto",
+								"type": "string"
+							},
+							"use_case": {
+								"type": "string",
+								"enum": [
+									"text",
+									"fast",
+									"image",
+									"high_poly",
+									"low_poly",
+									"multiview",
+									"retexture",
+									"remesh",
+									"rigging",
+									"segmentation"
+								]
+							},
+							"prompt": {
+								"type": "string"
+							},
+							"count": {
+								"default": 1,
+								"type": "integer",
+								"minimum": 1,
+								"maximum": 4
+							},
+							"medias": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"properties": {
+										"value": {
+											"type": "string"
+										},
+										"role": {
+											"type": "string"
+										}
+									},
+									"required": ["value", "role"]
+								}
+							}
+						},
+						"additionalProperties": {}
+					},
+					{
+						"type": "string"
+					}
+				]
+			},
+			"context": {
+				"type": "string",
+				"maxLength": 500
+			}
+		},
+		"required": ["params", "context"]
+	},
+	"job_status": {
+		"type": "object",
+		"properties": {
+			"jobId": {
+				"type": "string",
+				"format": "uuid"
+			},
+			"folder_id": {
+				"type": "string",
+				"format": "uuid"
+			},
+			"sync": {
+				"type": "boolean"
+			},
+			"raw_data": {
+				"type": "boolean"
+			},
+			"source": {
+				"type": "string",
+				"const": "widget"
+			}
+		},
+		"required": ["jobId"]
+	},
+	"media_upload": {
+		"type": "object",
+		"properties": {
+			"source_type": {
+				"type": "string",
+				"const": "file_input"
+			},
+			"workspace_id": {
+				"type": "string",
+				"format": "uuid"
+			},
+			"surface": {
+				"type": "string",
+				"enum": ["mcp", "3d_justu"]
+			},
+			"method": {
+				"type": "string",
+				"const": "upload_url"
+			},
+			"filename": {
+				"type": "string"
+			},
+			"files": {
+				"minItems": 1,
+				"maxItems": 20,
+				"type": "array",
+				"items": {
+					"type": "object",
+					"properties": {
+						"filename": {
+							"type": "string"
+						},
+						"content_type": {
+							"type": "string"
+						}
+					},
+					"required": ["filename"]
+				}
+			},
+			"content_type": {
+				"type": "string"
+			}
+		}
+	},
+	"media_confirm": {
+		"type": "object",
+		"properties": {
+			"source_type": {
+				"type": "string",
+				"const": "file_input"
+			},
+			"workspace_id": {
+				"type": "string",
+				"format": "uuid"
+			},
+			"type": {
+				"type": "string",
+				"enum": ["image", "video", "audio", "file"]
+			},
+			"media_id": {
+				"type": "string"
+			},
+			"media_ids": {
+				"minItems": 1,
+				"maxItems": 20,
+				"type": "array",
+				"items": {
+					"type": "string"
+				}
+			}
+		},
+		"required": ["type"]
+	},
+	"balance": {
+		"type": "object",
+		"properties": {}
+	}
+}

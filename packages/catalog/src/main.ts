@@ -1,5 +1,9 @@
 import type { McpCall } from '@celados/pica-mcpx/transport'
 
+import {
+	misfitsOf,
+	rehearseHiggsfield,
+} from '@celados/pica-higgsfield/rehearsal'
 import { mcpxCall } from '@celados/pica-mcpx'
 
 import {
@@ -252,6 +256,18 @@ async function main(): Promise<void> {
 		console.error(
 			`${result.published ? 'Published' : args.dryRun ? 'Dry-run complete' : 'No changes'} in ${elapsedSec}s: sha256=${result.packed.sha256.slice(0, 12)} json=${jsonKb} KB zstd=${zstKb} KB models=${JSON.stringify(result.packed.manifest.models)}${result.pruned.length > 0 ? ` pruned=${result.pruned.length}` : ''}`,
 		)
+		// After publishing: the catalog is good, but what Pica sends is not.
+		if (hfHttpSession) {
+			const misfits = misfitsOf(
+				await hfHttpSession.toolSchemas(),
+				await rehearseHiggsfield(),
+			)
+			if (misfits.length > 0)
+				throw new Error(
+					`Higgsfield changed its tools; every user's call fails until packages/higgsfield fits them and is released:\n${misfits.join('\n')}`,
+				)
+			console.error('Higgsfield tools still take every call Pica makes')
+		}
 	} finally {
 		await hfHttpSession?.close()
 	}

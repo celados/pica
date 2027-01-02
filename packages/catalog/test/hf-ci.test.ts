@@ -2,6 +2,10 @@ import type { FetchLike } from '@celados/pica-fal/client'
 
 import { falModelToCatalog } from '@celados/pica-fal/catalog'
 import {
+	misfitsOf,
+	rehearseHiggsfield,
+} from '@celados/pica-higgsfield/rehearsal'
+import {
 	Server,
 	WebStandardStreamableHTTPServerTransport,
 } from '@modelcontextprotocol/server'
@@ -10,6 +14,7 @@ import { createHash, randomBytes } from 'node:crypto'
 
 import falFixtures from '../../fal/test/fixtures/openapi-samples.json' with { type: 'json' }
 import hfFixtures from '../../higgsfield/test/fixtures/higgsfield-samples.json' with { type: 'json' }
+import hfTools from '../../higgsfield/test/fixtures/higgsfield-tools.json' with { type: 'json' }
 import {
 	packCatalogPackage,
 	publishCatalog,
@@ -239,6 +244,12 @@ function startFakeHiggsfieldMcpServer(
 				{ name: 'fake-higgsfield', version: '1.0.0' },
 				{ capabilities: { tools: {} } },
 			)
+			mcp.setRequestHandler('tools/list', async () => ({
+				tools: Object.entries<object>(hfTools).map(([name, inputSchema]) => ({
+					name,
+					inputSchema: { ...inputSchema, type: 'object' as const },
+				})),
+			}))
 			mcp.setRequestHandler('tools/call', async (request) => {
 				const tool = request.params.name
 				const args = (request.params.arguments ?? {}) as Record<string, unknown>
@@ -555,6 +566,11 @@ describe('Higgsfield OAuth sign-in, strict refresh order, and MCP over HTTP', ()
 				kind: 'tool_error',
 				message: 'unsupported models_explore call',
 			})
+
+			// What the catalog job holds Pica's own calls against.
+			expect(
+				misfitsOf(await session.toolSchemas(), await rehearseHiggsfield()),
+			).toEqual([])
 
 			// Seed catalog store with an existing fal model.
 			const catalogStore = new MemoryCatalogStore()

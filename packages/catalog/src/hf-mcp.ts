@@ -1,3 +1,5 @@
+import type { ToolSchemas } from '@celados/pica-higgsfield/rehearsal'
+
 import {
 	unwrapRawMcpResult,
 	type CallOutcome,
@@ -36,6 +38,8 @@ type HiggsfieldHttpClientOptions = {
 
 export type HiggsfieldHttpSession = {
 	call: McpCall
+	/** Input schema of every tool, as the vendor publishes it now. */
+	toolSchemas: () => Promise<ToolSchemas>
 	close: () => Promise<void>
 }
 
@@ -182,6 +186,21 @@ export function createHiggsfieldHttpCall(
 		}
 	}
 
+	const toolSchemas = async (): Promise<ToolSchemas> => {
+		const active = await ensureConnected()
+		const schemas: Record<string, Record<string, unknown>> = {}
+		let cursor: string | undefined
+		do {
+			const page = await active.listTools(cursor ? { cursor } : {}, {
+				timeout: timeoutMs,
+			})
+			for (const { name, inputSchema } of page.tools)
+				schemas[name] = inputSchema
+			cursor = page.nextCursor
+		} while (cursor)
+		return schemas
+	}
+
 	const close = async (): Promise<void> => {
 		closed = true
 		const activeClient = client
@@ -192,5 +211,5 @@ export function createHiggsfieldHttpCall(
 		await activeTransport?.close().catch(() => {})
 	}
 
-	return { call, close }
+	return { call, toolSchemas, close }
 }
