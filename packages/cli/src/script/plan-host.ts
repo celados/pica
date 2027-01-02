@@ -1518,13 +1518,17 @@ export function formatPlanReport(state: PlanState): string {
 		const dayLeftNano = Math.max(0, perDayNano - spentTodayNano)
 
 		const runPart =
-			totalNano <= perRunNano
-				? `fits perRunUsd (${formatUsd(totalNano)} / ${formatUsd(perRunNano)})`
-				: `EXCEEDS perRunUsd (${formatUsd(totalNano)} > ${formatUsd(perRunNano)})`
+			totalNano > perRunNano
+				? `EXCEEDS perRunUsd (${formatUsd(totalNano)} > ${formatUsd(perRunNano)})`
+				: unpricedCount > 0
+					? `unverified against perRunUsd (${formatUsd(totalNano)}+ priced / ${formatUsd(perRunNano)}; ${unpricedCount} unpriced)`
+					: `fits perRunUsd (${formatUsd(totalNano)} / ${formatUsd(perRunNano)})`
 		const dayPart =
-			spentTodayNano + totalNano <= perDayNano
-				? `fits perDayUsd (${formatUsd(totalNano)} / ${formatUsd(dayLeftNano)} left of ${formatUsd(perDayNano)})`
-				: `EXCEEDS perDayUsd (${formatUsd(totalNano)} > ${formatUsd(dayLeftNano)} left of ${formatUsd(perDayNano)}; ${formatUsd(spentTodayNano)} spent today)`
+			spentTodayNano + totalNano > perDayNano
+				? `EXCEEDS perDayUsd (${formatUsd(totalNano)} > ${formatUsd(dayLeftNano)} left of ${formatUsd(perDayNano)}; ${formatUsd(spentTodayNano)} spent today)`
+				: unpricedCount > 0
+					? `unverified against perDayUsd (${formatUsd(totalNano)}+ priced / ${formatUsd(dayLeftNano)} left of ${formatUsd(perDayNano)}; ${unpricedCount} unpriced)`
+					: `fits perDayUsd (${formatUsd(totalNano)} / ${formatUsd(dayLeftNano)} left of ${formatUsd(perDayNano)})`
 		lines.push(`Budget: ${runPart}, ${dayPart}`)
 	}
 

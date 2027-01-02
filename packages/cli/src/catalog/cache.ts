@@ -300,8 +300,11 @@ export function insertCatalogModels(
 		const defaultUsd = defaultUsdOf(model, vendors, rates)
 		const vendor = vendorOf(vendors, model.provider)
 		const hasRate = rates.has(model.provider)
+		const baseQuotable = vendor?.isQuotable
+			? vendor.isQuotable(model)
+			: model.quotable
 		const quotable =
-			model.quotable &&
+			baseQuotable &&
 			!(
 				vendor !== undefined &&
 				vendor.models.length > 0 &&

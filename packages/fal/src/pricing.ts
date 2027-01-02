@@ -19,6 +19,7 @@ import {
 	externalAdvice,
 	externalEstimate,
 	externalRateCard,
+	isExternalPriceQuotable,
 } from './unit-pricing.ts'
 
 /**
@@ -1081,6 +1082,110 @@ export const SUPPLEMENTED_ENDPOINTS: readonly string[] =
 
 export const hasPricingSupplement = (endpoint: string): boolean =>
 	Object.hasOwn(SUPPLEMENTS, endpoint)
+
+/**
+ * Single source of truth for whether a fal model can be quoted before sending
+ * (shared by catalog indexing, SQLite `models.quotable`, `spec()`, and `pica plan`).
+ */
+export function isFalModelQuotable(
+	model: Pick<CatalogModel, 'id' | 'unitPrice' | 'unit' | 'fields'>,
+): boolean {
+	const endpoint = model.id.startsWith('fal:')
+		? model.id.slice('fal:'.length)
+		: model.id
+	return (
+		hasPricingSupplement(endpoint) ||
+		isExternalPriceQuotable({
+			endpoint,
+			unitPrice: model.unitPrice,
+			unit: model.unit,
+			fields: model.fields,
+		})
+	)
+}
+
+const VARIABLE_BILLING_UNITS = new Set([
+	'second',
+	'seconds',
+	'minute',
+	'minutes',
+	'megapixel',
+	'megapixels',
+	'1000 characters',
+])
+
+function supplementRateLabel(endpoint: string): string | null {
+	const entry = Object.hasOwn(SUPPLEMENTS, endpoint)
+		? SUPPLEMENTS[endpoint]
+		: undefined
+	if (!entry) return null
+	const card = entry.rateCard()
+	if (card.rates.length === 1) {
+		const rate = card.rates[0]!
+		if (rate.meter === 'character') {
+			return formatUnitPrice({
+				unitPrice: Number((rate.unitUsd * 1000).toPrecision(6)),
+				unit: '1000 characters',
+			})
+		}
+		return formatUnitPrice({ unitPrice: rate.unitUsd, unit: rate.meter })
+	}
+	return null
+}
+
+/**
+ * Formats the header price label shown by `spec(id)` for a fal model from the
+ * same pricing facts that govern `models.quotable` and `pica plan`.
+ */
+export function falPriceLabel(args: {
+	endpoint: string
+	quotable: boolean
+	unitPrice: number | null
+	unit: string | null
+	defaultUsd: number | null
+}): string {
+	const rawList =
+		args.unitPrice !== null && args.unit !== null
+			? formatUnitPrice({ unitPrice: args.unitPrice, unit: args.unit })
+			: null
+
+	if (!args.quotable) {
+		return rawList ? `unquotable (list: ${rawList})` : 'unquotable'
+	}
+
+	const defaultLabel =
+		args.defaultUsd !== null && args.defaultUsd > 0
+			? `default ${formatUnitPrice({ unitPrice: args.defaultUsd, unit: 'call' })}`
+			: null
+
+	if (hasPricingSupplement(args.endpoint)) {
+		const hasExternalCard =
+			args.unitPrice !== null &&
+			args.unit !== null &&
+			externalRateCard({
+				endpoint: args.endpoint,
+				price: { unitPrice: args.unitPrice, unit: args.unit },
+				now: new Date(0),
+			}) !== null
+		if (hasExternalCard && rawList) {
+			return defaultLabel ? `${rawList} (${defaultLabel})` : rawList
+		}
+		if (defaultLabel) return defaultLabel
+		return supplementRateLabel(args.endpoint) ?? rawList ?? 'quotable'
+	}
+
+	if (rawList) {
+		const normUnit = (args.unit ?? '').trim().toLowerCase()
+		if (VARIABLE_BILLING_UNITS.has(normUnit) && defaultLabel) {
+			return `${rawList} (${defaultLabel})`
+		}
+		return rawList
+	}
+	if (args.defaultUsd !== null) {
+		return formatUnitPrice({ unitPrice: args.defaultUsd, unit: 'request' })
+	}
+	return 'quotable'
+}
 
 export type SupplementPricing = {
 	quote: Quote

@@ -22,8 +22,7 @@ import {
 	type ExternalPrice,
 	type FetchLike,
 } from './client.ts'
-import { hasPricingSupplement } from './pricing.ts'
-import { isExternalPriceQuotable } from './unit-pricing.ts'
+import { isFalModelQuotable } from './pricing.ts'
 
 export { parseOpenApiSpec }
 
@@ -128,14 +127,12 @@ export function falModelToCatalog(args: {
 
 	const unitPrice = price ? price.unitPrice : null
 	const unit = price ? price.unit : null
-	const quotable =
-		hasPricingSupplement(entry.endpointId) ||
-		isExternalPriceQuotable({
-			endpoint: entry.endpointId,
-			unitPrice,
-			unit,
-			fields,
-		})
+	const quotable = isFalModelQuotable({
+		id: `fal:${entry.endpointId}`,
+		unitPrice,
+		unit,
+		fields,
+	})
 
 	const description =
 		entry.description !== entry.displayName &&
@@ -182,14 +179,12 @@ function mergeListMetadata(
 	const unit = price ? price.unit : prev.unit
 	const task =
 		entry.category !== null ? normalizeTask(entry.category) : prev.task
-	const quotable =
-		hasPricingSupplement(entry.endpointId) ||
-		isExternalPriceQuotable({
-			endpoint: entry.endpointId,
-			unitPrice,
-			unit,
-			fields: prev.fields,
-		})
+	const quotable = isFalModelQuotable({
+		id: prev.id,
+		unitPrice,
+		unit,
+		fields: prev.fields,
+	})
 	const description =
 		entry.description !== entry.displayName &&
 		entry.description !== entry.endpointId
