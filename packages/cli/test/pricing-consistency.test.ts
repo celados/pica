@@ -2,7 +2,9 @@ import type { CatalogModel, CatalogSnapshot } from '@celados/pica-core/catalog'
 
 import { extractFields } from '@celados/pica-core/catalog'
 import {
+	defaultCallUsd,
 	hasPricingSupplement,
+	SUPPLEMENTED_ENDPOINTS,
 	supplementPricing,
 	unitPriceQuote,
 } from '@celados/pica-fal/pricing'
@@ -218,12 +220,38 @@ describe('pica#50: single source of pricing truth across spec(), models.quotable
 				},
 			},
 		}),
-		// Supplement-priced TTS model whose raw unit is "1 / units" and default_usd is 0
+		// Supplement-priced TTS model whose raw unit is "1 / units" and required prompt has no default
 		makeFalModel({
 			endpoint: 'google/gemini-3.8-flash-tts',
 			task: 'text-to-speech',
 			unitPrice: 1,
 			unit: 'units',
+			staleQuotable: true,
+			inputSchema: {
+				type: 'object',
+				required: ['prompt'],
+				properties: { prompt: { type: 'string' } },
+			},
+		}),
+		// Paid character-billed model whose schema has an empty default string -> must NOT become default_usd = 0
+		makeFalModel({
+			endpoint: 'acme/paid-tts-empty-default',
+			task: 'text-to-speech',
+			unitPrice: 0.05,
+			unit: '1000 characters',
+			staleQuotable: true,
+			inputSchema: {
+				type: 'object',
+				required: ['text'],
+				properties: { text: { type: 'string', default: '' } },
+			},
+		}),
+		// Explicitly free model (unitPrice === 0) -> default_usd = 0 IS justified
+		makeFalModel({
+			endpoint: 'acme/free-model',
+			task: 'text-to-image',
+			unitPrice: 0,
+			unit: 'images',
 			staleQuotable: true,
 			inputSchema: {
 				type: 'object',
@@ -272,6 +300,27 @@ describe('pica#50: single source of pricing truth across spec(), models.quotable
 		expect(byId.get('fal:elevenlabs/sound-effects/v3')?.quotable).toBe(1)
 		expect(byId.get('fal:fal-ai/vibevoice')?.quotable).toBe(0)
 		expect(byId.get('fal:acme/opaque-units')?.quotable).toBe(0)
+		// pica#52: paid character-billed models with missing/empty prompt default must have default_usd = null, never 0
+		expect(byId.get('fal:google/gemini-3.8-flash-tts')?.default_usd).toBeNull()
+		expect(byId.get('fal:acme/paid-tts-empty-default')?.default_usd).toBeNull()
+		// Explicitly free model (unit_price === 0) keeps default_usd = 0
+		expect(byId.get('fal:acme/free-model')?.default_usd).toBe(0)
+
+		// pica#52: catalog-wide invariant — no model without explicit free pricing may have default_usd === 0
+		for (const row of rows) {
+			if (row.default_usd === 0) {
+				expect(row.unit_price).toBe(0)
+			}
+		}
+		for (const endpoint of SUPPLEMENTED_ENDPOINTS) {
+			const def = defaultCallUsd({
+				id: `fal:${endpoint}`,
+				unitPrice: 1,
+				unit: 'units',
+				inputSchema: { type: 'object', properties: {} },
+			})
+			expect(def, endpoint).not.toBe(0)
+		}
 
 		// Verify 30s of elevenlabs/music/v2.5 ($0.6/min) quotes to $0.30 via both music_length_ms and composition_plan
 		const musicModel = models[0]!

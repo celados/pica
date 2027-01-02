@@ -462,12 +462,15 @@ function geminiTtsSupplement(tier: 'flash' | 'flash-lite'): EndpointSupplement {
 	const isMultiSpeaker = (input: Record<string, unknown>) =>
 		(Array.isArray(input.turns) && input.turns.length > 0) ||
 		(Array.isArray(input.speakers) && input.speakers.length > 0)
-	const usageOf = (input: Record<string, unknown>): Usage[] => [
-		{
-			meter: 'character',
-			quantity: typeof input.prompt === 'string' ? [...input.prompt].length : 0,
-		},
-	]
+	const usageOf = (input: Record<string, unknown>): Usage[] | null => {
+		if (typeof input.prompt !== 'string') return null
+		return [
+			{
+				meter: 'character',
+				quantity: [...input.prompt].length,
+			},
+		]
+	}
 
 	return {
 		rateCard: () => ({
@@ -487,7 +490,8 @@ function geminiTtsSupplement(tier: 'flash' | 'flash-lite'): EndpointSupplement {
 		}),
 		estimate: (input) => {
 			if (isMultiSpeaker(input)) return null
-			return { usage: usageOf(input), bound: 'exact' }
+			const usage = usageOf(input)
+			return usage ? { usage, bound: 'exact' } : null
 		},
 		measure: (_outcome, input) => {
 			if (isMultiSpeaker(input)) return null
@@ -1252,6 +1256,11 @@ export function unitPriceQuote(args: {
 	}
 }
 
+/** Whether a rate card actually declares zero price (explicitly free). */
+function isFreeRateCard(card: RateCard): boolean {
+	return card.baseUsd === 0 && card.rates.every((rate) => rate.unitUsd === 0)
+}
+
 /**
  * What one call costs with nothing stated but what the model demands, in USD:
  * the same quote a request gets. Null when the parameters decide it.
@@ -1273,7 +1282,12 @@ export function defaultCallUsd(
 					inputSchema,
 					now: new Date(0),
 				})
-	return priced && priced.quote.nanoUsd / 1e9
+	if (!priced) return null
+	// Never report $0 as a default call price unless the rate card is actually free.
+	if (priced.quote.nanoUsd === 0 && !isFreeRateCard(priced.rateCard)) {
+		return null
+	}
+	return priced.quote.nanoUsd / 1e9
 }
 
 /** Measures delivered usage for an endpoint with a pricing supplement. */

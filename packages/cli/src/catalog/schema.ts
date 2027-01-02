@@ -11,7 +11,7 @@ import { vendorOf } from '../vendors/vendor.ts'
  */
 
 /** Bumping this rebuilds local SQLite tables from cached `package.json.zst` without a download. */
-export const CATALOG_TABLE_VERSION = 6
+export const CATALOG_TABLE_VERSION = 7
 
 const CATALOG_TABLES: ReadonlySet<string> = new Set([
 	'models',
