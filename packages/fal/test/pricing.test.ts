@@ -560,6 +560,11 @@ describe('what one default call costs', () => {
 		expect(usdOf(0.1, '1000 characters')).toBeNull()
 		expect(usdOf(0.1, 'compute seconds')).toBeNull()
 		expect(usdOf(null, null)).toBeNull()
+		// Character-billed TTS supplements with required prompt must return null, never $0.
+		expect(usdOf(1, 'units', {}, 'google/gemini-3.8-flash-tts')).toBeNull()
+		expect(
+			usdOf(0.03, '1000 characters', {}, 'google/gemini-3.8-flash-lite-tts'),
+		).toBeNull()
 	})
 
 	it('is what a request with only a prompt is quoted, supplements included', async () => {
