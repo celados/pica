@@ -304,7 +304,7 @@ export function adviceOf(stop: Stop, next: string): string {
 		case 'CHECK_BY_HAND':
 			return `Look at the newest generations of that account on the provider's site. Only when it is not there, allow paying again: pica job.retry --attempt ${stop.attemptId}`
 		case 'ACCOUNT_REFUSED':
-			return `A person must fix the provider account (key or balance). Then run the same again: ${next}`
+			return `A person must fix what it names: the key, the balance, or an outdated Pica. Then run the same again: ${next}`
 		case 'BUDGET_EXCEEDED':
 			return 'Raise budget.perRunUsd or budget.perDayUsd in pica.config.ts, if the user agrees. What is done stays done.'
 		case 'PRICE_UNKNOWN':

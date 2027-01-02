@@ -5,7 +5,9 @@ import type { Stage, StageHooks } from '@celados/pica-testkit/contract'
 import { providerContract } from '@celados/pica-testkit/contract'
 
 import { createHiggsfieldProvider } from '../src/provider.ts'
+import { checkedCall } from '../src/rehearsal.ts'
 import fixtures from './fixtures/higgsfield-samples.json' with { type: 'json' }
+import tools from './fixtures/higgsfield-tools.json' with { type: 'json' }
 
 const { generation } = fixtures.jobStatuses.imageCompleted
 
@@ -101,7 +103,7 @@ function stage(hooks: StageHooks): Stage {
 	return {
 		provider: createHiggsfieldProvider({
 			account: 'main',
-			call,
+			call: checkedCall(tools, call),
 			usdPerCredit: 0.02,
 			fetch: async () => new Response(null),
 		}),

@@ -23,6 +23,7 @@ import {
 	isValidHiggsfieldModel,
 	type HiggsfieldOutputType,
 } from './schema.ts'
+import { withContext } from './tools.ts'
 
 // Higgsfield `Provider` adapter (`hf:<account>`, prefix `hf`).
 // Web APIs only: the transport `call(tool, input, signal)` is injected.
@@ -58,7 +59,11 @@ export function probeHiggsfield(
 	call: McpCall,
 	signal: AbortSignal,
 ): Promise<CallOutcome> {
-	return call('models_explore', { action: 'list', limit: 1 }, signal)
+	return withContext(call)(
+		'models_explore',
+		{ action: 'list', limit: 1 },
+		signal,
+	)
 }
 
 type PreparedHiggsfieldRequest = {
@@ -509,7 +514,14 @@ function parseSubmitOutcome(outcome: CallOutcome): Submitted {
 				case 'connect':
 					return { kind: 'busy', message: outcome.message }
 				case 'invalid':
-					return { kind: 'rejected', message: outcome.message }
+					// Not the vendor's verdict on the request, which would be kept as
+					// final: the tool changed, and the same request works again once
+					// Pica fits it.
+					return {
+						kind: 'account',
+						scope: 'request',
+						message: `Pica's call does not fit Higgsfield's tool, so nothing was sent; a newer Pica may: ${outcome.message}`,
+					}
 				default: {
 					const _exhaustive: never = outcome.reason
 					return _exhaustive
@@ -580,7 +592,8 @@ export function createHiggsfieldProvider(
 ): Provider {
 	const account = options.account.trim()
 	if (!account) throw new Error('Higgsfield account name must not be empty')
-	const { call, usdPerCredit } = options
+	const { usdPerCredit } = options
+	const call = withContext(options.call)
 	if (!Number.isFinite(usdPerCredit) || usdPerCredit < 0) {
 		throw new Error('usdPerCredit must be a non-negative finite number')
 	}
@@ -635,12 +648,12 @@ export function createHiggsfieldProvider(
 			model,
 			...(outputType !== '3d' ? { use_unlim: false } : {}),
 		}
-		const estimateInput: Record<string, unknown> = {
-			params: estimateParams,
-			...(outputType === 'audio' ? { context: 'pica cost estimate' } : {}),
-		}
 
-		const outcome = await read(ESTIMATE_TOOL[outputType], estimateInput, signal)
+		const outcome = await read(
+			ESTIMATE_TOOL[outputType],
+			{ params: estimateParams },
+			signal,
+		)
 		if (outcome.kind === 'tool_error') {
 			// Model does not support cost estimation or requires uploaded media first.
 			return { request: preparedRequest, price: null }
