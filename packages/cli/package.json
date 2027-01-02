@@ -1,6 +1,6 @@
 {
 	"name": "@celados/pica-cli",
-	"version": "3.11.2",
+	"version": "3.11.3",
 	"private": true,
 	"bin": {
 		"pica": "./dist/pica"
@@ -10,9 +10,9 @@
 		"build": "bun run --cwd ../live build && vp build && chmod +x dist/pica"
 	},
 	"dependencies": {
-		"@celados/argc": "^20.1.0",
+		"@celados/argc": "^21.0.0",
 		"@celados/argc-latch": "^3.3.0",
-		"@celados/argc-repl": "^4.2.1",
+		"@celados/argc-repl": "^5.0.0",
 		"@celados/pica-core": "workspace:*",
 		"@celados/pica-fal": "workspace:*",
 		"@celados/pica-higgsfield": "workspace:*",
