@@ -31,6 +31,23 @@ const LEAKS =
 	/undefined|\[object|NaN|TypeError|at .*\.ts:\d|is not an object|JSON Parse|verbose: true/u
 
 const BRIEFLY = { PICA_WAIT_SECONDS: '2' }
+/** The time was over, and nothing had gone wrong yet. */
+const TOO_EARLY =
+	/message: "?(?:Not finished yet\.|Not sent yet: this run had no time left for it\.)"?$/mu
+
+/**
+ * Runs until the fault was met. On a busy machine the first two seconds may end
+ * before the call that breaks: going on is what a person would do, and costs nothing.
+ */
+async function meet(w: World, env: Record<string, string> = {}) {
+	for (let seconds = 2; ; seconds *= 2) {
+		const said = await w.pica('run', {
+			...env,
+			PICA_WAIT_SECONDS: String(seconds),
+		})
+		if (!TOO_EARLY.test(said.text) || seconds > 16) return said
+	}
+}
 
 async function hold(
 	w: World,
@@ -45,6 +62,7 @@ async function hold(
 	expect(broken.code, broken.text).not.toBe(0)
 	if (expected.words !== false) expect(broken.text).toContain(SAID)
 	expect(broken.text).toMatch(/message: ["']?\w/u)
+	expect(broken.text).not.toMatch(TOO_EARLY)
 	expect(broken.text).toMatch(/hint/u)
 	expect(broken.text).not.toMatch(LEAKS)
 	const before = w.paid
@@ -169,7 +187,7 @@ job`,
 						expect(plan.text).toContain(SAID)
 						expect(plan.text).not.toMatch(LEAKS)
 					}
-					const broken = await w.pica('run', { ...env, ...BRIEFLY })
+					const broken = await meet(w, env)
 					await hold(w, broken, {
 						after: 'made',
 						sent: false,
@@ -185,8 +203,8 @@ job`,
 			`generate_image ${how}`,
 			async () => {
 				using w = open(`generate-${how}`)
-				const env = { PICA_TEST_HF_FAULT: `generate_image ${how}`, ...BRIEFLY }
-				await hold(w, await w.pica('run', env), {
+				const env = { PICA_TEST_HF_FAULT: `generate_image ${how}` }
+				await hold(w, await meet(w, env), {
 					after: ON_GENERATE[how],
 					sent: true,
 					words: how !== 'babbles',
@@ -200,8 +218,8 @@ job`,
 			`job_status ${how}`,
 			async () => {
 				using w = open(`status-${how}`)
-				const env = { PICA_TEST_HF_FAULT: `job_status ${how}`, ...BRIEFLY }
-				await hold(w, await w.pica('run', env), {
+				const env = { PICA_TEST_HF_FAULT: `job_status ${how}` }
+				await hold(w, await meet(w, env), {
 					after: 'made',
 					sent: true,
 					words: how !== 'babbles',
@@ -227,7 +245,7 @@ job`,
 					}
 					// What was put is not read again: any 2xx is as good as another.
 					const taken = call === 'put' && /^2/u.test(how)
-					const broken = await w.pica('run', taken ? {} : BRIEFLY)
+					const broken = await (taken ? w.pica('run') : meet(w))
 					if (taken) {
 						expect(broken.code, broken.text).toBe(0)
 						expect(w.paid).toBe(1)
@@ -406,7 +424,7 @@ job`,
 						answer: call === 'download' ? ofFile(how, answer) : answer,
 					}
 					const expected = gives[how]!
-					const broken = await w.pica('run', BRIEFLY)
+					const broken = await meet(w)
 					if (expected === fine) {
 						expect(broken.code, broken.text).toBe(0)
 						expect(broken.text).not.toMatch(LEAKS)
