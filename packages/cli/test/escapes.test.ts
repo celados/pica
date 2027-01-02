@@ -267,3 +267,52 @@ await a.result.images[0].pull('./painting.png')`,
 	},
 	PATIENCE,
 )
+
+test.concurrent(
+	'an install goes on when its download breaks halfway',
+	async () => {
+		const dir = join(root, 'broken-install')
+		mkdirSync(dir)
+		const program = Buffer.from(`#!/bin/sh\necho 1\n${'#'.repeat(4000)}`)
+		const sha = createHash('sha256').update(program).digest('hex')
+		const asked: string[] = []
+		using server = Bun.listen({
+			hostname: '127.0.0.1',
+			port: 0,
+			socket: {
+				data(socket, data) {
+					const path = data.toString().split(' ')[1]!
+					asked.push(path)
+					const body = path.endsWith('.sha256') ? Buffer.from(sha) : program
+					const half = asked.length === 1
+					socket.write(
+						Buffer.concat([
+							Buffer.from(
+								`HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n`,
+							),
+							half ? body.subarray(0, body.length / 2) : body,
+						]),
+					)
+					socket.end()
+				},
+			},
+		})
+		const code = await Bun.spawn(
+			['sh', join(import.meta.dir, '../../../install.sh')],
+			{
+				env: {
+					...process.env,
+					HOME: dir,
+					PICA_INSTALL_DIR: join(dir, 'bin'),
+					PICA_RELEASES_URL: `http://127.0.0.1:${server.port}`,
+				},
+				stdout: 'ignore',
+				stderr: 'ignore',
+			},
+		).exited
+		expect(code).toBe(0)
+		expect(asked).toHaveLength(3)
+		expect(readFileSync(join(dir, 'bin', 'pica')).equals(program)).toBe(true)
+	},
+	PATIENCE,
+)

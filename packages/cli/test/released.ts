@@ -17,7 +17,12 @@ const EACH = 2
 
 if (!process.env.FAL_KEY) throw new Error('FAL_KEY is not set')
 const home = mkdtempSync(join(tmpdir(), 'pica-stranger-'))
+/** How this machine reaches the network is no part of being a stranger. */
+const proxies = Object.fromEntries(
+	Object.entries(process.env).filter(([name]) => /_proxy$/iu.test(name)),
+)
 const env = {
+	...proxies,
 	PATH: `${join(home, 'bin')}:${process.env.PATH}`,
 	HOME: home,
 	FAL_KEY: process.env.FAL_KEY,

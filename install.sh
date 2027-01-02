@@ -31,6 +31,19 @@ sha256_of() {
   fi
 }
 
+# `curl --retry` gives up on a transfer that breaks halfway, so it is asked again here.
+download() {
+  for pause in 1 2 4 0; do
+    if said="$(curl -fsSL --retry 3 --speed-limit 1 --speed-time 30 -w '%{http_code}' "$1" -o "$2")"; then
+      return 0
+    fi
+    # The server did answer, and there is no such file.
+    [ "$said" != 404 ] || return 1
+    sleep "$pause"
+  done
+  return 1
+}
+
 # Everything runs from here, so a download of this script that was cut short does nothing.
 main() {
   version="${PICA_VERSION:-latest}"
@@ -78,7 +91,7 @@ main() {
 
   echo "Downloading pica ($version)" >&2
   for file in pica pica.sha256; do
-    curl -fsSL --retry 3 "$from/$file" -o "$tmp_dir/$file" ||
+    download "$from/$file" "$tmp_dir/$file" ||
       fail "could not download $from/$file"
   done
 
