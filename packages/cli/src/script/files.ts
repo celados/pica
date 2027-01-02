@@ -3,7 +3,7 @@ import type { FileFacts } from '@celados/pica-core/provider'
 import type { Storage } from '@celados/pica-core/storage'
 
 import { domainError } from '@celados/argc'
-import { typeOfFile } from '@celados/pica-core/media-type'
+import { SIGNATURE_BYTES, typeOfFile } from '@celados/pica-core/media-type'
 import { probeMedia } from '@celados/pica-core/probe'
 import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
@@ -125,12 +125,13 @@ export class ScriptFiles {
 				hash.update(chunk)
 				size += chunk.byteLength
 			}
-			const contentType = typeOfFile({ url })
 			const reader: RangeReader = {
 				size,
 				read: async (start, end) =>
 					await Bun.file(path).slice(start, end).bytes(),
 			}
+			const head = await reader.read(0, SIGNATURE_BYTES)
+			const contentType = typeOfFile({ url, head })
 			const probed = await probeMedia(contentType, reader)
 			const facts: FileFacts = {
 				sha256: hash.digest('hex'),
@@ -176,6 +177,7 @@ export class ScriptFiles {
 				const bytes = Buffer.concat(chunks, size)
 				const resolvedType = typeOfFile({
 					url,
+					head: bytes,
 					...(contentType ? { contentType } : {}),
 				})
 				const reader: RangeReader = {

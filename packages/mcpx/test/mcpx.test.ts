@@ -102,6 +102,19 @@ if (mode === 'reauth_rejected') {
 	process.exit(1)
 }
 
+if (mode === 'misfit_rejected') {
+	process.stderr.write([
+		'$mcpx:',
+		'  error:',
+		'    code: INVALID_ARGUMENTS',
+		'    message: "input.context is required"',
+		'  effects:',
+		'    - rejected tripo.tripo_text_to_model not_sent',
+		'',
+	].join('\\n'))
+	process.exit(1)
+}
+
 if (mode === 'unknown_account_with_effect') {
 	process.stderr.write([
 		'$mcpx:',
@@ -336,6 +349,15 @@ describe('mcpxCall subprocess transport (receipt-only, raw)', () => {
 			reason: 'auth',
 			code: 'REAUTH_REQUIRED',
 		})
+
+		// The receipt says it was not sent, the code says why: no use in asking again.
+		expect(
+			await makeCall('misfit_rejected')(
+				'tripo_text_to_model',
+				{},
+				AbortSignal.timeout(5000),
+			),
+		).toMatchObject({ kind: 'not_run', reason: 'invalid' })
 
 		// Pre-dispatch codes with NO effect receipt -> not_run
 		expect(

@@ -105,8 +105,10 @@ export class LocalFiles implements FileStore, Storage {
 		hint: { contentType?: string; url?: string },
 		signal: AbortSignal,
 	): Promise<FileFacts> {
-		const contentType = typeOfFile(hint)
 		return await this.#write(body, signal, async (temp, written) => {
+			const head = await Bun.file(temp).slice(0, 512).bytes()
+			const contentType = typeOfFile({ ...hint, head })
+			refuseWrongBytes(head, contentType)
 			const probed = await probeMedia(contentType, readerOf(temp, written.size))
 			await this.#publish(temp, written.sha256, contentType)
 			return { ...written, contentType, ...probed }
@@ -163,6 +165,34 @@ export class LocalFiles implements FileStore, Storage {
 		const extension = extensionOf(mediaTypeOf(contentType)) ?? '.bin'
 		await rename(temp, join(folder, `${sha256}${extension}`))
 	}
+}
+
+const MEDIA = /^(?:image|video|audio|model)\//u
+/** Media that is written as text. */
+const WRITTEN = /svg|mpegurl|^model\//u
+const HTML = /^\s*<(?:!doctype html|html)/iu
+
+/**
+ * A server that answers 200 with a login page or an error must not become the
+ * picture somebody paid for: once stored, it would be reused for good.
+ */
+function refuseWrongBytes(head: Uint8Array, type: string) {
+	if (!MEDIA.test(type)) return
+	if (head.length === 0)
+		throw new Error(`An empty file came instead of ${type}.`)
+	const said = textOf(head)
+	if (said === null || (WRITTEN.test(type) && !HTML.test(said))) return
+	throw new Error(
+		`Text came instead of ${type}: ${said.replaceAll(/\s+/gu, ' ').trim().slice(0, 120)}`,
+	)
+}
+
+/** These bytes as text, or null: every picture, sound and film has others in its head. */
+function textOf(bytes: Uint8Array): string | null {
+	if (bytes.some((each) => each < 9 || (each > 13 && each < 32))) return null
+	// The last character may be cut in two; anywhere else it is no text.
+	const text = new TextDecoder().decode(bytes).replace(/\uFFFD{1,3}$/u, '')
+	return text.includes('\uFFFD') ? null : text
 }
 
 const readerOf = (path: string, size: number): RangeReader => ({

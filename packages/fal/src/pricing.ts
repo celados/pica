@@ -1307,6 +1307,7 @@ export function measureSupplement(
 export async function explainUnpriced(args: {
 	model: string
 	listPrice: Pick<ExternalPrice, 'unitPrice' | 'unit'> | null
+	inputSchema?: Record<string, unknown>
 	checkKey: () => Promise<void>
 }): Promise<string> {
 	if (hasPricingSupplement(args.model))
@@ -1320,5 +1321,5 @@ export async function explainUnpriced(args: {
 		now: new Date(),
 	})
 	const billed = `billed by ${price.unit} (${formatUnitPrice(price)})`
-	return card ? `${billed}: ${externalAdvice(card)}` : billed
+	return card ? `${billed}: ${externalAdvice(card, args.inputSchema)}` : billed
 }

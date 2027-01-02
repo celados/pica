@@ -1,3 +1,4 @@
+import { messageOf } from '@celados/pica-core/words'
 import { isValidEndpoint, probeFalKey } from '@celados/pica-fal/client'
 import {
 	defaultCallUsd,
@@ -13,9 +14,6 @@ import { FalProviderSchema } from '../config/define.ts'
 import { mask, placeOf, readSecret } from '../secrets.ts'
 
 type FalProviderAccount = v.InferOutput<typeof FalProviderSchema>
-
-const messageOf = (error: unknown) =>
-	error instanceof Error ? error.message : String(error)
 
 function asFalAccount(account: VendorAccount): FalProviderAccount {
 	const parsed = v.safeParse(FalProviderSchema, account)
@@ -107,6 +105,7 @@ export const falVendor: Vendor = {
 			const reason = await explainUnpriced({
 				model: context.model,
 				listPrice: context.listPrice,
+				inputSchema: context.inputSchema,
 				checkKey: async () => {
 					await firstFalKey(context.accounts)
 				},

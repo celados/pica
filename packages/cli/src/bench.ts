@@ -298,7 +298,9 @@ export function validateInput(
 export function adviceOf(stop: Stop, next: string): string {
 	switch (stop.code) {
 		case 'PENDING':
-			return `Already paid and still being made. Go on with it, as often as it takes: ${next}`
+			if (stop.unsent)
+				return `Run the same again: ${next}\nIf it stops for the same reason, that reason must go first.`
+			return `Already paid, and not paid again. Go on with it, as often as it takes: ${next}`
 		case 'UNKNOWN_SUBMIT':
 			return `Run the same again later, it keeps looking for the request: ${next}\nTo give up on it and allow paying again: pica job.retry --attempt ${stop.attemptId}`
 		case 'CHECK_BY_HAND':
@@ -308,11 +310,11 @@ export function adviceOf(stop: Stop, next: string): string {
 		case 'BUDGET_EXCEEDED':
 			return 'Raise budget.perRunUsd or budget.perDayUsd in pica.config.ts, if the user agrees. What is done stays done.'
 		case 'PRICE_UNKNOWN':
-			return 'Pick a model with a price, or, if the user agrees, list this one in budget.allowUnpriced in pica.config.ts.'
+			return 'Correct the request if the reason is in it. Else pick a model with a price, or, if the user agrees, list this one in budget.allowUnpriced in pica.config.ts.'
 		case 'PROVIDER_MISSING':
 			return 'Configure that account in pica.config.ts again: a job is only read back with the account that sent it.'
 		case 'PROVIDER_UNREACHABLE':
-			return `Nothing was sent. Run the same again: ${next}`
+			return `Nothing was sent. If it names the key or the account, a person must fix that first. Then run the same again: ${next}`
 		case 'BYTES_LOST':
 			return `To generate it again, and pay again: pica job.retry --attempt ${stop.attemptId}`
 		case 'NOT_SENT':

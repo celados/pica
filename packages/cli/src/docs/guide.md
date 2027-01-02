@@ -140,7 +140,7 @@ locally, and signed so vendors read them without an upload.
 
 `pull` copies the ones you want into the project: `job.pull()` for all of a job with
 its `result.json`, `file.pull(path)` for one under your name. It never replaces a file
-Pica did not make.
+Pica did not make, and one run puts no two things at one path: give each job its own folder.
 
 `pica query` finds past work; `pica job.pull --jobs <job>` exports it without a script.
 

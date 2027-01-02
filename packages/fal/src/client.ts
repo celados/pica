@@ -10,6 +10,7 @@ import { sha256Hex } from '@celados/pica-core/digest'
 import { filesOf, isFileRef } from '@celados/pica-core/file'
 import { isRecord } from '@celados/pica-core/pointer'
 import { isSafePublicHttpsUrl } from '@celados/pica-core/public-url'
+import { messageOf } from '@celados/pica-core/words'
 
 import { extractFalDelivery } from './delivery.ts'
 
@@ -60,6 +61,23 @@ function combineSignal(
 	return signal ? AbortSignal.any([signal, timeout]) : timeout
 }
 
+/** Waits, but no longer than whoever asked does. */
+async function pause(ms: number, signal: AbortSignal | undefined) {
+	signal?.throwIfAborted()
+	await new Promise<void>((done) => {
+		const timer = setTimeout(done, ms)
+		signal?.addEventListener(
+			'abort',
+			() => {
+				clearTimeout(timer)
+				done()
+			},
+			{ once: true },
+		)
+	})
+	signal?.throwIfAborted()
+}
+
 /**
  * A free read, tried again when fal says there were too many: its catalog and
  * price endpoints allow only a few a second.
@@ -89,10 +107,7 @@ async function readPatiently(
 			if (!retryTransient || wait > maxWaitMs || options.signal?.aborted) {
 				throw error
 			}
-			await new Promise((done) =>
-				setTimeout(done, wait * (0.5 + Math.random())),
-			)
-			options.signal?.throwIfAborted()
+			await pause(wait * (0.5 + Math.random()), options.signal)
 			continue
 		}
 		const retryable =
@@ -110,14 +125,13 @@ async function readPatiently(
 				? Math.min(30_000, retryAfterSec * 1000)
 				: wait * (0.5 + Math.random())
 		// Runs that were turned away together must not come back together.
-		await new Promise((done) => setTimeout(done, delayMs))
-		options.signal?.throwIfAborted()
+		await pause(delayMs, options.signal)
 	}
 }
 
 /** Strips the API key from any error text so secrets never enter logs or errors. */
 export function sanitizeError(error: unknown, apiKey?: string): string {
-	const text = error instanceof Error ? error.message : String(error)
+	const text = messageOf(error)
 	return apiKey && apiKey.length > 0
 		? text.replaceAll(apiKey, '[REDACTED]')
 		: text
@@ -139,6 +153,24 @@ export function detailOf(text: string): string {
 	}
 	return detail.trim().slice(0, FAL_DETAIL_LIMIT)
 }
+
+/** Reads an answer that should be JSON; one that is not is told as it came. */
+function jsonOf(text: string, what: string): unknown {
+	try {
+		return JSON.parse(text)
+	} catch {
+		throw unreadable(text, what)
+	}
+}
+
+function recordOf(text: string, what: string): Record<string, unknown> {
+	const body = jsonOf(text, what)
+	if (!isRecord(body)) throw unreadable(text, what)
+	return body
+}
+
+const unreadable = (text: string, what: string) =>
+	new Error(`${what} came back unreadable: ${detailOf(text) || '(empty)'}`)
 
 /** Validates a bare fal endpoint path (`owner/model` or `owner/model/subpath`). */
 export function isValidEndpoint(endpoint: string): boolean {
@@ -217,7 +249,11 @@ export async function probeFalKey(
 export async function fetchPricing(
 	endpoint: string,
 	key: string,
-	options: RequestOptions & { maxWaitMs?: number } = {},
+	options: RequestOptions & {
+		maxWaitMs?: number
+		/** Told why there is no price, when fal says so. */
+		onNone?: (said: string) => void
+	} = {},
 ): Promise<ExternalPrice | null> {
 	const url = `${API_BASE}/models/pricing?endpoint_id=${encodeURIComponent(endpoint)}`
 	const response = await readPatiently(url, authHeaders(key), options)
@@ -226,18 +262,24 @@ export async function fetchPricing(
 		response.status === 404 ||
 		response.status === 422
 	) {
-		await response.text().catch(() => '')
+		const said = detailOf(await response.text().catch(() => ''))
+		if (said) options.onNone?.(sanitizeError(said, key))
 		return null
 	}
+	const text = await response.text()
 	if (!response.ok) {
-		await response.text().catch(() => '')
 		const refused = response.status === 401 || response.status === 403
 		const what = refused ? 'fal refused the key: pricing' : 'fal pricing'
-		throw new Error(`${what} HTTP ${response.status}`, {
-			cause: response.status,
-		})
+		const said = detailOf(text)
+		throw new Error(
+			sanitizeError(
+				`${what} HTTP ${response.status}${said ? `: ${said}` : ''}`,
+				key,
+			),
+			{ cause: response.status },
+		)
 	}
-	const body = (await response.json()) as {
+	const body = recordOf(text, 'The price from fal') as {
 		prices?: {
 			endpoint_id?: unknown
 			unit_price?: unknown
@@ -245,7 +287,9 @@ export async function fetchPricing(
 			currency?: unknown
 		}[]
 	}
-	const prices = Array.isArray(body.prices) ? body.prices : []
+	// Another shape is fal having changed, not a model without a price.
+	if (!Array.isArray(body.prices)) throw unreadable(text, 'The price from fal')
+	const { prices } = body
 	const match =
 		prices.find((entry) => entry.endpoint_id === endpoint) ??
 		(prices.length === 1 ? prices[0] : undefined)
@@ -418,7 +462,7 @@ export async function uploadToFalStorage(
 			),
 		)
 	}
-	const initBody = JSON.parse(initText) as {
+	const initBody = recordOf(initText, 'The upload address from fal') as {
 		upload_url?: unknown
 		file_url?: unknown
 	}
@@ -426,7 +470,7 @@ export async function uploadToFalStorage(
 		typeof initBody.upload_url !== 'string' ||
 		typeof initBody.file_url !== 'string'
 	) {
-		throw new Error('fal upload initiate returned invalid URLs')
+		throw unreadable(initText, 'The upload address from fal')
 	}
 
 	if (!multipart) {
@@ -549,7 +593,14 @@ export async function parseSubmitResponse(
 		}
 	}
 	if (!response.ok) {
-		return { kind: 'unknown', reason: `HTTP ${response.status}` }
+		const said = detailOf(text)
+		return {
+			kind: 'unknown',
+			reason: sanitizeError(
+				`HTTP ${response.status}${said ? `: ${said}` : ''}`,
+				apiKey,
+			),
+		}
 	}
 	try {
 		const body = JSON.parse(text) as {
@@ -577,7 +628,10 @@ export async function parseSubmitResponse(
 	} catch {
 		// Unreadable 2xx is still an answer we cannot trust.
 	}
-	return { kind: 'unknown', reason: 'unreadable submit response' }
+	return {
+		kind: 'unknown',
+		reason: sanitizeError(unreadable(text, 'The receipt from fal'), apiKey),
+	}
 }
 
 /** Direct queue submit helper (for callers outside the gated Provider, e.g. Cloud with webhook). */
@@ -648,15 +702,18 @@ export async function pollQueue(
 				),
 			}
 		}
-		const statusBody = (await statusRes.json()) as { status?: unknown }
-		const state = statusBody.status
+		const statusText = await statusRes.text()
+		const state = recordOf(statusText, 'The status from fal').status
 		if (typeof state === 'string' && WAITING_STATUSES.has(state)) {
 			return { kind: 'waiting' }
 		}
 		if (state !== 'COMPLETED') {
 			return {
 				kind: 'no_answer',
-				reason: `unknown fal status: ${JSON.stringify(state)}`,
+				reason: sanitizeError(
+					unreadable(statusText, 'The status from fal'),
+					key,
+				),
 			}
 		}
 
@@ -667,7 +724,7 @@ export async function pollQueue(
 		})
 		const text = await resultRes.text()
 		if (resultRes.ok) {
-			const payload = JSON.parse(text) as unknown
+			const payload = jsonOf(text, 'The result from fal')
 			return { kind: 'done', ...extractFalDelivery(payload) }
 		}
 		if (
@@ -982,8 +1039,10 @@ export async function billingEvents(
 				has_more?: unknown
 			}
 			events.push(...billingEventsOf(body))
-			if (body.has_more !== true || typeof body.next_cursor !== 'string')
+			if (body.has_more !== true)
 				return { kind: 'events', events, complete: true }
+			// More is there, but not how to get it.
+			if (typeof body.next_cursor !== 'string') break
 			cursor = body.next_cursor
 		}
 		return { kind: 'events', events, complete: false }

@@ -55,6 +55,7 @@ type UnpricedContext = {
 	/** Model id without the `<prefix>:` prefix. */
 	model: string
 	listPrice: { unitPrice: number; unit: string } | null
+	inputSchema: Record<string, unknown>
 }
 
 /**

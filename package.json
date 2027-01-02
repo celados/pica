@@ -13,7 +13,9 @@
 		"check": "vp check && harness typecheck && harness solid-guard && fallow --only-analyses dead-code,architecture && bun run build && bun test",
 		"test": "bun run build && bun test",
 		"exam": "bun run packages/cli/test/exam/run.ts",
+		"sweep": "bun run packages/cli/test/sweep.ts",
 		"mutants": "bun run packages/cli/test/mutants.ts",
+		"automutants": "bun run packages/cli/test/automutants.ts",
 		"typecheck": "harness typecheck",
 		"fmt": "vp fmt",
 		"prepare": "vp config"

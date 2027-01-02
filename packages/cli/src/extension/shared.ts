@@ -2,6 +2,7 @@ import type { InputFile, Submitted } from '@celados/pica-core/provider'
 import type { Task } from '@celados/pica-core/types'
 
 import { isRecord } from '@celados/pica-core/pointer'
+import { messageOf } from '@celados/pica-core/words'
 
 import type {
 	ExtensionAnswer,
@@ -168,9 +169,6 @@ const CONTENT_EXTENSIONS: Readonly<Record<string, string>> = {
 	'model/gltf+json': 'gltf',
 	'application/pdf': 'pdf',
 }
-
-export const messageOf = (error: unknown) =>
-	error instanceof Error ? error.message : String(error)
 
 export function sanitize(error: unknown, secrets: readonly string[]): string {
 	let text = messageOf(error)

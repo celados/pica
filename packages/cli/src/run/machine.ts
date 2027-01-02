@@ -41,7 +41,8 @@ export const machine: Machine = {
 			}
 		if (GONE_STATUS.has(response.status))
 			return { kind: 'gone', message: `HTTP ${response.status} from ${host}` }
-		if (!response.ok || !response.body)
+		// 206 is a part, 204 is nothing: neither is the file.
+		if (response.status !== 200 || !response.body)
 			throw new Error(`HTTP ${response.status} from ${host}`)
 		const contentType = response.headers.get('content-type')
 		return {

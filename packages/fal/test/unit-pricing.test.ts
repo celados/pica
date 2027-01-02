@@ -113,6 +113,12 @@ describe('external fal rate cards', () => {
 				files: [{}, {}, {}],
 			}),
 		).toEqual([{ meter: 'image', quantity: 3 }])
+		// A result whose files were not found was paid for all the same.
+		expect(
+			externalMeasure(imageCard, [{ meter: 'image', quantity: 2 }], {
+				files: [],
+			}),
+		).toEqual([{ meter: 'image', quantity: 2 }])
 
 		const secCard = externalRateCard({
 			endpoint: 'owner/vid',
@@ -207,5 +213,95 @@ describe('isExternalPriceQuotable', () => {
 				fields: emptyFields,
 			}),
 		).toBe(false)
+	})
+})
+
+describe('what came back is billed by what it is', () => {
+	const pixels = externalRateCard({
+		endpoint: 'owner/img',
+		price: { unitPrice: 0.01, unit: 'megapixels' },
+		now: NOW,
+	})!
+	const quoted = [{ meter: 'megapixel' as const, quantity: 9 }]
+
+	it.each([
+		[
+			'each by its whole megapixels',
+			[
+				[1024, 1024],
+				[1025, 1024],
+			],
+			3,
+		],
+		['a small one as one', [[10, 10]], 1],
+		// What is not known counts as it was quoted.
+		[
+			'one without a height',
+			[
+				[1024, 1024],
+				[1024, undefined],
+			],
+			9,
+		],
+		['none', [], 9],
+	])('%s', (_, sizes, quantity) => {
+		const files = sizes.map(([width, height]) => ({
+			...(width === undefined ? {} : { width }),
+			...(height === undefined ? {} : { height }),
+		}))
+		expect(externalMeasure(pixels, quoted, { files })).toEqual([
+			{ meter: 'megapixel', quantity },
+		])
+	})
+
+	it.each([
+		['minute', 0.6, { meter: 'second', unitUsd: 0.01 }],
+		['minutes', 0.6, { meter: 'second', unitUsd: 0.01 }],
+		['seconds', 0.6, { meter: 'second', unitUsd: 0.6 }],
+		['1000 characters', 0.1, { meter: 'character', unitUsd: 0.0001 }],
+	])('a price per %s', (unit, unitPrice, rate) => {
+		const card = externalRateCard({
+			endpoint: 'owner/x',
+			price: { unitPrice, unit },
+			now: NOW,
+		})!
+		expect(card.rates).toHaveLength(1)
+		expect(card.rates[0]!.meter).toBe(rate.meter as never)
+		expect(card.rates[0]!.unitUsd).toBeCloseTo(rate.unitUsd, 12)
+	})
+
+	it.each([
+		['a negative price', -1, 'images'],
+		['no number', Number.NaN, 'images'],
+		['a unit nobody knows', 1, 'compute units'],
+	])('no card for %s', (_, unitPrice, unit) => {
+		expect(
+			externalRateCard({
+				endpoint: 'owner/x',
+				price: { unitPrice, unit },
+				now: NOW,
+			}),
+		).toBeNull()
+	})
+
+	it.each([
+		['megapixels', ['image_size'], true],
+		['megapixels', ['width', 'height'], true],
+		['megapixels', ['width'], false],
+		['megapixels', ['prompt'], false],
+		['1000 characters', ['text'], true],
+		['1000 characters', ['voice'], false],
+	])('a price per %s can be told from %p: %p', (unit, names, told) => {
+		const properties = Object.fromEntries(
+			names.map((name) => [name, { type: 'string' }]),
+		)
+		expect(
+			isExternalPriceQuotable({
+				endpoint: 'a/b',
+				unitPrice: 0.01,
+				unit,
+				fields: extractFields({ type: 'object', properties }, 'params'),
+			}),
+		).toBe(told)
 	})
 })

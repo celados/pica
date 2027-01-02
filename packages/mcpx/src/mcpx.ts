@@ -146,7 +146,7 @@ function classifyFailureHeader(
 		if (toolEffects.every(isRejectedNotSent)) {
 			return {
 				kind: 'not_run',
-				reason: code === 'REAUTH_REQUIRED' ? 'auth' : 'connect',
+				reason: code === undefined ? 'connect' : (reasonOf(code) ?? 'connect'),
 				...(code ? { code } : {}),
 				message,
 			}
@@ -167,19 +167,19 @@ function classifyFailureHeader(
 		}
 	}
 	if (!code) return { kind: 'uncertain', message }
-	if (code === 'REAUTH_REQUIRED') {
-		return { kind: 'not_run', reason: 'auth', code, message }
-	}
-	if (PRE_DISPATCH_INVALID.has(code)) {
-		return { kind: 'not_run', reason: 'invalid', code, message }
-	}
-	if (PRE_DISPATCH_MISSING.has(code)) {
-		return { kind: 'not_run', reason: 'missing', code, message }
-	}
-	if (PRE_DISPATCH_CONNECT.has(code)) {
-		return { kind: 'not_run', reason: 'connect', code, message }
-	}
-	return { kind: 'uncertain', code, message }
+	const reason = reasonOf(code)
+	return reason
+		? { kind: 'not_run', reason, code, message }
+		: { kind: 'uncertain', code, message }
+}
+
+/** What a code that comes before any dispatch says; null for the others. */
+function reasonOf(code: string) {
+	if (code === 'REAUTH_REQUIRED') return 'auth'
+	if (PRE_DISPATCH_INVALID.has(code)) return 'invalid'
+	if (PRE_DISPATCH_MISSING.has(code)) return 'missing'
+	if (PRE_DISPATCH_CONNECT.has(code)) return 'connect'
+	return null
 }
 
 /**

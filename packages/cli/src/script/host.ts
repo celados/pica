@@ -82,6 +82,8 @@ type Turn = {
 	bench: Bench
 	run: Run
 	files: ScriptFiles
+	/** What this run put where: two things at one path would lose the first. */
+	written: Map<string, string>
 	recorder: TraceRecorder | null
 	statements: StatementInfo[]
 	/** Distinct job id -> node slot in this trace. */
@@ -294,7 +296,8 @@ async function dispatch(
 	call: Call<Turn>,
 	code: string,
 ): Promise<unknown> {
-	const { bench, files, run } = call.context
+	const { bench, files, run, written } = call.context
+	const touched = { read: files.read, written }
 	switch (op) {
 		case 'generate':
 			return await generate(call, args, code)
@@ -323,7 +326,7 @@ async function dispatch(
 				bench,
 				{ id, result: attempt.result },
 				dir ?? undefined,
-				files.read,
+				touched,
 			)
 			return pulled.map(({ sha256, ...file }, index) => ({
 				...file,
@@ -349,7 +352,7 @@ async function dispatch(
 				(typeof ref.$from === 'string'
 					? { kind: 'file' as const, from: ref.$from }
 					: { kind: 'file' as const, from: `sha256:${hash}` })
-			const { sha256, ...file } = await exportFile(bench, hash, to, files.read)
+			const { sha256, ...file } = await exportFile(bench, hash, to, touched)
 			return { ...file, $file: sha256, $source: source }
 		}
 		default:
@@ -415,6 +418,7 @@ export function createRunHost(
 				bench,
 				run,
 				files: new ScriptFiles(bench),
+				written: new Map(),
 				recorder,
 				statements,
 				nodeByJobId,

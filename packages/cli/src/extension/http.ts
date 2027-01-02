@@ -2,6 +2,7 @@ import type { Submitted, SubmitTurn, Wire } from '@celados/pica-core/provider'
 
 import { filesOf, isFileRef, replaceValues } from '@celados/pica-core/file'
 import { isRecord } from '@celados/pica-core/pointer'
+import { messageOf } from '@celados/pica-core/words'
 
 import type { ExtensionHttp } from '../docs/extension.d.ts'
 import type { VendorCheckEntry } from '../vendors/vendor.ts'
@@ -24,7 +25,6 @@ import {
 	isUploadFile,
 	makeUploadFile,
 	matchFindItems,
-	messageOf,
 	parseAnswer,
 	parseLookupItem,
 	READ_TIMEOUT_MS,

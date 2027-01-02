@@ -100,6 +100,16 @@ describe('the real tools', () => {
 		expect(misfitsOf(tools, calls)).toEqual([])
 	})
 
+	test('a value of another form than the vendor asks for is named', async () => {
+		const calls = await rehearseHiggsfield()
+		const schemas = structuredClone(tools) as Record<string, unknown>
+		const image = schemas.generate_image as {
+			properties: { context: { pattern?: string } }
+		}
+		image.properties.context.pattern = '^user:'
+		expect(misfitsOf(schemas as typeof tools, calls).join()).toContain('^user:')
+	})
+
 	test('a field the vendor starts to ask for is named', async () => {
 		const changed = {
 			...tools,
@@ -637,6 +647,146 @@ describe('submit', () => {
 		const outcome = await pending
 		expect(outcome).toEqual({ kind: 'accepted', ticket: { id: JOB_UUID_1 } })
 		expect(generateSignalAborted).toBe(false)
+	})
+
+	// Only these words say that nothing was taken; whatever speaks of something
+	// breaking on the way may have been paid for.
+	test.each([
+		['timeout waiting for concurrent job status', 'unknown'],
+		['Connection reset while reading concurrent limit', 'unknown'],
+		['Job started, but failed to record billing', 'unknown'],
+		['Internal error after credits balance was updated', 'unknown'],
+		['upstream unavailable: validation failed downstream', 'unknown'],
+		['draw backend request failed (502): rate limit', 'unknown'],
+		['your concurrent jobs are listed below', 'unknown'],
+		['see billing for this job', 'unknown'],
+		['Timed out checking media. No job submitted.', 'rejected'],
+		['Too many concurrent generations', 'busy'],
+		['Concurrent job limit reached', 'busy'],
+		['Rate limit exceeded', 'busy'],
+		['Insufficient credits: need 5, balance is 0', 'account'],
+		['Invalid request: unknown model "x"', 'rejected'],
+	] as const)('"%s" is %s', async (message, kind) => {
+		const { call } = fixtureCall((tool) =>
+			tool === 'generate_image' ? { kind: 'tool_error', message } : null,
+		)
+		const provider = createHiggsfieldProvider({
+			account: 'a',
+			usdPerCredit: USD_PER_CREDIT,
+			call,
+		})
+		const signal = new AbortController().signal
+		const { request } = await provider.prepare(
+			{
+				model: 'nano_banana_3',
+				input: { prompt: 'a' },
+				files: {},
+				take: 0,
+				category: 'image',
+			},
+			signal,
+		)
+		const answer = await provider.submit(request, {
+			attemptId: 'att_1',
+			files: {},
+			signal,
+			send: () => {},
+		})
+		expect(answer.kind).toBe(kind)
+	})
+
+	test.each([
+		[
+			'throws',
+			() => {
+				throw new Error('gone')
+			},
+		],
+		['rejects', async () => await Promise.reject(new Error('gone'))],
+	] as const)(
+		'a call that %s once sent may have been paid for',
+		async (_, fail) => {
+			const { call } = fixtureCall()
+			const provider = createHiggsfieldProvider({
+				account: 'a',
+				usdPerCredit: USD_PER_CREDIT,
+				call: (tool, input, signal) =>
+					tool === 'generate_image' ? fail() : call(tool, input, signal),
+			})
+			const { signal } = new AbortController()
+			const { request } = await provider.prepare(
+				{
+					model: 'nano_banana_3',
+					input: { prompt: 'a' },
+					files: {},
+					take: 0,
+					category: 'image',
+				},
+				signal,
+			)
+			let sent = 0
+			const answer = await provider.submit(request, {
+				attemptId: 'att_1',
+				files: {},
+				signal,
+				send: () => {
+					sent += 1
+				},
+			})
+			expect(answer).toEqual({ kind: 'unknown', reason: 'gone' })
+			expect(sent).toBe(1)
+		},
+	)
+
+	test('jobs sent side by side do not spend the same credits', async () => {
+		let credits = 1
+		let sent = 0
+		const provider = createHiggsfieldProvider({
+			account: 'a',
+			usdPerCredit: USD_PER_CREDIT,
+			call: async (tool) => {
+				await Bun.sleep(1)
+				if (tool === 'estimate_image_cost')
+					return { kind: 'ok', value: { cost: { credits: 0.5 } } }
+				if (tool === 'balance') return { kind: 'ok', value: { credits } }
+				sent += 1
+				credits -= 0.5
+				return {
+					kind: 'ok',
+					value: { results: [{ id: JOB_UUID_1, status: 'pending' }] },
+				}
+			},
+		})
+		const { signal } = new AbortController()
+		const { request } = await provider.prepare(
+			{
+				model: 'nano_banana_3',
+				input: { prompt: 'a' },
+				files: {},
+				take: 0,
+				category: 'image',
+			},
+			signal,
+		)
+		const submit = async () =>
+			await provider.submit(request, {
+				attemptId: 'att_1',
+				files: {},
+				signal,
+				send: () => {},
+			})
+		const answers = await Promise.all(Array.from({ length: 5 }, submit))
+		expect(answers.map(({ kind }) => kind).toSorted()).toEqual([
+			'accepted',
+			'accepted',
+			'account',
+			'account',
+			'account',
+		])
+		expect(sent).toBe(2)
+		// Once more is there, what was already sent does not count against it.
+		credits = 0.5
+		expect((await submit()).kind).toBe('accepted')
 	})
 
 	test('maps every submit outcome: accepted, account, busy, rejected, unknown (and never retries unknown)', async () => {

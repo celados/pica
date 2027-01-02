@@ -195,6 +195,16 @@ describe('files on this machine', () => {
 	const body = () => new Blob([bytes]).stream()
 	const leftovers = () => readdirSync(join(root, 'tmp'))
 
+	test('an empty file is no file, whatever it is called', async () => {
+		await Promise.all(
+			['image/svg+xml', 'model/obj', 'video/mp4'].map(async (contentType) =>
+				expect(
+					files.ingest(streamOf(new Uint8Array()), { contentType }, signal),
+				).rejects.toThrow('empty'),
+			),
+		)
+	})
+
 	test('a download that breaks leaves nothing', async () => {
 		const broken = new ReadableStream<Uint8Array>({
 			start(controller) {
@@ -228,6 +238,25 @@ describe('files on this machine', () => {
 })
 
 describe('R2Storage details', () => {
+	test('an object of another size is broken, and is written again', async () => {
+		const keys = { accessKeyId: 'id', secretAccessKey: 'secret' }
+		const s3 = new FakeS3({ bucket: 'assets', ...keys })
+		const r2 = new R2Storage({
+			accountId: 'acct42',
+			bucket: 'assets',
+			credentials: keys,
+			fetch: s3.fetch,
+		})
+		const { signal } = new AbortController()
+		const meta = { contentType: 'image/png', size: bytes.length }
+		await r2.put(sha256, streamOf(bytes), meta, signal)
+		const [stored] = s3.objects.values()
+		stored!.bytes = bytes.slice(0, 1)
+		await r2.put(sha256, streamOf(bytes), meta, signal)
+		const back = await r2.get(sha256, signal)
+		expect(await new Response(back).bytes()).toEqual(bytes)
+	})
+
 	test('formats id, signs readable SigV4 URLs, and verifies probe check without leaking secrets', async () => {
 		const secretKey = 'super-secret-r2-key'
 		const accessKey = 'super-secret-r2-id'
@@ -335,7 +364,8 @@ test('a type that says nothing gives way to the URL, whichever way it is spelled
 		const files = new LocalFiles(root)
 		const typed = async (contentType: string | undefined, url: string) =>
 			await files.ingest(
-				streamOf(bytes),
+				// Nothing in them says what they are.
+				streamOf(new Uint8Array([0, 1, 2, 3])),
 				{ url, ...(contentType ? { contentType } : {}) },
 				AbortSignal.timeout(5000),
 			)
@@ -348,8 +378,6 @@ test('a type that says nothing gives way to the URL, whichever way it is spelled
 		for (const said of unnamed) {
 			const image = await typed(said, 'https://cdn.example/a/pixel.png?sig=1')
 			expect(image.contentType).toBe('image/png')
-			// Knowing it is an image is what gets it measured.
-			expect(image.width).toBeGreaterThan(0)
 			expect(
 				(await typed(said, 'https://cdn.example/a/cube.glb')).contentType,
 			).toBe('model/gltf-binary')

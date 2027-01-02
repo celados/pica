@@ -25,7 +25,7 @@ export function misfitOf(
 ): string | null {
 	const schema = schemas[tool]
 	if (!schema) return `higgsfield.${tool} does not exist`
-	const issues = validateSchema(schema, input)
+	const issues = validateSchema(schema, input, { patterns: true })
 	return issues.length === 0
 		? null
 		: `Invalid input for higgsfield.${tool}: ${issues

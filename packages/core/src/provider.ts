@@ -95,6 +95,8 @@ export type Prepared = {
 	request: PreparedRequest
 	/** Null when the price cannot be told: the caller must have allowed it. */
 	price: { quote: Quote; rateCard: RateCard } | null
+	/** Why there is no price, in the vendor's words: it may be the request. */
+	unpriced?: string
 }
 
 export type SubmitTurn = {

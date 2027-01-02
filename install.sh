@@ -57,8 +57,10 @@ main() {
 
   command -v curl >/dev/null 2>&1 || fail "curl is needed to download pica"
   # Bun's own installer adds itself to the PATH of the next shell only.
+  bun_dir=
   if ! command -v bun >/dev/null 2>&1 && [ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ]; then
-    PATH="${BUN_INSTALL:-$HOME/.bun}/bin:$PATH"
+    bun_dir="${BUN_INSTALL:-$HOME/.bun}/bin"
+    PATH="$bun_dir:$PATH"
   fi
   command -v bun >/dev/null 2>&1 ||
     fail "pica runs on Bun. Install it, then run this again:
@@ -91,14 +93,18 @@ main() {
 
   # Copied beside the target and renamed: a running pica is never overwritten in place.
   mkdir -p "$install_dir"
-  cp "$tmp_dir/pica" "$install_dir/.pica.new"
-  mv -f "$install_dir/.pica.new" "$install_dir/pica"
+  # The name is this process's own: two installs may run at once.
+  cp "$tmp_dir/pica" "$install_dir/.pica.new.$$"
+  mv -f "$install_dir/.pica.new.$$" "$install_dir/pica"
 
   echo "pica $installed is installed at $install_dir/pica"
   case ":$PATH:" in
     *":$install_dir:"*) ;;
     *) echo "It is not on your PATH yet: export PATH=\"$install_dir:\$PATH\"" ;;
   esac
+  if [ -n "$bun_dir" ]; then
+    echo "Bun is not on your PATH yet: open a new shell, or export PATH=\"$bun_dir:\$PATH\""
+  fi
   echo "Next: export FAL_KEY=… (https://fal.ai/dashboard/keys), then pica --help"
 }
 

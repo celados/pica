@@ -242,7 +242,7 @@ function makeWorld(seed: number, rootDir: string, seededJobId: string) {
 				req?.model === 'twin'
 					? IDENTICAL_BYTES
 					: new TextEncoder().encode(
-							`bytes:${req ? `${req.model}:${req.body}` : name}:${index}`,
+							`\0bytes:${req ? `${req.model}:${req.body}` : name}:${index}`,
 						)
 			return {
 				kind: 'ok',
@@ -1156,7 +1156,7 @@ await generate('sim:one', { prompt: 'never-' + x })
 				isAlive: () => true,
 				download: async (url) => ({
 					kind: 'ok',
-					body: new Blob([new TextEncoder().encode(url)]).stream(),
+					body: new Blob([new TextEncoder().encode(`\0${url}`)]).stream(),
 					contentType: 'image/png',
 				}),
 			}

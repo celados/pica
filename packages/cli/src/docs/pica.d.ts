@@ -6,7 +6,8 @@
 
 /**
  * A file by reference; its bytes never enter the script. Pass it wherever a
- * model takes a file or an address: it is uploaded for you.
+ * model takes a file or an address: it is uploaded for you. It has no `url`: pass
+ * the `File` itself.
  */
 type File = {
 	/** On this machine, with the right extension. Open it, do not change it. */

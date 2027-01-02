@@ -7,7 +7,8 @@
 				"maxItems": 10,
 				"type": "array",
 				"items": {
-					"type": "string"
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9_]{0,47}$"
 				}
 			},
 			"use_case": {
@@ -109,7 +110,8 @@
 									},
 									"folder_id": {
 										"type": "string",
-										"format": "uuid"
+										"format": "uuid",
+										"pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
 									},
 									"use_free_gens": {
 										"type": "boolean"
@@ -123,7 +125,8 @@
 									"preset_session_id": {
 										"type": "string",
 										"minLength": 1,
-										"maxLength": 64
+										"maxLength": 64,
+										"pattern": "^[A-Za-z0-9_-]+$"
 									},
 									"run_id": {
 										"type": "string",
@@ -239,7 +242,8 @@
 									},
 									"folder_id": {
 										"type": "string",
-										"format": "uuid"
+										"format": "uuid",
+										"pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
 									},
 									"use_free_gens": {
 										"type": "boolean"
@@ -253,7 +257,8 @@
 									"preset_session_id": {
 										"type": "string",
 										"minLength": 1,
-										"maxLength": 64
+										"maxLength": 64,
+										"pattern": "^[A-Za-z0-9_-]+$"
 									},
 									"run_id": {
 										"type": "string",
@@ -334,7 +339,8 @@
 								"properties": {
 									"folder_id": {
 										"type": "string",
-										"format": "uuid"
+										"format": "uuid",
+										"pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
 									},
 									"use_free_gens": {
 										"type": "boolean"
@@ -348,7 +354,8 @@
 									"preset_session_id": {
 										"type": "string",
 										"minLength": 1,
-										"maxLength": 64
+										"maxLength": 64,
+										"pattern": "^[A-Za-z0-9_-]+$"
 									},
 									"run_id": {
 										"type": "string",
@@ -501,7 +508,8 @@
 									},
 									"folder_id": {
 										"type": "string",
-										"format": "uuid"
+										"format": "uuid",
+										"pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
 									},
 									"use_free_gens": {
 										"type": "boolean"
@@ -515,7 +523,8 @@
 									"preset_session_id": {
 										"type": "string",
 										"minLength": 1,
-										"maxLength": 64
+										"maxLength": 64,
+										"pattern": "^[A-Za-z0-9_-]+$"
 									},
 									"run_id": {
 										"type": "string",
@@ -631,7 +640,8 @@
 									},
 									"folder_id": {
 										"type": "string",
-										"format": "uuid"
+										"format": "uuid",
+										"pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
 									},
 									"use_free_gens": {
 										"type": "boolean"
@@ -645,7 +655,8 @@
 									"preset_session_id": {
 										"type": "string",
 										"minLength": 1,
-										"maxLength": 64
+										"maxLength": 64,
+										"pattern": "^[A-Za-z0-9_-]+$"
 									},
 									"run_id": {
 										"type": "string",
@@ -726,7 +737,8 @@
 								"properties": {
 									"folder_id": {
 										"type": "string",
-										"format": "uuid"
+										"format": "uuid",
+										"pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
 									},
 									"use_free_gens": {
 										"type": "boolean"
@@ -740,7 +752,8 @@
 									"preset_session_id": {
 										"type": "string",
 										"minLength": 1,
-										"maxLength": 64
+										"maxLength": 64,
+										"pattern": "^[A-Za-z0-9_-]+$"
 									},
 									"run_id": {
 										"type": "string",
@@ -859,7 +872,8 @@
 						"properties": {
 							"folder_id": {
 								"type": "string",
-								"format": "uuid"
+								"format": "uuid",
+								"pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
 							},
 							"use_free_gens": {
 								"type": "boolean"
@@ -873,7 +887,8 @@
 							"preset_session_id": {
 								"type": "string",
 								"minLength": 1,
-								"maxLength": 64
+								"maxLength": 64,
+								"pattern": "^[A-Za-z0-9_-]+$"
 							},
 							"run_id": {
 								"type": "string",
@@ -947,7 +962,8 @@
 						"properties": {
 							"folder_id": {
 								"type": "string",
-								"format": "uuid"
+								"format": "uuid",
+								"pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
 							},
 							"use_free_gens": {
 								"type": "boolean"
@@ -961,7 +977,8 @@
 							"preset_session_id": {
 								"type": "string",
 								"minLength": 1,
-								"maxLength": 64
+								"maxLength": 64,
+								"pattern": "^[A-Za-z0-9_-]+$"
 							},
 							"run_id": {
 								"type": "string",
@@ -1030,11 +1047,13 @@
 		"properties": {
 			"jobId": {
 				"type": "string",
-				"format": "uuid"
+				"format": "uuid",
+				"pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
 			},
 			"folder_id": {
 				"type": "string",
-				"format": "uuid"
+				"format": "uuid",
+				"pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
 			},
 			"sync": {
 				"type": "boolean"
@@ -1058,7 +1077,8 @@
 			},
 			"workspace_id": {
 				"type": "string",
-				"format": "uuid"
+				"format": "uuid",
+				"pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
 			},
 			"surface": {
 				"type": "string",
@@ -1102,7 +1122,8 @@
 			},
 			"workspace_id": {
 				"type": "string",
-				"format": "uuid"
+				"format": "uuid",
+				"pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
 			},
 			"type": {
 				"type": "string",

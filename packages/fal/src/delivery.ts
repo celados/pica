@@ -34,6 +34,26 @@ const KNOWN_MEDIA_KEYS: ReadonlySet<string> = new Set([
 	'thumbnail',
 ])
 
+const isFalMedia = (url: string) =>
+	/^https:\/\/(?:[\w-]+\.)*fal\.media\//u.test(url)
+
+/** The fields of fal's own `File`, `Image`, `VideoFile` and `AudioFile`. */
+const FILE_KEYS: ReadonlySet<string> = new Set([
+	'url',
+	'content_type',
+	'file_name',
+	'file_size',
+	'file_data',
+	'width',
+	'height',
+	'fps',
+	'duration',
+	'num_frames',
+	'channels',
+	'sample_rate',
+	'bitrate',
+])
+
 /** Extensions that clearly name web pages rather than downloadable artifacts. */
 const WEBPAGE_EXTENSIONS: ReadonlySet<string> = new Set([
 	'.html',
@@ -127,7 +147,12 @@ function extractFileObject(
 		typeof raw.file_size === 'number' ||
 		typeof raw.file_name === 'string'
 
-	if (!trusted && !hasFileMetadata && !hasFileExtension(url)) return null
+	// Of fal's own `File` only the address is sure to come, in no form that tells.
+	const isBare =
+		Object.keys(raw).every((key) => FILE_KEYS.has(key)) &&
+		('content_type' in raw || 'file_name' in raw || isFalMedia(url))
+	if (!trusted && !hasFileMetadata && !isBare && !hasFileExtension(url))
+		return null
 
 	return {
 		url,

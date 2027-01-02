@@ -4,7 +4,8 @@
 // set; an account listed in PICA_TEST_HF_BROKE is refused for its credits, one
 // in PICA_TEST_HF_POOR says beforehand that it has too few, one in
 // PICA_TEST_HF_DEAF takes the job and never answers, and one in
-// PICA_TEST_HF_SIGNED_OUT answers nothing at all.
+// PICA_TEST_HF_SIGNED_OUT answers nothing at all. PICA_TEST_HF_FAULT breaks one
+// tool: `<tool> <how>`.
 import { appendFileSync } from 'node:fs'
 
 import { misfitOf } from '../../higgsfield/src/rehearsal.ts'
@@ -95,6 +96,42 @@ if (process.env.PICA_TEST_HF_SIGNED_OUT === account)
 		`rejected higgsfield.${tool} not_sent`,
 	])
 
+const SAID = 'the vendor said 7Q'
+const unclear = [
+	`unknown higgsfield.${tool} server=higgsfield tool=${tool} account=${account}`,
+]
+const [broken, how] = (process.env.PICA_TEST_HF_FAULT ?? '').split(' ')
+if (broken === tool)
+	switch (how) {
+		case 'mutters':
+			toolError(SAID)
+			break
+		case 'refuses':
+			toolError(`Invalid request: ${SAID}. No job submitted.`)
+			break
+		case 'down':
+			toolError(`draw backend request failed (503): ${SAID}`)
+			break
+		case 'changed':
+			refuse('INVALID_ARGUMENTS', `input.context: ${SAID}`)
+			break
+		case 'away':
+			refuse('SERVER_UNREACHABLE', SAID)
+			break
+		case 'signed-out':
+			refuse('REAUTH_REQUIRED', SAID, [`rejected higgsfield.${tool} not_sent`])
+			break
+		case 'cut':
+			refuse('MCP_TIMEOUT', SAID, unclear)
+			break
+		case 'dies':
+			process.stderr.write(SAID)
+			process.exit(1)
+			break
+		case 'babbles':
+			answer({ nothing: SAID })
+	}
+
 const misfit = misfitOf(tools, { tool: tool!, input: args })
 if (misfit) refuse('INVALID_ARGUMENTS', misfit)
 
@@ -143,6 +180,18 @@ switch (tool) {
 				`unknown higgsfield.generate_image server=higgsfield tool=generate_image account=${account}`,
 			])
 		answer({ results: [{ id: crypto.randomUUID(), status: 'pending' }] })
+		break
+	case 'media_upload': {
+		const media_id = crypto.randomUUID()
+		answer({
+			uploads: [
+				{ upload_url: `https://v3.fal.media/put/${media_id}`, media_id },
+			],
+		})
+		break
+	}
+	case 'media_confirm':
+		answer({ ok: true })
 		break
 	case 'job_status':
 		answer({
