@@ -45,7 +45,30 @@ describe('external fal rate cards', () => {
 			[{ meter: 'character', quantity: 2 }],
 			'exact',
 		],
-		['minutes', { duration: 30 }, null, null],
+		['minutes', { duration: 30 }, [{ meter: 'second', quantity: 30 }], 'exact'],
+		[
+			'minutes',
+			{ music_length_ms: 30_000 },
+			[{ meter: 'second', quantity: 30 }],
+			'exact',
+		],
+		[
+			'minutes',
+			{
+				composition_plan: {
+					chunks: [{ duration_ms: 15_000 }, { duration_ms: 45_000 }],
+				},
+			},
+			[{ meter: 'second', quantity: 60 }],
+			'exact',
+		],
+		[
+			'seconds',
+			{ duration_seconds: 12.5 },
+			[{ meter: 'second', quantity: 12.5 }],
+			'exact',
+		],
+		['minutes', {}, null, null],
 		['units', {}, null, null],
 		['compute seconds', { duration: 5 }, null, null],
 		['job', {}, null, null],
@@ -138,6 +161,44 @@ describe('isExternalPriceQuotable', () => {
 				fields: emptyFields,
 			}),
 		).toBe(false)
+		const durationMsFields = extractFields(
+			{
+				type: 'object',
+				properties: { music_length_ms: { type: 'integer' } },
+			},
+			'params',
+		)
+		const durationSecondsFields = extractFields(
+			{
+				type: 'object',
+				properties: { duration_seconds: { type: 'number' } },
+			},
+			'params',
+		)
+		expect(
+			isExternalPriceQuotable({
+				endpoint: 'a/b',
+				unitPrice: 0.6,
+				unit: 'minutes',
+				fields: durationMsFields,
+			}),
+		).toBe(true)
+		expect(
+			isExternalPriceQuotable({
+				endpoint: 'a/b',
+				unitPrice: 0.6,
+				unit: 'minutes',
+				fields: emptyFields,
+			}),
+		).toBe(false)
+		expect(
+			isExternalPriceQuotable({
+				endpoint: 'a/b',
+				unitPrice: 0.002,
+				unit: 'seconds',
+				fields: durationSecondsFields,
+			}),
+		).toBe(true)
 		expect(
 			isExternalPriceQuotable({
 				endpoint: 'a/b',

@@ -91,6 +91,11 @@ export type Vendor = {
 		model: CatalogModel,
 		usdPerCredit: number | null,
 	): number | null
+	/**
+	 * Authoritative quotability for a catalog model (overrides stale snapshot
+	 * flags so `models.quotable`, `spec()`, and `pica plan` share one truth).
+	 */
+	isQuotable?(model: CatalogModel): boolean
 	/** Offline self-check against the extension's own `samples`, when supported. */
 	selfCheck?(): Promise<SelfCheckReport>
 }

@@ -21,6 +21,8 @@ const EXTERNAL_METERS: Record<string, Usage['meter']> = {
 	requests: 'request',
 	second: 'second',
 	seconds: 'second',
+	minute: 'second',
+	minutes: 'second',
 	megapixel: 'megapixel',
 	megapixels: 'megapixel',
 	'1000 characters': 'character',
@@ -38,7 +40,11 @@ const megapixelsOf = (width: unknown, height: unknown): number | null =>
 
 const TEXT_FIELDS = ['text', 'prompt', 'input', 'script'] as const
 
-function positiveSeconds(value: unknown): number | null {
+const DURATION_SECOND_FIELDS = ['duration', 'seconds'] as const
+const DURATION_EXACT_SECOND_FIELDS = ['duration_seconds'] as const
+const DURATION_MS_FIELDS = ['duration_ms', 'music_length_ms'] as const
+
+function positiveSeconds(value: unknown, ceil = true): number | null {
 	const parsed =
 		typeof value === 'number'
 			? value
@@ -48,8 +54,53 @@ function positiveSeconds(value: unknown): number | null {
 	const seconds = typeof parsed === 'string' ? Number(parsed) : parsed
 	if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0)
 		return null
+	if (!ceil) return seconds
 	const ceiled = Math.ceil(seconds)
 	return Number.isSafeInteger(ceiled) ? ceiled : null
+}
+
+function positiveMsToSeconds(value: unknown): number | null {
+	if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0)
+		return null
+	return value / 1000
+}
+
+function compositionPlanSeconds(plan: unknown): number | null {
+	if (!plan || typeof plan !== 'object') return null
+	const obj = plan as Record<string, unknown>
+	const list = Array.isArray(obj.chunks)
+		? obj.chunks
+		: Array.isArray(obj.sections)
+			? obj.sections
+			: null
+	if (!list || list.length === 0) return null
+	let totalMs = 0
+	for (const item of list) {
+		if (!item || typeof item !== 'object') return null
+		const ms = (item as Record<string, unknown>).duration_ms
+		if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return null
+		totalMs += ms
+	}
+	return totalMs > 0 ? totalMs / 1000 : null
+}
+
+function durationFromObject(
+	obj: Record<string, unknown>,
+	ceilSeconds: boolean,
+): number | null {
+	for (const field of DURATION_SECOND_FIELDS) {
+		const seconds = positiveSeconds(obj[field], ceilSeconds)
+		if (seconds !== null) return seconds
+	}
+	for (const field of DURATION_EXACT_SECOND_FIELDS) {
+		const seconds = positiveSeconds(obj[field], false)
+		if (seconds !== null) return seconds
+	}
+	for (const field of DURATION_MS_FIELDS) {
+		const seconds = positiveMsToSeconds(obj[field])
+		if (seconds !== null) return seconds
+	}
+	return compositionPlanSeconds(obj.composition_plan)
 }
 
 const positiveCount = (value: unknown): number | null =>
@@ -60,7 +111,7 @@ const positiveCount = (value: unknown): number | null =>
 /**
  * The frozen card for a fal endpoint, from fal's live price. Null when fal
  * bills by a unit pica cannot meter from the input and delivery (tokens,
- * minutes, compute seconds, `units`): such a model needs a pricing supplement
+ * compute seconds, `units`): such a model needs a pricing supplement
  * or returns `price: null`.
  */
 export function externalRateCard(args: {
@@ -68,11 +119,13 @@ export function externalRateCard(args: {
 	price: Pick<ExternalPrice, 'unitPrice' | 'unit'>
 	now: Date
 }): RateCard | null {
-	const meter = EXTERNAL_METERS[args.price.unit.trim().toLowerCase()]
+	const normalizedUnit = args.price.unit.trim().toLowerCase()
+	const meter = EXTERNAL_METERS[normalizedUnit]
 	if (!meter) return null
 	if (!Number.isFinite(args.price.unitPrice) || args.price.unitPrice < 0)
 		return null
 	const day = args.now.toISOString().slice(0, 10)
+	const isMinute = normalizedUnit === 'minute' || normalizedUnit === 'minutes'
 	return {
 		version: `fal:${args.endpoint}:${day}`,
 		source: {
@@ -87,7 +140,9 @@ export function externalRateCard(args: {
 				unitUsd:
 					meter === 'character'
 						? args.price.unitPrice / 1000
-						: args.price.unitPrice,
+						: isMinute
+							? args.price.unitPrice / 60
+							: args.price.unitPrice,
 			},
 		],
 	}
@@ -160,16 +215,19 @@ export function externalEstimate(
 		return { usage: [{ meter, quantity: 1 }], bound: 'estimate' }
 	}
 	if (meter === 'second') {
-		const quantity =
-			positiveSeconds(input.duration) ?? positiveSeconds(input.seconds)
-		return quantity === null
+		const fromGiven = durationFromObject(given, true)
+		if (fromGiven !== null) {
+			return {
+				usage: [{ meter, quantity: fromGiven }],
+				bound: 'exact',
+			}
+		}
+		const fromDefaults = durationFromObject(defaults, true)
+		return fromDefaults === null
 			? null
 			: {
-					usage: [{ meter, quantity }],
-					bound:
-						given.duration === undefined && given.seconds === undefined
-							? 'estimate'
-							: 'exact',
+					usage: [{ meter, quantity: fromDefaults }],
+					bound: 'estimate',
 				}
 	}
 	return { usage: [{ meter, quantity: 1 }], bound: 'exact' }
@@ -181,7 +239,7 @@ export function externalAdvice(card: RateCard): string {
 		case 'megapixel':
 			return "state image_size as { width, height } or a named size like 'square_hd'"
 		case 'second':
-			return 'state the duration in seconds'
+			return 'state the duration (duration, seconds, duration_seconds, duration_ms, music_length_ms, or composition_plan)'
 		case 'character':
 			return 'the text to bill is not in the parameters'
 		default:
@@ -234,7 +292,27 @@ export function isExternalPriceQuotable(args: {
 			.map((f) => f.path),
 	)
 	if (meter === 'second') {
-		return topParams.has('duration') || topParams.has('seconds')
+		if (
+			topParams.has('duration') ||
+			topParams.has('seconds') ||
+			topParams.has('duration_seconds') ||
+			topParams.has('duration_ms') ||
+			topParams.has('music_length_ms')
+		) {
+			return true
+		}
+		if (
+			topParams.has('composition_plan') &&
+			args.fields.some(
+				(f) =>
+					f.dir === 'params' &&
+					f.path.startsWith('composition_plan.') &&
+					f.path.endsWith('.duration_ms'),
+			)
+		) {
+			return true
+		}
+		return false
 	}
 	if (meter === 'megapixel') {
 		return (

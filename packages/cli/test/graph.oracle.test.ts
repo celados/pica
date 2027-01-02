@@ -142,11 +142,13 @@ function catalogRecordOf(name: string): CatalogModelRecord {
 				},
 			},
 		},
+		provider: 'sim',
 		category: 'image',
 		unitPrice: spec.fileNanoUsd / 1e9,
 		unit: 'image',
 		defaultUsd: null,
 		defaultCredits: null,
+		quotable: true,
 		generatedAt: '2026-12-30T00:00:00.000Z',
 	}
 }

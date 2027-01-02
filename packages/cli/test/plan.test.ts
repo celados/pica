@@ -349,6 +349,9 @@ await Promise.all([
 		expect(blocked.stdout).toContain(
 			'Unpriced: blocked for fal:acme/unpriced, fal:acme/noprice, fal:acme/sized',
 		)
+		expect(blocked.stdout).not.toContain('fits perRunUsd')
+		expect(blocked.stdout).not.toContain('fits perDayUsd')
+		expect(blocked.stdout).toContain('unverified against perRunUsd')
 
 		writeFileSync(
 			join(dir, 'pica.config.ts'),

@@ -18,6 +18,8 @@ type Property = {
 	enum?: readonly unknown[]
 	minimum?: number
 	maximum?: number
+	exclusiveMinimum?: number | boolean
+	exclusiveMaximum?: number | boolean
 	minItems?: number
 	maxItems?: number
 	items?: Property
@@ -29,6 +31,73 @@ type Property = {
 	additionalProperties?: boolean | Property
 	required?: readonly string[]
 	'x-fal-order-properties'?: readonly string[]
+	'x-fal'?: Record<string, unknown>
+}
+
+type BoundOverride = {
+	min?: number
+	max?: number
+}
+
+type ChildBounds = Record<string, BoundOverride>
+
+const positiveFinite = (value: unknown): number | undefined =>
+	typeof value === 'number' && Number.isFinite(value) && value > 0
+		? value
+		: undefined
+
+/**
+ * Extracts stricter numeric bounds declared on a parent field (such as
+ * `image_size`'s `x-fal` dimension limits or explicit `max edge <N>px`
+ * description) so nested generic DTOs (e.g. `ImageSize` with `maximum: 14142`)
+ * do not contradict the adjacent parent field description.
+ */
+function childBoundsOf(prop: Property): ChildBounds | undefined {
+	const bounds: ChildBounds = {}
+	const tighten = (field: 'width' | 'height', patch: BoundOverride) => {
+		const cur = bounds[field] ?? {}
+		if (
+			patch.min !== undefined &&
+			(cur.min === undefined || patch.min > cur.min)
+		) {
+			cur.min = patch.min
+		}
+		if (
+			patch.max !== undefined &&
+			(cur.max === undefined || patch.max < cur.max)
+		) {
+			cur.max = patch.max
+		}
+		bounds[field] = cur
+	}
+
+	const xfal = prop['x-fal']
+	if (xfal && typeof xfal === 'object') {
+		const minW = positiveFinite(xfal.min_width)
+		const maxW = positiveFinite(xfal.max_width)
+		const minH = positiveFinite(xfal.min_height)
+		const maxH = positiveFinite(xfal.max_height)
+		if (minW !== undefined || maxW !== undefined)
+			tighten('width', { min: minW, max: maxW })
+		if (minH !== undefined || maxH !== undefined)
+			tighten('height', { min: minH, max: maxH })
+	}
+
+	if (prop.description) {
+		const edgeMatch =
+			/\bmax(?:imum)?\s+(?:edge|dimension)\s*(?:<=|of|:)?\s*(\d{2,5})\s*(?:px|pixels)?\b/iu.exec(
+				prop.description,
+			)
+		if (edgeMatch) {
+			const cap = Number(edgeMatch[1])
+			if (Number.isFinite(cap) && cap > 0) {
+				tighten('width', { max: cap })
+				tighten('height', { max: cap })
+			}
+		}
+	}
+
+	return Object.keys(bounds).length > 0 ? bounds : undefined
 }
 
 /** A fixed-length array up to this many items reads as a tuple. */
@@ -125,6 +194,7 @@ function primitiveTypeOf(
 	prop: Property,
 	indent: string,
 	role: SchemaRole,
+	childBounds?: ChildBounds,
 ): string {
 	switch (type) {
 		case 'null':
@@ -151,7 +221,7 @@ function primitiveTypeOf(
 		}
 		case 'object': {
 			if (prop.format === 'file') return fileType(role)
-			if (prop.properties) return objectOf(prop, indent, role)
+			if (prop.properties) return objectOf(prop, indent, role, childBounds)
 			if (
 				prop.additionalProperties &&
 				typeof prop.additionalProperties === 'object'
@@ -172,7 +242,13 @@ function primitiveTypeOf(
  *   responses, `null` is kept so callers check for it.
  * - `oneOf` always keeps `null`.
  */
-function typeOf(prop: Property, indent: string, role: SchemaRole): string {
+function typeOf(
+	prop: Property,
+	indent: string,
+	role: SchemaRole,
+	inheritedBounds?: ChildBounds,
+): string {
+	const childBounds = childBoundsOf(prop) ?? inheritedBounds
 	if (prop.format === 'file') return fileType(role)
 	if (prop.const !== undefined) return JSON.stringify(prop.const)
 	if (prop.anyOf) {
@@ -180,14 +256,14 @@ function typeOf(prop: Property, indent: string, role: SchemaRole): string {
 		const variants = uniqueTypes(
 			prop.anyOf
 				.filter((variant) => keepNull || variant.type !== 'null')
-				.map((variant) => typeOf(variant, indent, role))
+				.map((variant) => typeOf(variant, indent, role, childBounds))
 				.filter((type) => type !== 'unknown'),
 		)
 		return variants.length > 0 ? variants.join(' | ') : 'unknown'
 	}
 	if (prop.oneOf) {
 		const variants = uniqueTypes(
-			prop.oneOf.map((variant) => typeOf(variant, indent, role)),
+			prop.oneOf.map((variant) => typeOf(variant, indent, role, childBounds)),
 		)
 		return variants.length > 0 ? variants.join(' | ') : 'unknown'
 	}
@@ -198,21 +274,76 @@ function typeOf(prop: Property, indent: string, role: SchemaRole): string {
 		const list = prop.type.filter((t) => keepNull || t !== 'null')
 		const effective = list.length > 0 ? list : prop.type
 		const variants = uniqueTypes(
-			effective.map((t) => primitiveTypeOf(t, prop, indent, role)),
+			effective.map((t) => primitiveTypeOf(t, prop, indent, role, childBounds)),
 		)
 		return variants.length > 0 ? variants.join(' | ') : 'unknown'
 	}
 	if (typeof prop.type === 'string')
-		return primitiveTypeOf(prop.type, prop, indent, role)
-	if (prop.properties) return objectOf(prop, indent, role)
+		return primitiveTypeOf(prop.type, prop, indent, role, childBounds)
+	if (prop.properties) return objectOf(prop, indent, role, childBounds)
 	return 'unknown'
 }
 
 /** Collapses newlines and excess whitespace so inline comments stay single-line. */
 const singleLine = (text: string) => text.replace(/\s+/gu, ' ').trim()
 
+type Bound = { op: '>=' | '>' | '<=' | '<'; value: number }
+
+function formatNumericRange(
+	prop: Property,
+	override?: BoundOverride,
+): string | null {
+	let lower: Bound | null =
+		typeof prop.exclusiveMinimum === 'number'
+			? { op: '>', value: prop.exclusiveMinimum }
+			: prop.minimum !== undefined
+				? {
+						op: prop.exclusiveMinimum === true ? '>' : '>=',
+						value: prop.minimum,
+					}
+				: null
+	let upper: Bound | null =
+		typeof prop.exclusiveMaximum === 'number'
+			? { op: '<', value: prop.exclusiveMaximum }
+			: prop.maximum !== undefined
+				? {
+						op: prop.exclusiveMaximum === true ? '<' : '<=',
+						value: prop.maximum,
+					}
+				: null
+
+	if (override?.min !== undefined) {
+		if (
+			lower === null ||
+			override.min > lower.value ||
+			(override.min === lower.value && lower.op === '>=')
+		) {
+			lower = { op: '>=', value: override.min }
+		}
+	}
+	if (override?.max !== undefined) {
+		if (
+			upper === null ||
+			override.max < upper.value ||
+			(override.max === upper.value && upper.op === '<=')
+		) {
+			upper = { op: '<=', value: override.max }
+		}
+	}
+
+	if (lower && upper) {
+		if (lower.op === '>=' && upper.op === '<=') {
+			return `range: ${lower.value}~${upper.value}`
+		}
+		return `range: ${lower.op}${lower.value}, ${upper.op}${upper.value}`
+	}
+	if (lower) return `range: ${lower.op}${lower.value}`
+	if (upper) return `range: ${upper.op}${upper.value}`
+	return null
+}
+
 /** The comment after a field: its description, default and range, when the schema gives them. */
-function commentOf(prop: Property): string {
+function commentOf(prop: Property, override?: BoundOverride): string {
 	const parts: string[] = []
 	if (prop.description) {
 		const text = singleLine(prop.description)
@@ -220,13 +351,18 @@ function commentOf(prop: Property): string {
 	}
 	if (prop.default !== undefined)
 		parts.push(`default: ${JSON.stringify(prop.default)}`)
-	if (prop.minimum !== undefined || prop.maximum !== undefined)
-		parts.push(`range: ${prop.minimum ?? ''}~${prop.maximum ?? ''}`)
+	const range = formatNumericRange(prop, override)
+	if (range) parts.push(range)
 	return parts.length > 0 ? ` // ${parts.join(', ')}` : ''
 }
 
 /** An object type literal: required fields first, then optional, at `indent` + 2 spaces. */
-function objectOf(schema: Property, indent: string, role: SchemaRole): string {
+function objectOf(
+	schema: Property,
+	indent: string,
+	role: SchemaRole,
+	childBounds?: ChildBounds,
+): string {
 	const { properties, required, order } = fieldsOf(schema)
 	const requiredSet = new Set(required)
 	const entries = orderedEntries(properties, requiredSet, order)
@@ -244,7 +380,7 @@ function objectOf(schema: Property, indent: string, role: SchemaRole): string {
 	const inner = `${indent}  `
 	const lines = entries.map(
 		([key, prop]) =>
-			`${inner}${formatKey(key)}${requiredSet.has(key) ? '' : '?'}: ${typeOf(prop, inner, role)}${commentOf(prop)}`,
+			`${inner}${formatKey(key)}${requiredSet.has(key) ? '' : '?'}: ${typeOf(prop, inner, role)}${commentOf(prop, childBounds?.[key])}`,
 	)
 	return ['{', ...lines, `${indent}}`].join('\n')
 }

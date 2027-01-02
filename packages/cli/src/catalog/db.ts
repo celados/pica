@@ -5,6 +5,7 @@ import { isRecord } from '@celados/pica-core/pointer'
 import { formatUnitPrice } from '@celados/pica-core/pricing'
 import { renderSpecs } from '@celados/pica-core/spec'
 import { normalizeTask } from '@celados/pica-core/types'
+import { falPriceLabel } from '@celados/pica-fal/pricing'
 import { Database } from 'bun:sqlite'
 
 import type { LocalFiles } from '../files/local.ts'
@@ -32,16 +33,19 @@ export const MAX_SPEC_DECLARATIONS = 10
 
 export type CatalogModelRecord = {
 	model: Model
+	provider: string
 	category: string | null
 	unitPrice: number | null
 	unit: string | null
 	defaultUsd: number | null
 	defaultCredits: number | null
+	quotable: boolean
 	generatedAt: string | null
 }
 
 type SpecRow = {
 	id: string
+	provider: string
 	description: string
 	task: string
 	category: string | null
@@ -49,6 +53,7 @@ type SpecRow = {
 	unit: string | null
 	default_usd: number | null
 	default_credits: number | null
+	quotable: number
 	retires_at: string | null
 	replacement: string | null
 	input_schema: string | null
@@ -65,24 +70,39 @@ function parseJsonSchema(text: string | null): Record<string, unknown> | null {
 	}
 }
 
-function priceLabelOf(args: {
-	unitPrice: number | null
-	unit: string | null
-	defaultUsd: number | null
-	defaultCredits: number | null
-}): string | null {
-	if (args.unitPrice !== null && args.unit !== null) {
-		return formatUnitPrice({
-			unitPrice: args.unitPrice,
-			unit: args.unit,
+function priceLabelOf(entry: CatalogModelRecord): string | null {
+	if (entry.provider === 'fal') {
+		return falPriceLabel({
+			endpoint: entry.model.id.startsWith('fal:')
+				? entry.model.id.slice('fal:'.length)
+				: entry.model.id,
+			quotable: entry.quotable,
+			unitPrice: entry.unitPrice,
+			unit: entry.unit,
+			defaultUsd: entry.defaultUsd,
 		})
 	}
-	if (args.defaultCredits !== null) {
-		return `${args.defaultCredits} credits`
+	if (!entry.quotable) {
+		if (entry.unitPrice !== null && entry.unit !== null) {
+			return `unquotable (list: ${formatUnitPrice({ unitPrice: entry.unitPrice, unit: entry.unit })})`
+		}
+		if (entry.defaultCredits !== null) {
+			return `unquotable (list: ${entry.defaultCredits} credits)`
+		}
+		return 'unquotable'
 	}
-	if (args.defaultUsd !== null) {
+	if (entry.unitPrice !== null && entry.unit !== null) {
 		return formatUnitPrice({
-			unitPrice: args.defaultUsd,
+			unitPrice: entry.unitPrice,
+			unit: entry.unit,
+		})
+	}
+	if (entry.defaultCredits !== null) {
+		return `${entry.defaultCredits} credits`
+	}
+	if (entry.defaultUsd !== null) {
+		return formatUnitPrice({
+			unitPrice: entry.defaultUsd,
 			unit: 'request',
 		})
 	}
@@ -123,18 +143,20 @@ function rowToCatalogRecord(
 	}
 	return {
 		model,
+		provider: row.provider,
 		category: row.category,
 		unitPrice: row.unit_price,
 		unit: row.unit,
 		defaultUsd: row.default_usd,
 		defaultCredits: row.default_credits,
+		quotable: row.quotable !== 0,
 		generatedAt,
 	}
 }
 
 const SPEC_LOOKUP_SQL = `
-SELECT m.id, m.description, m.task, m.category,
-       m.unit_price, m.unit, m.default_usd, m.default_credits, m.retires_at, m.replacement,
+SELECT m.id, m.provider, m.description, m.task, m.category,
+       m.unit_price, m.unit, m.default_usd, m.default_credits, m.quotable, m.retires_at, m.replacement,
        s.input_schema, s.output_schema
 FROM models m
 LEFT JOIN model_schemas s ON s.model = m.id

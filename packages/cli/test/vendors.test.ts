@@ -348,11 +348,13 @@ describe('Vendor abstraction with a third runtime vendor', () => {
 				inputSchema: ACME_MODEL.inputSchema!,
 				outputSchema: ACME_MODEL.outputSchema!,
 			},
+			provider: 'acme',
 			category: ACME_MODEL.category,
 			unitPrice: null,
 			unit: null,
 			defaultUsd: null,
 			defaultCredits: null,
+			quotable: false,
 			generatedAt: '2026-12-30T00:00:00.000Z',
 		}
 		const env: PlanEnv = {

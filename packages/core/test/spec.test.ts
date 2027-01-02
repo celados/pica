@@ -135,6 +135,120 @@ describe('jsonSchemaToTs', () => {
 		)
 		expect(ts).toBe(['type Params = {', '  prompt?: string', '}'].join('\n'))
 	})
+
+	it('formats one-sided and exclusive numeric bounds explicitly without dangling tilde', () => {
+		const ts = jsonSchemaToTs(
+			{
+				type: 'object',
+				properties: {
+					max_only: { type: 'integer', maximum: 14142 },
+					min_only: { type: 'number', minimum: 0 },
+					exclusive_min: { type: 'number', exclusiveMinimum: 0 },
+					exclusive_max: { type: 'number', exclusiveMaximum: 100 },
+					open_closed: {
+						type: 'integer',
+						exclusiveMinimum: 0,
+						maximum: 14142,
+					},
+					closed_open: { type: 'number', minimum: 0, exclusiveMaximum: 1 },
+					both_closed: { type: 'integer', minimum: 2, maximum: 10 },
+				},
+			},
+			'Params',
+		)
+		expect(ts).toContain('max_only?: number // range: <=14142')
+		expect(ts).toContain('min_only?: number // range: >=0')
+		expect(ts).toContain('exclusive_min?: number // range: >0')
+		expect(ts).toContain('exclusive_max?: number // range: <100')
+		expect(ts).toContain('open_closed?: number // range: >0, <=14142')
+		expect(ts).toContain('closed_open?: number // range: >=0, <1')
+		expect(ts).toContain('both_closed?: number // range: 2~10')
+		expect(ts).not.toMatch(/range:\s*~|~\s*$/mu)
+	})
+
+	it('reconciles generic ImageSize bounds with stricter parent max edge description and x-fal limits', () => {
+		const sunburst = jsonSchemaToTs(
+			{
+				type: 'object',
+				properties: {
+					image_size: {
+						description:
+							'Concrete sizes must have both dimensions as multiples of 16, max edge 3840px, aspect ratio <= 3:1.',
+						default: 'landscape_4_3',
+						anyOf: [
+							{
+								type: 'object',
+								properties: {
+									width: {
+										type: 'integer',
+										description: 'The width of the generated image.',
+										default: 512,
+										exclusiveMinimum: 0,
+										maximum: 14142,
+									},
+									height: {
+										type: 'integer',
+										description: 'The height of the generated image.',
+										default: 512,
+										exclusiveMinimum: 0,
+										maximum: 14142,
+									},
+								},
+							},
+							{ type: 'string', enum: ['landscape_4_3', 'auto'] },
+						],
+					},
+				},
+			},
+			'Params',
+		)
+		expect(sunburst).toContain(
+			'width?: number // The width of the generated image., default: 512, range: >0, <=3840',
+		)
+		expect(sunburst).toContain(
+			'height?: number // The height of the generated image., default: 512, range: >0, <=3840',
+		)
+		expect(sunburst).not.toContain('14142')
+		expect(sunburst).not.toContain('~3840')
+
+		const xfal = jsonSchemaToTs(
+			{
+				type: 'object',
+				properties: {
+					image_size: {
+						description: 'Output size.',
+						'x-fal': {
+							min_width: 256,
+							max_width: 3200,
+							min_height: 256,
+							max_height: 3200,
+						},
+						anyOf: [
+							{
+								type: 'object',
+								properties: {
+									width: {
+										type: 'integer',
+										exclusiveMinimum: 0,
+										maximum: 14142,
+									},
+									height: {
+										type: 'integer',
+										exclusiveMinimum: 0,
+										maximum: 14142,
+									},
+								},
+							},
+							{ type: 'string', enum: ['auto'] },
+						],
+					},
+				},
+			},
+			'Params',
+		)
+		expect(xfal).toContain('width?: number // range: 256~3200')
+		expect(xfal).toContain('height?: number // range: 256~3200')
+	})
 })
 
 describe('renderSpec', () => {

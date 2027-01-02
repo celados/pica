@@ -1,5 +1,9 @@
 import { isValidEndpoint, probeFalKey } from '@celados/pica-fal/client'
-import { defaultCallUsd, explainUnpriced } from '@celados/pica-fal/pricing'
+import {
+	defaultCallUsd,
+	explainUnpriced,
+	isFalModelQuotable,
+} from '@celados/pica-fal/pricing'
 import { createFalProvider } from '@celados/pica-fal/provider'
 import * as v from 'valibot'
 
@@ -115,4 +119,5 @@ export const falVendor: Vendor = {
 	usdPerCredit: () => null,
 	isModelId: isValidEndpoint,
 	defaultCallUsd,
+	isQuotable: isFalModelQuotable,
 }
