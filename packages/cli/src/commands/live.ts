@@ -10,9 +10,10 @@ import {
 	defaultBoardName,
 	resolveBoardRoot,
 } from '../boards/store.ts'
+import { findProjectConfig } from '../config/find.ts'
 import { link } from '../live/link.ts'
 import { waitForReview, requireLive } from '../live/wait.ts'
-import { dataDir, findProjectConfig } from '../paths.ts'
+import { dataDir } from '../paths.ts'
 
 export default defineBase({ jsonSchema: toStandardJsonSchema }).command(
 	{

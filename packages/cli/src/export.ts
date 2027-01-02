@@ -25,6 +25,25 @@ async function appear(path: string, write: (temp: string) => Promise<void>) {
 	}
 }
 
+/** The paths one run read, and what it wrote at which. */
+type TouchedHere = {
+	readonly read: ReadonlySet<string>
+	readonly written: Map<string, string>
+}
+
+/** Keeps one path for one thing: the second pull would silently replace the first. */
+function claim(here: TouchedHere, path: string, what: string) {
+	if ((here.written.get(path) ?? what) !== what)
+		throw domainError(
+			'FILE_EXISTS',
+			`${path} already holds another file this script pulled.`,
+			{
+				hint: 'Give each job its own folder, or each file its own name. Nothing is paid again.',
+			},
+		)
+	here.written.set(path, what)
+}
+
 /**
  * Puts a stored file at a path. The same bytes there are left alone. Other
  * bytes are replaced only when Pica made them and this run did not read them:
@@ -34,10 +53,11 @@ export async function exportFile(
 	bench: Bench,
 	sha256: string,
 	to: string,
-	readHere: ReadonlySet<string>,
+	here: TouchedHere,
 ): Promise<StoredFile> {
 	const file = storedFile(bench, sha256)
 	const path = resolve(to)
+	claim(here, path, sha256)
 	const extension = extname(path)
 	const expected = extensionOf(file.contentType)
 	if (extension && expected && !isExtensionOf(extension, file.contentType))
@@ -53,7 +73,7 @@ export async function exportFile(
 			})
 		const there = shaOf(path)
 		if (there === sha256) return { ...file, path }
-		if (readHere.has(path))
+		if ([...here.read].some((input) => isSameFile(input, path)))
 			throw domainError('FILE_EXISTS', `${to} is an input of this script.`, {
 				hint: 'Write to another path: replacing an input makes the next run a new job, and pays for it.',
 			})
@@ -66,6 +86,19 @@ export async function exportFile(
 	}
 	await appear(path, async (temp) => await copyFile(file.path, temp))
 	return { ...file, path }
+}
+
+/** Whether two paths are one file: a link, or another case of the name. */
+function isSameFile(a: string, b: string) {
+	const one = statSync(a, { throwIfNoEntry: false })
+	const other = statSync(b, { throwIfNoEntry: false })
+	return (
+		a === b ||
+		(one !== undefined &&
+			other !== undefined &&
+			one.ino === other.ino &&
+			one.dev === other.dev)
+	)
 }
 
 const isOurs = (path: string) => {
@@ -85,7 +118,7 @@ export async function exportJob(
 	bench: Bench,
 	job: { id: string; result: unknown },
 	to: string | undefined,
-	readHere: ReadonlySet<string>,
+	here: TouchedHere,
 ): Promise<StoredFile[]> {
 	const folder = to === undefined ? join(bench.outDir, job.id) : resolve(to)
 	const found = filesAt(job.result)
@@ -96,7 +129,7 @@ export async function exportJob(
 		const { $file, extra } = ref
 		const { contentType } = storedFile(bench, $file)
 		const name = `${stems.get(pointer)}${extensionOf(contentType) ?? '.bin'}`
-		const file = await exportFile(bench, $file, join(folder, name), readHere)
+		const file = await exportFile(bench, $file, join(folder, name), here)
 		files.push(file)
 		const { sha256: _, path, ...facts } = file
 		names.set(pointer, {
@@ -112,6 +145,7 @@ export async function exportJob(
 			`${path} exists and was not made by Pica.`,
 			{ hint: 'Pull into another folder.' },
 		)
+	claim(here, path, job.id)
 	const text = `${JSON.stringify({ job: job.id, result: replaceAt(job.result, names) }, null, '\t')}\n`
 	await appear(path, async (temp) => await writeFile(temp, text))
 	return files

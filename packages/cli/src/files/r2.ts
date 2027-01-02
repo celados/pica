@@ -180,6 +180,11 @@ export class R2Storage implements Storage {
 	}
 
 	async has(sha256: string, signal?: AbortSignal): Promise<boolean> {
+		return (await this.#head(sha256, signal)) !== null
+	}
+
+	/** What is stored under this hash: its size, NaN when R2 does not tell. */
+	async #head(sha256: string, signal?: AbortSignal): Promise<number | null> {
 		signal?.throwIfAborted()
 		const { client, creds } = await this.#client()
 		const headUrl = client.presign(this.#keyOf(sha256), {
@@ -202,8 +207,9 @@ export class R2Storage implements Storage {
 				{ cause: error },
 			)
 		}
-		if (response.status === 200) return true
-		if (response.status === 404) return false
+		if (response.status === 200)
+			return Number(response.headers.get('content-length') ?? Number.NaN)
+		if (response.status === 404) return null
 		throw new Error(
 			sanitize(`R2 HEAD ${this.id}: HTTP ${response.status}`, creds),
 		)
@@ -258,7 +264,9 @@ export class R2Storage implements Storage {
 		signal: AbortSignal,
 	): Promise<void> {
 		signal.throwIfAborted()
-		if (await this.has(sha256, signal)) {
+		const stored = await this.#head(sha256, signal)
+		// One of another size is broken, and nobody else would ever mend it.
+		if (stored !== null && (Number.isNaN(stored) || stored === meta.size)) {
 			await body.cancel().catch(() => {})
 			return
 		}

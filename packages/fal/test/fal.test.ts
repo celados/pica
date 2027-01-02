@@ -8,7 +8,7 @@ import type {
 import { sha256Hex } from '@celados/pica-core/digest'
 import { describe, expect, test } from 'bun:test'
 
-import { queueBaseOf, type FetchLike } from '../src/client.ts'
+import { fetchPricing, queueBaseOf, type FetchLike } from '../src/client.ts'
 import { extractFalDelivery } from '../src/delivery.ts'
 import { createFalProvider } from '../src/provider.ts'
 
@@ -51,6 +51,58 @@ function requestUrl(input: string | URL | Request): string {
 }
 
 describe('prepare', () => {
+	test('a result without a file to count was not free', async () => {
+		const provider = createFalProvider({
+			account: 'main',
+			apiKey: SECRET_KEY,
+			fetch: async () => new Response('', { status: 503 }),
+		})
+		const request = {
+			model: 'google/nano-banana-2.1',
+			input: { prompt: 'a' },
+			files: {},
+			take: 0,
+		}
+		const { price } = await provider.prepare(
+			request,
+			new AbortController().signal,
+		)
+		expect(price!.quote.nanoUsd).toBeGreaterThan(0)
+		expect(
+			provider.measure(price!, request, { files: [], result: {} }),
+		).toBeNull()
+	})
+
+	test('many that ask for one price at once read it once', async () => {
+		let reads = 0
+		const provider = createFalProvider({
+			account: 'main',
+			apiKey: async () => SECRET_KEY,
+			fetch: async () => {
+				reads += 1
+				return Response.json({
+					prices: [
+						{
+							endpoint_id: 'acme/draw',
+							unit_price: 0.01,
+							unit: 'images',
+							currency: 'USD',
+						},
+					],
+				})
+			},
+		})
+		await Promise.all(
+			Array.from({ length: 20 }, async (_, i) =>
+				provider.prepare(
+					{ model: 'acme/draw', input: { prompt: `${i}` }, files: {}, take: 0 },
+					new AbortController().signal,
+				),
+			),
+		)
+		expect(reads).toBe(1)
+	})
+
 	test('uses inputSchema defaults from the catalog request without fetching OpenAPI', async () => {
 		const urls: string[] = []
 		const provider = createFalProvider({
@@ -609,6 +661,34 @@ describe('submit', () => {
 })
 
 describe('poll and result extraction', () => {
+	test.each([
+		['only an address of fal', { url: 'https://v3b.fal.media/files/a' }, 1],
+		[
+			'the rest left empty',
+			{ url: 'https://cdn.example.com/a', content_type: null, file_name: null },
+			1,
+		],
+		['a page elsewhere', { url: 'https://fal.ai/jobs/123' }, 0],
+		[
+			'an address among other things',
+			{ url: 'https://cdn.example.com/a', title: 'A' },
+			0,
+		],
+	])('a file by what fal sends of it: %s', (_, vocals, count) => {
+		expect(extractFalDelivery({ vocals }).files).toHaveLength(count)
+	})
+
+	test('a price read stops waiting when whoever asked does', async () => {
+		const gone = new AbortController()
+		const read = fetchPricing('acme/x', SECRET_KEY, {
+			signal: gone.signal,
+			fetch: async () =>
+				new Response('', { status: 429, headers: { 'retry-after': '20' } }),
+		})
+		setTimeout(() => gone.abort(new Error('gone')), 5)
+		await expect(read).rejects.toThrow('gone')
+	})
+
 	const ticket: Ticket = {
 		id: 'req-1',
 		statusUrl: 'https://queue.fal.run/fal-ai/flux/requests/req-1/status',

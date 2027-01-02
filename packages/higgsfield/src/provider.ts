@@ -16,6 +16,7 @@ import { extensionOf, normalizeMediaType } from '@celados/pica-core/media-type'
 import { isRecord } from '@celados/pica-core/pointer'
 import { costNanoUsd, quoteOf } from '@celados/pica-core/pricing'
 import { isSafePublicHttpsUrl } from '@celados/pica-core/public-url'
+import { messageOf } from '@celados/pica-core/words'
 
 import { parseJobStatus } from './delivery.ts'
 import {
@@ -88,17 +89,34 @@ const ESTIMATE_TOOL: Readonly<Record<HiggsfieldOutputType, string>> = {
 	'3d': 'estimate_3d_cost',
 }
 
+const NOT_TAKEN_RE = /no\s+job\s+(?:was\s+)?submitted/iu
+
+/**
+ * Something broke on the way, whatever else the text speaks of: "timeout waiting
+ * for concurrent job status" is no refusal, and sending again may pay twice.
+ */
+const UNCLEAR_ERROR_RE =
+	/time[ds]?[\s-]*out|connection\s+(?:was\s+)?(?:reset|closed|lost|refused|aborted)|socket|\becon\w+|aborted|internal\s+(?:server\s+)?error|upstream|gateway|unavailable|failed\s+to\s+(?:read|fetch|record|charge|save)/iu
+
 const ACCOUNT_ERROR_RE =
-	/insufficient\s+credit|not enough credit|out of credit|credits?\s+(?:exhausted|shortfall|balance|required|limit)|billing|payment\s+required|show_plans_and_credits|unauthorized|unauthenticated|sign\s+in|reauth|login\s+required|account\s+(?:locked|suspended|disabled)|workspace\s+credit\s+limit/iu
+	/insufficient\s+credit|not enough credit|out of credit|credits?\s+(?:exhausted|shortfall|balance|required|limit)|payment\s+required|show_plans_and_credits|unauthorized|unauthenticated|sign\s+in|reauth|login\s+required|account\s+(?:locked|suspended|disabled)|workspace\s+credit\s+limit/iu
 
 const BUSY_ERROR_RE =
-	/rate\s*limit|too many requests|concurrent|concurrency|parallel\s+(?:limit|jobs?|generations?)|queue\s+(?:full|limit)/iu
+	/rate\s*limit|too many (?:requests|concurrent)|concurren(?:t|cy)\s+(?:\w+\s+)?limit|limit\s+(?:of|for|on)\s+concurrent|parallel\s+(?:limit|jobs?|generations?)|queue\s+(?:full|limit)/iu
 
 const REJECTED_ERROR_RE =
 	/invalid\s+(?:request|param|input|argument|value|model|aspect|duration|media)|unknown\s+model|not\s+in\s+allowed\s+options|missing\s+required|unsupported|validation\s+(?:error|failed)|no\s+job\s+submitted|cannot\s+be\s+combined|mutually\s+exclusive|must\s+be\b|bad\s+request|content\s+policy|safety\s+system|\bnsfw\b|prohibited/iu
 
-const messageOf = (error: unknown) =>
-	error instanceof Error ? error.message : String(error)
+const MAX_SAID = 400
+
+/** What comes after it is advice on Higgsfield's own tools, of no use here. */
+const firstParagraphOf = (message: string) =>
+	message
+		.replace(/^\[account [^\]]*\]\s*/u, '')
+		.split(/\n\s*\n/u)[0]!
+		.replaceAll(/\s+/gu, ' ')
+		.trim()
+		.slice(0, MAX_SAID)
 
 function abortIfNeeded(signal: AbortSignal): void {
 	if (signal.aborted) {
@@ -493,6 +511,8 @@ function classifyToolError(message: string): Submitted {
 	const status = Number(BACKEND_STATUS_RE.exec(message)?.[1])
 	// Their own server failing may have happened after it took the job.
 	if (status >= 500) return { kind: 'unknown', reason: message }
+	if (UNCLEAR_ERROR_RE.test(message) && !NOT_TAKEN_RE.test(message))
+		return { kind: 'unknown', reason: message }
 	if (status === 401 || status === 402 || status === 403)
 		return { kind: 'account', message }
 	if (ACCOUNT_ERROR_RE.test(message)) return { kind: 'account', message }
@@ -655,8 +675,15 @@ export function createHiggsfieldProvider(
 			signal,
 		)
 		if (outcome.kind === 'tool_error') {
-			// Model does not support cost estimation or requires uploaded media first.
-			return { request: preparedRequest, price: null }
+			// It has no quote for this model, or something in the request is wrong.
+			const said = firstParagraphOf(outcome.message)
+			return {
+				request: preparedRequest,
+				price: null,
+				unpriced: strippedFiles
+					? `${said} (Asked without your files: they are uploaded only when it is sent.)`
+					: said,
+			}
 		}
 		if (outcome.kind !== 'ok') {
 			throw new Error(`Higgsfield cost estimate failed: ${outcome.message}`)
@@ -664,7 +691,11 @@ export function createHiggsfieldProvider(
 
 		const credits = estimateCreditsOf(outcome.value)
 		if (credits === null) {
-			return { request: preparedRequest, price: null }
+			return {
+				request: preparedRequest,
+				price: null,
+				unpriced: `Higgsfield answered without a price: ${JSON.stringify(outcome.value).slice(0, MAX_SAID)}`,
+			}
 		}
 
 		const day = now().toISOString().slice(0, 10)
@@ -718,6 +749,13 @@ export function createHiggsfieldProvider(
 	}
 
 	/**
+	 * What was let through on a balance, and when its answer came: one read before
+	 * then may not show it, and jobs sent side by side would spend it twice.
+	 */
+	const promised = new Set<{ credits: number; answeredAt: number }>()
+	let clock = 0
+
+	/**
 	 * One free read before the gate, or why this account cannot take the job.
 	 * Signed out, no mcpx, no network: it shows here, while nothing is sent. It
 	 * also opens the session, which can take 20 s the first time.
@@ -727,9 +765,11 @@ export function createHiggsfieldProvider(
 	 * stops the job as `unknown` instead of passing it to the next account.
 	 */
 	const refusalOf = async (
+		mine: { credits: number; answeredAt: number },
 		credits: number | null,
 		signal: AbortSignal,
 	): Promise<Submitted | null> => {
+		const askedAt = ++clock
 		const outcome = await read('balance', {}, signal)
 		switch (outcome.kind) {
 			case 'uncertain':
@@ -741,9 +781,16 @@ export function createHiggsfieldProvider(
 			case 'tool_error':
 				return null
 			case 'ok': {
-				const left = isRecord(outcome.value) ? outcome.value.credits : null
-				if (credits === null || typeof left !== 'number' || left >= credits)
+				const told = isRecord(outcome.value) ? outcome.value.credits : null
+				if (credits === null || typeof told !== 'number') return null
+				// Jobs sent side by side would each find the same credits.
+				const left = [...promised]
+					.filter((each) => each.answeredAt > askedAt)
+					.reduce((rest, each) => rest - each.credits, told)
+				if (left >= credits) {
+					promised.add(mine)
 					return null
+				}
 				return {
 					kind: 'account',
 					scope: 'request',
@@ -761,10 +808,30 @@ export function createHiggsfieldProvider(
 		prepared: PreparedRequest,
 		turn: SubmitTurn,
 	): Promise<Submitted> => {
+		const mine = {
+			credits: parsePrepared(prepared).credits ?? 0,
+			answeredAt: Infinity,
+		}
+		let answer: Submitted | null = null
+		try {
+			answer = await sendOnce(prepared, turn, mine)
+			return answer
+		} finally {
+			mine.answeredAt = ++clock
+			if (answer?.kind !== 'accepted' && answer?.kind !== 'unknown')
+				promised.delete(mine)
+		}
+	}
+
+	const sendOnce = async (
+		prepared: PreparedRequest,
+		turn: SubmitTurn,
+		mine: { credits: number; answeredAt: number },
+	): Promise<Submitted> => {
 		const { model, outputType, input, credits } = parsePrepared(prepared)
 		abortIfNeeded(turn.signal)
 
-		const refusal = await refusalOf(credits, turn.signal)
+		const refusal = await refusalOf(mine, credits, turn.signal)
 		if (refusal) return refusal
 		abortIfNeeded(turn.signal)
 

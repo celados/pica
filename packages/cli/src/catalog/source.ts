@@ -14,7 +14,7 @@ import { basename, join, resolve } from 'node:path'
 
 import type { Vendor, VendorAccount } from '../vendors/vendor.ts'
 
-import { findProjectConfig, findSharedConfig } from '../paths.ts'
+import { findProjectConfig, findSharedConfig } from '../config/find.ts'
 import {
 	atomicWriteFile,
 	isCatalogOffline,

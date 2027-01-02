@@ -469,6 +469,7 @@ async function explainUnpriced(
 	provider: Provider,
 	endpoint: string,
 	listPrice: ReturnType<typeof listPriceOf>,
+	inputSchema: Record<string, unknown>,
 ): Promise<Unpriced> {
 	const vendor = vendorOf(env.vendors, provider.prefix)
 	if (!vendor) return { reason: 'provider could not price this request' }
@@ -479,6 +480,7 @@ async function explainUnpriced(
 		accounts,
 		model: endpoint,
 		listPrice,
+		inputSchema,
 	})
 }
 
@@ -583,6 +585,7 @@ async function quoteNewJob(
 	let provider = accounts[0]!
 	let quote: Quote | null = null
 	let unpricedReason: string | null = null
+	let unpricedByVendor = ''
 	let priceUnread = false
 	try {
 		const first = await askInOrder(accounts, async (each) => ({
@@ -591,6 +594,7 @@ async function quoteNewJob(
 		}))
 		provider = first.provider
 		quote = first.prepared.price?.quote ?? null
+		unpricedByVendor = mask(first.prepared.unpriced ?? '')
 	} catch (error) {
 		unpricedReason = mask(
 			error instanceof Error ? error.message : String(error),
@@ -626,8 +630,16 @@ async function quoteNewJob(
 		}
 	}
 
-	if (quote === null && unpricedReason === null) {
-		const why = await explainUnpriced(turn.env, provider, endpoint, listPrice)
+	if (quote === null && unpricedReason === null && unpricedByVendor) {
+		unpricedReason = unpricedByVendor
+	} else if (quote === null && unpricedReason === null) {
+		const why = await explainUnpriced(
+			turn.env,
+			provider,
+			endpoint,
+			listPrice,
+			described.model.inputSchema,
+		)
 		unpricedReason = why.reason
 		priceUnread = why.unread ?? false
 	}
@@ -1540,7 +1552,7 @@ export function formatPlanReport(state: PlanState): string {
 
 	if (blockedModels.size > 0) {
 		lines.push(
-			`Unpriced: blocked for ${[...blockedModels].join(', ')} (add to budget.allowUnpriced in pica.config.ts to run)`,
+			`Unpriced: blocked for ${[...blockedModels].join(', ')} (correct the request if the reason above is in it; else add it to budget.allowUnpriced in pica.config.ts to run)`,
 		)
 	}
 

@@ -269,7 +269,7 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 	const now = options.now ?? (() => new Date())
 	const priceCache = new Map<
 		string,
-		{ price: Promise<ReadPrice | null>; expiresAt: number }
+		{ price: Promise<ReadPrice | { none: string } | null>; expiresAt: number }
 	>()
 
 	/**
@@ -281,14 +281,17 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 		apiKey: string,
 		listPrice: ProviderRequest['listPrice'],
 		signal: AbortSignal,
-	): Promise<ReadPrice | null> => {
+	): Promise<ReadPrice | { none: string } | null> => {
+		let none = ''
 		try {
 			const price = await fetchPricing(endpoint, apiKey, {
 				fetch: fetchImpl,
 				signal,
+				onNone: (said) => (none = said),
 				...(listPrice ? { maxWaitMs: 0 } : {}),
 			})
-			return price && { ...price, live: true }
+			if (price) return { ...price, live: true }
+			return none ? { none } : null
 		} catch (error) {
 			const status = error instanceof Error ? error.cause : null
 			// A refused key is the account's trouble, not the price's.
@@ -304,10 +307,12 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 		const ts = now().getTime()
 		const cached = priceCache.get(endpoint)
 		if (cached && cached.expiresAt > ts) return await cached.price
-		const apiKey = await readKey()
-		const price = apiKey
-			? readPrice(endpoint, apiKey, request.listPrice, signal)
-			: Promise.resolve(null)
+		// Kept before anything is awaited, or those who ask together all read it.
+		const price = readKey().then(async (apiKey) =>
+			apiKey
+				? await readPrice(endpoint, apiKey, request.listPrice, signal)
+				: null,
+		)
 		priceCache.set(endpoint, { price, expiresAt: ts + PRICE_CACHE_TTL_MS })
 		price.catch(() => priceCache.delete(endpoint))
 		return await price
@@ -342,6 +347,12 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 
 		const unitPrice = await priceOf(request, signal)
 		if (!unitPrice) return { request: preparedRequest, price: null }
+		if ('none' in unitPrice)
+			return {
+				request: preparedRequest,
+				price: null,
+				unpriced: unitPrice.none,
+			}
 
 		return {
 			request: preparedRequest,
@@ -437,7 +448,9 @@ export function createFalProvider(options: FalProviderOptions): Provider {
 		const usage = hasPricingSupplement(request.model)
 			? measureSupplement(request.model, outcome, request.input, request.files)
 			: externalMeasure(price.rateCard, price.quote.usage, outcome)
-		return usage && costNanoUsd(price.rateCard, usage)
+		const cost = usage && costNanoUsd(price.rateCard, usage)
+		// Nothing countable was found in the result: that does not make it free.
+		return cost === 0 && price.quote.nanoUsd > 0 ? null : cost
 	}
 
 	return {

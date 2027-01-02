@@ -18,7 +18,11 @@ const __planJobs=new WeakMap()
 const __unknownArrays=new WeakMap()
 const __trap=(step,model,jobId,field)=>{__sync('stop',step,model,jobId,field,typeof __statement==='number'?__statement:-1)}
 const __fileFields=['path','contentType','size','width','height','durationSeconds','fps','url','file_name','file_size','content_type']
-const __arrayMethods=['map','forEach','filter','slice','reduce','reduceRight','flatMap','find','findIndex','some','every','at','join','concat','includes','indexOf','lastIndexOf','entries','values','keys','flat','toString','valueOf','toJSON']
+const __arrayMethods=['map','forEach','filter','slice','reduce','reduceRight','flatMap','find','findIndex','some','every','at','join','concat','includes','indexOf','lastIndexOf','entries','values','keys','flat','toString','toLocaleString','valueOf','toJSON','findLast','findLastIndex','toSorted','toReversed','toSpliced','with','copyWithin','fill','pop','push','reverse','shift','sort','splice','unshift']
+// It cannot be a real array (its length would be readable), but a script that asks
+// must be told the same in a plan as in a run, or the two take different branches.
+const __isArray=Array.isArray
+Array.isArray=x=>__unknownArrays.has(x)||__isArray(x)
 const __hydrate=(node,step,model,jobId)=>{
  if(node.kind==='file'){
   const o=Object.create(__fileProto)
@@ -26,7 +30,7 @@ const __hydrate=(node,step,model,jobId)=>{
   const fields=new Set(__fileFields)
   for(const f of node.extraFields)fields.add(f)
   for(const f of fields){
-   Object.defineProperty(o,f,{enumerable:true,get(){__trap(step,model,jobId,node.path+'.'+f)}})
+   if(f!=='url')Object.defineProperty(o,f,{enumerable:true,get(){__trap(step,model,jobId,node.path+'.'+f)}})
   }
   Object.defineProperty(o,Symbol.toPrimitive,{enumerable:false,value(){__trap(step,model,jobId,node.path)}})
   o.toString=()=>{__trap(step,model,jobId,node.path)}
@@ -104,13 +108,19 @@ const __fileProto={
   return __async('file.pull',__ref(this),to).then(__give)
  },
 }
+// Undefined would be taken for a parameter left out, once the first step is paid.
+Object.defineProperty(__fileProto,'url',{get(){throw new TypeError('A File has no url: give the File itself, as in { image_url: job.result.images[0] }. It is uploaded for you.')}})
 const __jobProto={
  pull(dir){
   ${isPlan ? `if(__planJobs.has(this))return __async('job.pull',__planJobs.get(this).token,dir).then(__give)` : ''}
   return __async('job.pull',this.id,dir,__jobSources.get(this)).then(__give)
  },
 }
-const __made=(proto,x)=>Object.assign(Object.create(proto),x)
+const __made=(proto,x)=>{
+ const o=Object.create(proto)
+ for(const k of Object.keys(x))Object.defineProperty(o,k,{value:x[k],enumerable:true,writable:true,configurable:true})
+ return o
+}
 const __is=(x,m)=>!!x&&typeof x==='object'&&typeof x[m]==='string'
 const __ref=x=>{
  const s=__sources.get(x)

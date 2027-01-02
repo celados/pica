@@ -1,0 +1,55 @@
+name: Daily
+
+# Asks reality whether what the tests believe still holds, for nothing: the
+# released pica against the real fal, and every model of today's catalog against
+# the code on main. Higgsfield's tools are asked by `catalog-hf.yml`.
+on:
+  schedule:
+    - cron: '41 1 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: daily
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  reality:
+    runs-on: celados-linux-light
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-bun
+        with:
+          bun-version: '1.4.5'
+      - run: bun install --frozen-lockfile
+
+      - name: Ask
+        id: ask
+        # A step that runs out of time fails; a job that does is cancelled.
+        timeout-minutes: 10
+        env:
+          FAL_KEY: ${{ secrets.FAL_KEY }}
+        run: |
+          failed=0
+          bun run sweep || failed=1
+          bun run packages/cli/test/released.ts || failed=1
+          exit "$failed"
+
+      - name: Notify crier
+        if: always() && github.event_name != 'workflow_dispatch'
+        env:
+          CRIER_HOOKS_TOKEN: ${{ secrets.CRIER_HOOKS_TOKEN }}
+          CRIER_HOOKS_URL: ${{ secrets.CRIER_HOOKS_URL }}
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_OUTCOME: ${{ steps.ask.outcome }}
+          ALERT_WORKFLOW: daily.yml
+          ALERT_KEY: pica-daily
+          ALERT_LABEL: Pica against the real vendors
+          ALERT_AFTER_RUNS: '1'
+          ALERT_REMIND_EVERY_RUNS: '1'
+          ALERT_NEXT: 'Read the run: it names the model or the command, and what was said. Turn a loop red first (docs/reliability.md), then fix it and release.'
+        run: bun packages/catalog/src/alert.ts

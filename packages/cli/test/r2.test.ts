@@ -142,7 +142,10 @@ export default definePica({
 		expect(Date.now() - started).toBeLessThan(10_000)
 		expect(run.text).toContain('not copied to storage yet')
 		expect(fal.sent).toHaveLength(2)
-	}, 20_000)
+		// Nor is a wait for one job told that all is done.
+		const id = /job_[0-9a-z]{26}/u.exec(run.text)![0]
+		expect((await pica('job.wait', '--jobs', id)).text).toContain('notCopied')
+	}, 30_000)
 
 	test('restores locally missing bytes from R2 before BYTES_LOST, and never calls R2 down BYTES_LOST', async () => {
 		writeFileSync(

@@ -1,12 +1,11 @@
 import { isRecord } from '@celados/pica-core/pointer'
 import { readFileSync, realpathSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import type { Vendor } from '../vendors/vendor.ts'
 
 import { defineProvider, file, output, v } from '../extension/define.ts'
-import { findProjectConfig, findSharedConfig } from '../paths.ts'
 import { BUILTIN_VENDORS } from '../vendors/builtins.ts'
 import {
 	ConfigError,
@@ -20,6 +19,7 @@ import {
 	type ConfigLayer,
 	type PicaConfig,
 } from './define.ts'
+import { findProjectConfig, findSharedConfig } from './find.ts'
 
 const OWN_MODULES: Record<string, Record<string, unknown>> = {
 	'@celados/pica/config': { definePica, fal, higgsfield, r2 },
@@ -214,11 +214,32 @@ function formatLoadError(entryPath: string, error: unknown): ConfigError {
 	return new ConfigError(`${at}: it cannot be loaded (${kind})`)
 }
 
+/** `file:./key` is beside the config that says so, wherever the command runs. */
+function besideConfig<T>(value: T, dir: string): T {
+	if (typeof value === 'string') {
+		const at = /^file:(?![/~])(.+)$/su.exec(value)?.[1]
+		return (at === undefined ? value : `file:${join(dir, at)}`) as T
+	}
+	if (Array.isArray(value))
+		return value.map((each) => besideConfig(each, dir)) as T
+	if (!isPlain(value)) return value
+	// An extension's account is known by its symbols: they come along as they are.
+	return Object.fromEntries(
+		Reflect.ownKeys(value).map((key) => [
+			key,
+			typeof key === 'symbol' ? value[key] : besideConfig(value[key], dir),
+		]),
+	) as T
+}
+
+const isPlain = (value: unknown): value is Record<PropertyKey, unknown> =>
+	isRecord(value) && Object.getPrototypeOf(value) === Object.prototype
+
 async function readLayer(path: string): Promise<ConfigLayer> {
 	serveModules()
 	try {
 		const loaded = (await import(path)) as { default?: unknown }
-		return parseLayer(loaded.default)
+		return besideConfig(parseLayer(loaded.default), dirname(path))
 	} catch (error) {
 		throw formatLoadError(path, error)
 	}

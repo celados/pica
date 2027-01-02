@@ -19,6 +19,7 @@ import {
 import { isRecord } from '@celados/pica-core/pointer'
 import { costNanoUsd, quoteOf } from '@celados/pica-core/pricing'
 import { normalizeTask } from '@celados/pica-core/types'
+import { messageOf } from '@celados/pica-core/words'
 
 import type { ExtensionFileFacts } from '../docs/extension.d.ts'
 import type {
@@ -62,7 +63,6 @@ import {
 import {
 	abortIfNeeded,
 	isNonNegativeFinite,
-	messageOf,
 	sanitize,
 	SECRET_TIMEOUT_MS,
 } from './shared.ts'

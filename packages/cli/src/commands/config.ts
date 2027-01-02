@@ -1,5 +1,6 @@
 import { defineBase, domainError, group } from '@celados/argc'
 import { isRecord } from '@celados/pica-core/pointer'
+import { messageOf } from '@celados/pica-core/words'
 import { toStandardJsonSchema } from '@valibot/to-json-schema'
 import { spawn } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
@@ -14,8 +15,9 @@ import type {
 } from '../vendors/vendor.ts'
 
 import { openFiles, readConfig } from '../bench.ts'
+import { findSharedConfig } from '../config/find.ts'
 import { R2Storage } from '../files/r2.ts'
-import { dataDir, findSharedConfig } from '../paths.ts'
+import { dataDir } from '../paths.ts'
 import { mask, placeOf, readSecret } from '../secrets.ts'
 import { requireVendor } from '../vendors/vendor.ts'
 
@@ -30,9 +32,6 @@ const HF_ACCOUNT_RE = /^[\w.@-]+$/u
 type McpxAccount = { name: string; status: string }
 
 type CheckEntry = VendorCheckEntry
-
-const messageOf = (error: unknown) =>
-	error instanceof Error ? error.message : String(error)
 
 /** Reads configured Higgsfield accounts from `mcpx account.list "{ server: 'higgsfield' }"`. */
 async function listHiggsfieldAccounts(bin = 'mcpx'): Promise<McpxAccount[]> {

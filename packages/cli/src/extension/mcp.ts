@@ -4,6 +4,7 @@ import type { CallOutcome, McpCall } from '@celados/pica-mcpx/transport'
 import { filesOf, isFileRef, replaceValues } from '@celados/pica-core/file'
 import { isRecord } from '@celados/pica-core/pointer'
 import { isSafePublicHttpsUrl } from '@celados/pica-core/public-url'
+import { messageOf } from '@celados/pica-core/words'
 import { mcpxCall } from '@celados/pica-mcpx'
 
 import type { ExtensionMcp, ExtensionPut } from '../docs/extension.d.ts'
@@ -28,7 +29,6 @@ import {
 	isUploadFile,
 	makeUploadFile,
 	matchFindItems,
-	messageOf,
 	parseAnswer,
 	parseLookupItem,
 	READ_TIMEOUT_MS,

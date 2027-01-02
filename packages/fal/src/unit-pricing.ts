@@ -6,6 +6,8 @@ import type {
 	Usage,
 } from '@celados/pica-core/pricing'
 
+import { isRecord } from '@celados/pica-core/pointer'
+
 import type { ExternalPrice } from './client.ts'
 
 /** fal's units pica can meter without knowing the model; anything else cannot be priced. */
@@ -43,6 +45,13 @@ const TEXT_FIELDS = ['text', 'prompt', 'input', 'script'] as const
 const DURATION_SECOND_FIELDS = ['duration', 'seconds'] as const
 const DURATION_EXACT_SECOND_FIELDS = ['duration_seconds'] as const
 const DURATION_MS_FIELDS = ['duration_ms', 'music_length_ms'] as const
+
+const DURATION_FIELDS: ReadonlySet<string> = new Set([
+	...DURATION_SECOND_FIELDS,
+	...DURATION_EXACT_SECOND_FIELDS,
+	...DURATION_MS_FIELDS,
+	'composition_plan',
+])
 
 function positiveSeconds(value: unknown, ceil = true): number | null {
 	const parsed =
@@ -233,13 +242,28 @@ export function externalEstimate(
 	return { usage: [{ meter, quantity: 1 }], bound: 'exact' }
 }
 
-/** What to state so that `externalEstimate` can work the price out. */
-export function externalAdvice(card: RateCard): string {
+/**
+ * What to state so that `externalEstimate` can work the price out: only what
+ * this model takes, or that nothing in its parameters tells.
+ */
+export function externalAdvice(
+	card: RateCard,
+	inputSchema: Record<string, unknown> | undefined,
+): string {
+	const names = isRecord(inputSchema?.properties)
+		? Object.keys(inputSchema.properties)
+		: []
 	switch (externalMeterOf(card)) {
 		case 'megapixel':
-			return "state image_size as { width, height } or a named size like 'square_hd'"
-		case 'second':
-			return 'state the duration (duration, seconds, duration_seconds, duration_ms, music_length_ms, or composition_plan)'
+			if (names.includes('image_size'))
+				return "state image_size as { width, height } or a named size like 'square_hd'"
+			return 'the size of what it makes is not in the parameters'
+		case 'second': {
+			const takes = names.filter((name) => DURATION_FIELDS.has(name))
+			return takes.length > 0
+				? `state the duration: ${takes.join(' or ')}`
+				: 'the duration is not in the parameters'
+		}
 		case 'character':
 			return 'the text to bill is not in the parameters'
 		default:
@@ -258,7 +282,9 @@ export function externalMeasure(
 	outcome: Outcome,
 ): Usage[] {
 	const meter = externalMeterOf(card)
-	if (meter === 'image') return [{ meter, quantity: outcome.files.length }]
+	// No file found does not say that nothing was made, let alone that it was free.
+	if (meter === 'image' && outcome.files.length > 0)
+		return [{ meter, quantity: outcome.files.length }]
 	if (meter === 'megapixel') {
 		const each = outcome.files.map((file) =>
 			megapixelsOf(file.width, file.height),

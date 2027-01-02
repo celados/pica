@@ -178,19 +178,24 @@ function buildFakeCatalogPackage(): {
 		})
 		if (built) models.push(built)
 	}
-	const hfDraw = higgsfieldModelToCatalog({
-		modelId: 'draw',
-		raw: {
-			id: 'draw',
-			name: 'Draw',
-			output_type: 'image',
-			parameters: [],
-			medias: [],
-			aspect_ratios: ['1:1'],
-		},
-		defaultCredits: 0.5,
-	})
-	if (hfDraw) models.push(hfDraw)
+	for (const [modelId, medias] of Object.entries({
+		draw: [],
+		trace: [{ roles: ['image'], required: 'required' }],
+	})) {
+		const built = higgsfieldModelToCatalog({
+			modelId,
+			raw: {
+				id: modelId,
+				name: modelId,
+				output_type: 'image',
+				parameters: [],
+				medias,
+				aspect_ratios: ['1:1'],
+			},
+			defaultCredits: 0.5,
+		})
+		if (built) models.push(built)
+	}
 
 	const snapshot: CatalogSnapshot = {
 		version: 1,
@@ -217,6 +222,15 @@ function buildFakeCatalogPackage(): {
 
 const FAKE_CATALOG = buildFakeCatalogPackage()
 
+const given = (answer: Response | 'cut') =>
+	answer === 'cut'
+		? new Response(
+				new ReadableStream({
+					start: (controller) => controller.error(new Error('cut')),
+				}),
+			)
+		: answer
+
 type Sent = {
 	id: string
 	endpoint: string
@@ -227,10 +241,14 @@ type Sent = {
 export class FakeFal {
 	/** Every request that was received, and so charged. */
 	readonly sent: Sent[] = []
+	/** Paid requests that met the fault. */
+	faulted = 0
 	/** While set, a request stays in the queue. */
 	working = false
 	/** While set, a request arrives but its answer does not. */
 	mute = false
+	/** While set, a request is taken and this comes back for a receipt. */
+	garble: (() => Response | 'cut') | null = null
 	/** Keys of accounts without money. */
 	readonly broke = new Set<string>()
 	/** Keys refused by fal's pricing/auth APIs. */
@@ -239,6 +257,11 @@ export class FakeFal {
 	filesGone = false
 	/** Optional delay before returning the submit receipt (ms). */
 	submitDelayMs = 0
+	/** One service that misbehaves: `<METHOD> <host>/<path>` it applies to. */
+	fault: {
+		at: RegExp
+		answer: (request: string) => Response | 'cut'
+	} | null = null
 	/** Optional in-process S3/R2 fake for `*.r2.cloudflarestorage.com` hosts. */
 	s3: FakeS3 | null = null
 	readonly #server = Bun.serve({
@@ -271,6 +294,13 @@ export class FakeFal {
 
 	async #answer(request: Request): Promise<Response> {
 		const url = new URL(request.url)
+		const asked = `${request.method} ${url.pathname.slice(1)}`
+		if (this.fault?.at.test(asked)) {
+			// It arrived all the same.
+			if (request.method === 'POST' && url.pathname.includes('/queue.fal.run/'))
+				this.faulted += 1
+			return given(this.fault.answer(asked))
+		}
 		const [, host, ...rest] = url.pathname.split('/')
 		const path = rest.join('/')
 		const endpoint = url.searchParams.get('endpoint_id') ?? ''
@@ -379,6 +409,7 @@ export class FakeFal {
 				at: new Date().toISOString(),
 			})
 			for (const go of this.#onSent.splice(0)) go()
+			if (this.garble) return given(this.garble())
 			if (this.mute) return await new Promise<Response>(() => {})
 			if (this.submitDelayMs > 0) await Bun.sleep(this.submitDelayMs)
 			const at = `https://queue.fal.run/${path}/requests/${id}`

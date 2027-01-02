@@ -1,5 +1,6 @@
 import { extractFields } from '@celados/pica-core/catalog'
 import { isRecord } from '@celados/pica-core/pointer'
+import { messageOf } from '@celados/pica-core/words'
 
 import type {
 	ExtensionFileFacts,
@@ -8,7 +9,7 @@ import type {
 } from '../docs/extension.d.ts'
 import type { ExtensionModelDef } from './shared.ts'
 
-import { isNonNegativeFinite, messageOf } from './shared.ts'
+import { isNonNegativeFinite } from './shared.ts'
 
 export const VALID_BOUNDS: readonly PriceBound[] = [
 	'exact',

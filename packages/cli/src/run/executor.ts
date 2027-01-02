@@ -16,6 +16,7 @@ import type { Storage } from '@celados/pica-core/storage'
 import { filesOf, replaceValues } from '@celados/pica-core/file'
 import { identityOf } from '@celados/pica-core/identity'
 import { matchDeliveredUrls, matchResultUrls } from '@celados/pica-core/result'
+import { messageOf } from '@celados/pica-core/words'
 
 import type { FileStore } from '../files/local.ts'
 import type {
@@ -63,6 +64,8 @@ export type Stop = {
 	message: string
 	jobId: string
 	attemptId: string | null
+	/** Of a `PENDING` one: nothing is paid yet, and nothing is being made. */
+	unsent?: true
 }
 
 export type Outcome =
@@ -138,9 +141,6 @@ const reasonsOf = (reasons: ReadonlyMap<string, string>) =>
 	reasons.size === 1
 		? [...reasons.values()][0]!
 		: [...reasons].map(([id, why]) => `${id}: ${why}`).join('; ')
-
-const messageOf = (error: unknown) =>
-	error instanceof Error ? error.message : String(error)
 
 /**
  * Makes jobs exist: returns what is done, follows what is running, and sends
@@ -362,7 +362,9 @@ export class Run {
 				'PRICE_UNKNOWN',
 				job.id,
 				replaces,
-				`The price of ${request.model} cannot be told in advance.`,
+				prepared.unpriced
+					? `The price of ${request.model} cannot be told in advance: ${prepared.unpriced}`
+					: `The price of ${request.model} cannot be told in advance.`,
 			)
 		const held = this.#held(job.id, replaces)
 		if (held) return held
@@ -486,7 +488,7 @@ export class Run {
 				)
 			}
 			// Before the gate nothing was sent, so nothing was paid.
-			if (sent) ledger.unknown(attempt.id, sent)
+			if (sent) this.#lost(attempt, sent, messageOf(error))
 			else if (!again)
 				ledger.refused(
 					attempt.id,
@@ -500,20 +502,24 @@ export class Run {
 		switch (answer.kind) {
 			case 'accepted':
 				if (!ledger.accepted(attempt.id, answer.ticket))
-					this.#lost(attempt, sent)
+					this.#lost(
+						attempt,
+						sent,
+						`its request id ${answer.ticket.id} belongs to another job`,
+					)
 				return null
 			case 'done':
 				await this.#receive(attempt.id, answer)
 				return null
 			case 'unknown':
-				this.#lost(attempt, sent)
+				this.#lost(attempt, sent, answer.reason)
 				return null
 			case 'busy':
 			case 'rejected':
 			case 'account': {
 				const { kind, message } = answer
 				// Turning this resend away says nothing of the first one.
-				if (again && kind !== 'rejected') this.#lost(attempt, sent)
+				if (again && kind !== 'rejected') this.#lost(attempt, sent, message)
 				else ledger.refused(attempt.id, { kind, message }, sent, machine.now())
 				if (kind === 'busy') this.#countBusy(attempt)
 				if (kind !== 'account') return null
@@ -544,8 +550,12 @@ export class Run {
 	}
 
 	/** No clear answer to this send; before the gate there was none to lose. */
-	#lost(attempt: Attempt, sent: Sending | null) {
-		if (sent) this.#o.ledger.unknown(attempt.id, sent)
+	#lost(attempt: Attempt, sent: Sending | null, why: string) {
+		if (!sent) return
+		const { ledger, machine } = this.#o
+		ledger.unknown(attempt.id, sent)
+		if (ledger.attempt(attempt.id)?.state !== 'unknown') return
+		ledger.trouble(attempt.id, why, machine.now())
 	}
 
 	#countBusy(attempt: Attempt) {
@@ -632,7 +642,7 @@ export class Run {
 				found.some((ticket) => ledger.accepted(attempt.id, ticket))
 			)
 				return null
-			ledger.trouble(attempt.id, null, machine.now())
+			// Not listed yet. Why its receipt never came stays as it was told.
 		} catch (error) {
 			if (isAddressMismatchError(error)) {
 				if (!this.#closed)
@@ -956,6 +966,11 @@ export class Run {
 		const { signal } = this.#abort
 		const answer = await this.#o.machine.download(url, signal)
 		if (answer.kind !== 'ok') return answer
+		// No vendor makes web pages unasked: this is a sign-in, or an error.
+		if (!contentType && answer.contentType?.startsWith('text/html')) {
+			await answer.body.cancel().catch(() => {})
+			throw new Error(`${new URL(url).host} sent a web page, not the file.`)
+		}
 		const type = contentType ?? answer.contentType
 		const facts = await this.#o.files.ingest(
 			answer.body,
@@ -1371,30 +1386,53 @@ export class Run {
 	}
 
 	#pending(jobId: string, attempt: Attempt | null) {
-		const now = attempt && this.#o.ledger.attempt(attempt.id)
+		const now = this.#o.ledger.current(jobId)
+		const unsent = (message: string): Outcome => ({
+			kind: 'stopped',
+			stop: {
+				code: 'PENDING',
+				message,
+				jobId,
+				attemptId: attempt?.id ?? null,
+				unsent: true,
+			},
+		})
+		if (!now) return unsent('Not sent yet: this run had no time left for it.')
+		if (now.state === 'claimed')
+			return unsent('Not sent yet: another run is about to send it.')
+		if (now.state === 'failed')
+			return unsent(
+				`Not sent, nothing is paid. The last try failed: ${now.failure.message}`,
+			)
 		return this.#stop(
 			'PENDING',
 			jobId,
 			attempt,
-			now?.trouble
-				? `Not finished; the last read failed: ${now.trouble.message}`
+			now.trouble
+				? now.state === 'delivering'
+					? `It is made, but its files did not come yet: ${now.trouble.message}`
+					: `Not finished; the last read failed: ${now.trouble.message}`
 				: 'Not finished yet.',
 		)
 	}
 
 	#unsettled(attempt: Attempt) {
+		const why = this.#o.ledger.attempt(attempt.id)?.trouble?.message
+		const back = why
+			? `nothing that came back says whether it was taken (${why})`
+			: 'no answer came back'
 		if (this.#providerOf(attempt)?.recover.kind === 'none')
 			return this.#stop(
 				'CHECK_BY_HAND',
 				attempt.jobId,
 				attempt,
-				`It was sent with ${attempt.provider} but no answer came back, so it may have been charged. That provider cannot be asked about it.`,
+				`It was sent with ${attempt.provider} but ${back}, so it may have been charged. That provider cannot be asked about it.`,
 			)
 		return this.#stop(
 			'UNKNOWN_SUBMIT',
 			attempt.jobId,
 			attempt,
-			'It was sent but no answer came back, so it may have been charged. It is not sent again by itself.',
+			`It was sent but ${back}, so it may have been charged. It is not sent again by itself.`,
 		)
 	}
 

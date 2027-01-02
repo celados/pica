@@ -20,7 +20,8 @@
 		"./schema": "./src/schema.ts",
 		"./spec": "./src/spec.ts",
 		"./storage": "./src/storage.ts",
-		"./types": "./src/types.ts"
+		"./types": "./src/types.ts",
+		"./words": "./src/words.ts"
 	},
 	"publishConfig": {
 		"access": "public",

@@ -224,9 +224,44 @@ export const typeOfUrl = (url: string) => {
 	)
 }
 
-/** The declared type, unless it says nothing; then what the URL's extension says. */
-export function typeOfFile(hint: { contentType?: string; url?: string }) {
+const MEDIA_RE = /^(?:image|video|audio|model)\//u
+/** What servers call the page they send instead of a file. */
+const PAGE_RE =
+	/^(?:text\/(?:html|plain|xml)|application\/(?:json|xml|problem\+json))$/u
+
+/** Formats that say at once what they are: where, and with which letters. */
+const SIGNATURES: readonly (readonly [string, RegExp])[] = [
+	['image/png', /^\u0089PNG\r\n\u001A\n/u],
+	['image/jpeg', /^\u00FF\u00D8\u00FF/u],
+	['image/gif', /^GIF8[79]a/u],
+	['image/webp', /^RIFF[^]{4}WEBP/u],
+	['audio/wav', /^RIFF[^]{4}WAVE/u],
+	['audio/flac', /^fLaC/u],
+	['model/gltf-binary', /^glTF/u],
+]
+/** As many first bytes as `typeOfFile` looks at. */
+export const SIGNATURE_BYTES = 12
+
+/** What the first bytes of a file say it is, or null when they leave it open. */
+function typeOfBytes(head: Uint8Array): string | null {
+	const text = String.fromCharCode(...head.subarray(0, SIGNATURE_BYTES))
+	return SIGNATURES.find(([, sign]) => sign.test(text))?.[0] ?? null
+}
+
+/**
+ * What a file is. Its first bytes (`head`) know best: vendors send a PNG and
+ * call it a JPEG. Then the declared type, unless it says nothing, or calls a
+ * picture a page; then what the URL's extension says.
+ */
+export function typeOfFile(hint: {
+	contentType?: string
+	url?: string
+	head: Uint8Array
+}) {
+	const seen = typeOfBytes(hint.head)
+	if (seen) return seen
 	const declared = normalizeMediaType(hint.contentType ?? '')
-	if (declared && declared !== 'application/octet-stream') return declared
-	return hint.url ? typeOfUrl(hint.url) : 'application/octet-stream'
+	const named = hint.url ? typeOfUrl(hint.url) : 'application/octet-stream'
+	if (!declared || declared === 'application/octet-stream') return named
+	return PAGE_RE.test(declared) && MEDIA_RE.test(named) ? named : declared
 }

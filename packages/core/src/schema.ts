@@ -31,6 +31,7 @@ type SchemaNode = {
 	multipleOf?: number
 	minLength?: number
 	maxLength?: number
+	pattern?: string
 	minItems?: number
 	maxItems?: number
 }
@@ -41,6 +42,11 @@ export type ValidateOptions = {
 	 * explicitly allows them (`true` or a schema). Defaults to `false`.
 	 */
 	rejectUnknown?: boolean
+	/**
+	 * Hold strings to `pattern` too. Off for what a person writes: a vendor's
+	 * pattern may be of another language's kind, and it checks that itself.
+	 */
+	patterns?: boolean
 }
 
 /** Whether a value is a `{ $output: <index> }` delivered file placeholder. */
@@ -54,6 +60,14 @@ export function isOutputRef(value: unknown): value is { $output: number } {
 		Number.isInteger(value.$output) &&
 		value.$output >= 0
 	)
+}
+
+function compile(pattern: string): RegExp | null {
+	try {
+		return new RegExp(pattern, 'u')
+	} catch {
+		return null
+	}
 }
 
 function editDistance(a: string, b: string): number {
@@ -153,6 +167,11 @@ function checkSingleType(
 						? 'must be a File or string'
 						: 'must be a string',
 				)
+			if (options.patterns && schema.pattern !== undefined) {
+				const pattern = compile(schema.pattern)
+				if (pattern && !pattern.test(value))
+					return at(`must match ${schema.pattern}`)
+			}
 			if (schema.minLength !== undefined && value.length < schema.minLength)
 				return at(`must be at least ${schema.minLength} characters`)
 			if (schema.maxLength !== undefined && value.length > schema.maxLength)

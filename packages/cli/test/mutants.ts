@@ -11,6 +11,8 @@ type Mutant = {
 	/** From `packages/`, as the test that must notice. */
 	file: string
 	test: string
+	/** The one test to run of a long file, by its name. */
+	only?: string
 	find: string
 	put: string
 }
@@ -147,7 +149,190 @@ const review = (
 	find,
 	put,
 })
+/** Through the whole CLI, in the one cell of the fault matrix that is about it. */
+const fault = (
+	only: string,
+	breaks: string,
+	file: string,
+	find: string,
+	put: string,
+): Mutant => ({
+	breaks: `fault: ${breaks}`,
+	file,
+	test: 'cli/test/faults.test.ts',
+	only,
+	find,
+	put,
+})
+const escape = (
+	breaks: string,
+	file: string,
+	find: string,
+	put: string,
+	test = 'cli/test/escapes.test.ts',
+): Mutant => ({ breaks: `escape: ${breaks}`, file, test, find, put })
+
 const MUTANTS: Mutant[] = [
+	escape(
+		'the address of a file is undefined',
+		'cli/src/script/guest.ts',
+		"Object.defineProperty(__fileProto,'url'",
+		"Object.defineProperty({},'url'",
+	),
+	escape(
+		'a pull replaces what another job just wrote',
+		'cli/src/export.ts',
+		'if ((here.written.get(path) ?? what) !== what)',
+		'if (false)',
+	),
+	escape(
+		'a key beside the config is looked for where the command runs',
+		'cli/src/config/load.ts',
+		'return besideConfig(parseLayer(loaded.default), dirname(path))',
+		'return parseLayer(loaded.default)',
+	),
+	escape(
+		'a page under a name that tells nothing is stored as the file',
+		'cli/src/run/executor.ts',
+		"if (!contentType && answer.contentType?.startsWith('text/html'))",
+		'if (false)',
+	),
+	escape(
+		'jobs side by side spend the same credits',
+		'higgsfield/src/provider.ts',
+		'promised.add(mine)',
+		'void mine',
+		'higgsfield/test/higgsfield.test.ts',
+	),
+	escape(
+		'a file that is only an address is lost',
+		'fal/src/delivery.ts',
+		'!hasFileMetadata && !isBare',
+		'!hasFileMetadata',
+		'fal/test/fal.test.ts',
+	),
+	escape(
+		'a call turned away for its shape is tried for ever',
+		'mcpx/src/mcpx.ts',
+		"(reasonOf(code) ?? 'connect')",
+		"'connect'",
+		'mcpx/test/mcpx.test.ts',
+	),
+	fault(
+		'fal download 206',
+		'a part of a file is taken for the file',
+		'cli/src/run/machine.ts',
+		'response.status !== 200',
+		'!response.ok',
+	),
+	fault(
+		'fal download 200 page',
+		'a page is stored as a picture',
+		'cli/src/files/local.ts',
+		'if (said === null || ',
+		'if (said !== undefined || ',
+	),
+	escape(
+		'nothing is stored as a model',
+		'cli/src/files/local.ts',
+		'if (head.length === 0)',
+		'if (head.length < 0)',
+		'cli/test/files.test.ts',
+	),
+	escape(
+		'a file is what its vendor calls it, not what it is',
+		'core/src/media-type.ts',
+		'if (seen) return seen',
+		'',
+	),
+	fault(
+		'Higgsfield download 200 odd',
+		'an error is stored as an error, in place of a picture',
+		'core/src/media-type.ts',
+		'PAGE_RE.test(declared) && MEDIA_RE.test(named) ? named : declared',
+		'declared',
+	),
+	fault(
+		'Higgsfield media_upload away',
+		'what was never sent is called paid',
+		'cli/src/run/executor.ts',
+		"if (now.state === 'failed')\n\t\t\treturn unsent(",
+		"if (now.state === 'done')\n\t\t\treturn unsent(",
+	),
+	fault(
+		'fal submit 500',
+		'why a receipt never came is forgotten',
+		'cli/src/run/executor.ts',
+		'ledger.trouble(attempt.id, why, machine.now())',
+		'ledger.trouble(attempt.id, null, machine.now())',
+	),
+	fault(
+		'Higgsfield estimate_image_cost refuses',
+		'why there is no price is not told',
+		'cli/src/run/executor.ts',
+		'prepared.unpriced\n',
+		'!prepared.unpriced\n',
+	),
+	escape(
+		'an input is replaced through another name of it',
+		'cli/src/export.ts',
+		'one.ino === other.ino',
+		'false',
+	),
+	escape(
+		'a config that cannot be followed is taken for none',
+		'cli/src/config/find.ts',
+		'if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return false',
+		'return false',
+	),
+	escape(
+		'a plan does not know an array of unknown length for one',
+		'cli/src/script/guest.ts',
+		'__unknownArrays.has(x)||__isArray(x)',
+		'__isArray(x)',
+	),
+	escape(
+		'a broken copy in R2 is never mended',
+		'cli/src/files/r2.ts',
+		'(Number.isNaN(stored) || stored === meta.size)',
+		'stored !== undefined',
+		'cli/test/files.test.ts',
+	),
+	escape(
+		'a fal result without files is free',
+		'fal/src/provider.ts',
+		'return cost === 0 && price.quote.nanoUsd > 0 ? null : cost',
+		'return cost',
+		'fal/test/fal.test.ts',
+	),
+	escape(
+		'a result priced by its images is free without them',
+		'fal/src/unit-pricing.ts',
+		"if (meter === 'image' && outcome.files.length > 0)",
+		"if (meter === 'image')",
+		'fal/test/unit-pricing.test.ts',
+	),
+	escape(
+		'everybody who asks for a price reads it',
+		'fal/src/provider.ts',
+		'priceCache.set(endpoint, { price, expiresAt: ts + PRICE_CACHE_TTL_MS })',
+		'void price.then(() => priceCache.set(endpoint, { price, expiresAt: ts + PRICE_CACHE_TTL_MS }))',
+		'fal/test/fal.test.ts',
+	),
+	escape(
+		'a break on the way is taken for a refusal',
+		'higgsfield/src/provider.ts',
+		'if (UNCLEAR_ERROR_RE.test(message) && !NOT_TAKEN_RE.test(message))',
+		'if (false)',
+		'higgsfield/test/higgsfield.test.ts',
+	),
+	escape(
+		'the form a vendor asks for is not looked at',
+		'higgsfield/src/rehearsal.ts',
+		'{ patterns: true }',
+		'{}',
+		'higgsfield/test/higgsfield.test.ts',
+	),
 	{
 		breaks: 'viewer: every choice writes a step mark',
 		file: 'live/src/assets.ts',
@@ -337,7 +522,7 @@ const MUTANTS: Mutant[] = [
 	),
 	executor(
 		'an adapter that broke after the gate never sent',
-		'if (sent) ledger.unknown(attempt.id, sent)\n			else if (!again)',
+		'if (sent) this.#lost(attempt, sent, messageOf(error))\n			else if (!again)',
 		"if (sent) ledger.refused(attempt.id, { kind: 'busy', message: '' }, sent, 0)\n			else if (!again)",
 	),
 	executor(
@@ -347,8 +532,8 @@ const MUTANTS: Mutant[] = [
 	),
 	executor(
 		'a lost answer counts as never sent',
-		'if (sent) this.#o.ledger.unknown(attempt.id, sent)',
-		"if (sent) this.#o.ledger.refused(attempt.id, { kind: 'busy', message: '' }, sent, 0)",
+		'if (!sent) return\n		const { ledger, machine } = this.#o\n		ledger.unknown(attempt.id, sent)',
+		"if (!sent) return\n		const { ledger, machine } = this.#o\n		ledger.refused(attempt.id, { kind: 'busy', message: '' }, sent, 0)",
 	),
 	executor(
 		'a resend turned away means the first one was too',
@@ -514,8 +699,8 @@ const MUTANTS: Mutant[] = [
 	),
 	fal(
 		'a server that failed took nothing',
-		"return { kind: 'unknown', reason: `HTTP ${response.status}` }",
-		"return { kind: 'busy', message: `HTTP ${response.status}` }",
+		'const said = detailOf(text)\n		return {',
+		"const said = detailOf(text)\n		if (!response.ok) return { kind: 'busy', message: `HTTP ${response.status}` }\n		return {",
 	),
 	fal(
 		'an unknown state counts as waiting',
@@ -921,8 +1106,8 @@ const MUTANTS: Mutant[] = [
 	mcpExtension(
 		'lookup returning null triggers a resend',
 		'cli/src/run/executor.ts',
-		'ledger.trouble(attempt.id, null, machine.now())\n\t\t} catch (error) {',
-		"if (found.length === 0) ledger.refused(attempt.id, { kind: 'busy', message: 'not found' }, { owner: attempt.owner, sentAt: attempt.sentAt }, machine.now()); else ledger.trouble(attempt.id, null, machine.now())\n\t\t} catch (error) {",
+		'// Not listed yet. Why its receipt never came stays as it was told.',
+		"if (found.length === 0) ledger.refused(attempt.id, { kind: 'busy', message: 'not found' }, { owner: attempt.owner, sentAt: attempt.sentAt }, machine.now())",
 	),
 	mcpExtension(
 		'export failure no_answer is reported as failed',
@@ -955,6 +1140,7 @@ async function tryNext(): Promise<void> {
 				'--preload',
 				join(import.meta.dir, 'mutate.ts'),
 				test,
+				...(mutant.only ? ['-t', `${mutant.only}$`] : []),
 			],
 			{
 				cwd: packages,

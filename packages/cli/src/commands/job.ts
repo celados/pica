@@ -1,4 +1,5 @@
 import { defineBase, domainError, group } from '@celados/argc'
+import { filesOf } from '@celados/pica-core/file'
 import { toStandardJsonSchema } from '@valibot/to-json-schema'
 import { join } from 'node:path'
 import * as v from 'valibot'
@@ -65,15 +66,24 @@ function refuseUnsettled(bench: Bench, outcomes: Outcome[], next: string) {
 	})
 }
 
-async function follow(bench: Bench, ids: readonly string[]) {
+async function followAndCopy(bench: Bench, ids: readonly string[]) {
 	known(bench, ids)
 	const run = bench.run()
 	try {
-		return await Promise.all(ids.map(async (id) => await run.follow(id)))
+		const outcomes = await Promise.all(
+			ids.map(async (id) => await run.follow(id)),
+		)
+		const files = outcomes.flatMap((each) =>
+			each.kind === 'done' ? filesOf(each.result) : [],
+		)
+		return { outcomes, uncopied: run.uncopied(files) }
 	} finally {
 		run.close()
 	}
 }
+
+const follow = async (bench: Bench, ids: readonly string[]) =>
+	(await followAndCopy(bench, ids)).outcomes
 
 /** Finishes and copies everything this machine has, and says what is left to copy. */
 async function harvest(bench: Bench) {
@@ -120,7 +130,7 @@ export default group(
 				const bench = await openBench(process.cwd())
 				try {
 					const { outcomes, uncopied } = input.jobs.length
-						? { outcomes: await follow(bench, input.jobs), uncopied: null }
+						? await followAndCopy(bench, input.jobs)
 						: await harvest(bench)
 					refuseUnsettled(
 						bench,
@@ -129,12 +139,13 @@ export default group(
 					)
 					return {
 						jobs: outcomes.map((each) => rowOf(bench, each)),
-						...(uncopied && uncopied.count > 0
+						...(uncopied.count > 0
 							? {
 									notCopied: {
 										files: uncopied.count,
 										reason: mask(
-											uncopied.reason ?? 'out of time; run it again to go on',
+											uncopied.reason ??
+												'out of time; `pica job.wait` goes on with it',
 										),
 									},
 								}
@@ -178,7 +189,7 @@ export default group(
 							bench,
 							{ id: outcome.jobId, result: outcome.result },
 							input.dir && join(input.dir, outcome.jobId),
-							new Set(),
+							{ read: new Set(), written: new Map() },
 						)
 						jobs.push({ id: outcome.jobId, files: files.map((f) => f.path) })
 					}

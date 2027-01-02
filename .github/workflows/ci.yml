@@ -30,3 +30,5 @@ jobs:
       # @celados packages here are public: bunfig.toml resolves them without a token.
       - run: bun install --frozen-lockfile
       - run: bun run check
+      # Free and public: today's catalog, every model of it.
+      - run: bun run sweep
