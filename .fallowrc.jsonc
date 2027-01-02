@@ -5,6 +5,8 @@
 		"failOnWeakening": true,
 	},
 	"entry": ["harness.config.ts", "examples/wavespeed/wavespeed.ts"],
+	// Invoked by `harness solid-guard` rather than imported from source.
+	"ignoreDependencies": ["@celados/solid-guard"],
 	// The cold exam runs an agent this machine has.
 	"ignoreBinaries": ["agy"],
 	// Fallow 4 defaults these dead-code rules to warn; keep them failing the gate.

@@ -46,6 +46,10 @@ jobs:
             [ "$draft" = false ] && echo "due=false" || echo "due=true"
           } >> "$GITHUB_OUTPUT"
       - if: steps.version.outputs.due == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - if: steps.version.outputs.due == 'true'
         uses: ./.github/actions/setup-bun
         with:
           bun-version: '1.4.5'
