@@ -29,7 +29,6 @@ import { join } from 'node:path'
 import type { Vendor } from '../vendors/vendor.ts'
 
 import { cacheDir } from '../paths.ts'
-import { BUILTIN_VENDORS } from '../vendors/builtins.ts'
 import { vendorOf } from '../vendors/vendor.ts'
 import {
 	CATALOG_DDL,
@@ -54,7 +53,7 @@ const DEFAULT_CHECK_INTERVAL_MS = 60 * 60 * 1000
 const DEFAULT_MISSING_COOLDOWN_MS = 60 * 1000
 const SPAWN_GRACE_MS = 10 * 1000
 const LOCK_STALE_MS = 2 * 60 * 1000
-const WORKER_TIMEOUT_MS = 60 * 1000
+export const WORKER_TIMEOUT_MS = 60 * 1000
 const BASE_BACKOFF_MS = 60 * 1000
 const MAX_BACKOFF_MS = 60 * 60 * 1000
 /** How long a reader may keep a database that a newer one took over from. */
@@ -103,7 +102,7 @@ export function isCatalogOffline(): boolean {
 	return truthyEnv(process.env.PICA_OFFLINE)
 }
 
-function isCatalogRefreshDisabled(): boolean {
+export function isCatalogRefreshDisabled(): boolean {
 	return (
 		isCatalogOffline() ||
 		truthyEnv(process.env.PICA_NO_REFRESH) ||
@@ -998,7 +997,7 @@ export function tryAcquireRefreshLock(
 	return null
 }
 
-function adoptRefreshLock(
+export function adoptRefreshLock(
 	dir: string,
 	token: string,
 	now = Date.now,
@@ -1084,47 +1083,6 @@ export function maybeSpawnBackgroundRefresh(
 		releaseRefreshLock(dir, lock)
 		return false
 	}
-}
-
-/**
- * Detached background refresh entrypoint (`pica --catalog-refresh`).
- * Silent, single-flight, bounded by a hard timeout, never fails loudly.
- */
-export async function runRefreshWorker(): Promise<number> {
-	if (isCatalogRefreshDisabled()) return 0
-	const dir = cacheDir()
-	const token = process.env.PICA_REFRESH_TOKEN?.trim()
-	const held = token
-		? (adoptRefreshLock(dir, token) ??
-			tryAcquireRefreshLock(dir, { phase: 'running' }))
-		: tryAcquireRefreshLock(dir, { phase: 'running' })
-	if (!held) return 0
-
-	const timeoutMs = Number(process.env.PICA_REFRESH_TIMEOUT_MS)
-	const signal = AbortSignal.timeout(
-		Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : WORKER_TIMEOUT_MS,
-	)
-
-	try {
-		const prefix = process.env.PICA_REFRESH_EXTENSION
-		if (prefix) {
-			const { refreshExtension } = await import('./source.ts')
-			await refreshExtension(prefix, dir, signal)
-			return 0
-		}
-		await refreshCatalogNow({
-			vendors: BUILTIN_VENDORS,
-			cacheDir: dir,
-			signal,
-			manifestTimeoutMs: 15_000,
-			packageTimeoutMs: 30_000,
-		})
-	} catch {
-		// Never write to terminal or crash loudly from background refresh.
-	} finally {
-		releaseRefreshLock(dir, held)
-	}
-	return 0
 }
 
 /** Human-readable catalog age for `MODEL_NOT_FOUND` hints (e.g. "12m ago", "2h ago"). */

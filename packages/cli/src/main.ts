@@ -6,7 +6,7 @@ if (process.argv[2] === '--live-server') {
 	await startServer(__LIVE_ASSETS__)
 } else {
 	if (process.argv[2] === '--catalog-refresh') {
-		const { runRefreshWorker } = await import('./catalog/cache.ts')
+		const { runRefreshWorker } = await import('./catalog/refresh-worker.ts')
 		process.exit(await runRefreshWorker())
 	}
 

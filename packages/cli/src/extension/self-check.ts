@@ -21,10 +21,10 @@ import type {
 } from './shared.ts'
 
 import { mask } from '../secrets.ts'
-import { evalModelPriceWithFileFallback, setAtPath } from './adapter.ts'
 import { ExtensionAuthorError } from './errors.ts'
 import { resolveEndpointUrl } from './http.ts'
 import { isOutputMark } from './output.ts'
+import { evalModelPriceWithFileFallback, setAtPath } from './price.ts'
 import { isPromiseLike } from './shared.ts'
 
 export const ANSWER_KINDS = ['accepted', 'rejected', 'busy', 'account'] as const

@@ -19,13 +19,13 @@ import type {
 import type { Machine } from '../src/run/executor.ts'
 
 import { buildCatalogDbFile, writeCacheState } from '../src/catalog/cache.ts'
-import { VALID_BOUNDS } from '../src/extension/adapter.ts'
 import {
 	defineProvider,
 	extensionVendorOf,
 	output,
 	SETTING_KINDS_LIST,
 } from '../src/extension/define.ts'
+import { VALID_BOUNDS } from '../src/extension/price.ts'
 import {
 	ANSWER_KINDS,
 	MCP_SAMPLE_POLL_KEYS,
